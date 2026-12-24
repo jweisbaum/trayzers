@@ -1,0 +1,5 @@
+cache_fix,method,pass,items,ms,returns,escapes,numerical,substituted,steps,cubecl,wgpu,gpu_legs,cpu_legs,retries,unresolved,failures,limited,reused,readback_bytes
+before,C,1,16,1704.461,3,13,0,0,69503,0,12,16,0,0,0,1,0,0,136416
+before,G,1,16,669.107,3,13,0,16,69503,0,12,16,0,0,0,1,0,0,136416
+after,C,1,16,2050.282,3,13,0,0,69503,0,12,16,0,0,0,1,0,0,136416
+after,G,1,16,0.107,3,13,0,16,69503,0,0,16,0,0,0,0,0,16,0

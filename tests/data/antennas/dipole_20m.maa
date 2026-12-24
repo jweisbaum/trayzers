@@ -1,0 +1,19 @@
+20 m dipole at 10 m
+*
+14.1
+***Wires***
+1
+	-5.05,	0.0,	10.0,	5.05,	0.0,	10.0,	1.0e-03,	-1
+***Source***
+1,	1
+	w1c,	0.0,	1.0
+***Load***
+1,	1
+	w1c+2,	0,	2.0,	0.0,	200.0
+***Segmentation***
+	400,	40,	2.0,	1
+***G/H/M/R/AzEl/X***
+2,	0.0,	1,	50.0,	120,	60,	0.0
+###Comment###
+A 20 m dipole 10 m up over real ground, copper wire, with a small loading
+coil two pulses from the centre: a fixture for the .maa importer tests.

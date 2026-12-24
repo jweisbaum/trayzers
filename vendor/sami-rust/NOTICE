@@ -1,0 +1,119 @@
+Original source notices for the native Rust port
+
+SAMI2 was written and developed by J.D. Huba, G. Joyce and M. Swisdak at NRL.
+Source: https://github.com/NRL-Plasma-Physics-Division/SAMI2
+The repository-level CC0 text is retained in reference/SAMI2-main/LICENSE.
+The source also contains the following notice, retained verbatim:
+
+!     I hereby agree to the following terms governing the use and 
+!     redistribution of the SAMI2 software release written and 
+!     developed by J.D. Huba, G. Joyce and M. Swisdak.
+
+!     Redistribution and use in source and binary forms, with or 
+!     without modification, are permitted provided that (1) source code 
+!     distributions retain this paragraph in its entirety, (2) distributions 
+!     including binary code include this paragraph in its entirety in 
+!     the documentation or other materials provided with the distribution, 
+!     (3) improvements, additions and upgrades to the software will be 
+!     provided to NRL Authors in computer readable form, with an unlimited, 
+!     royalty-free license to use these improvements, additions and upgrades, 
+!     and the authority to grant unlimited royalty-free sublicenses to these 
+!     improvements and (4) all published research 
+!     using this software display the following acknowledgment ``This 
+!     work uses the SAMI2 ionosphere model written and developed 
+!     by the Naval Research Laboratory.'' 
+
+!     Neither the name of NRL or its contributors, nor any entity of the 
+!     United States Government may be used to endorse or promote products 
+!     derived from this software, nor does the inclusion of the NRL written 
+!     and developed software directly or indirectly suggest NRL's or the 
+!     United States Government's endorsement of this product.
+
+
+!     THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR IMPLIED 
+!     WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED WARRANTIES OF 
+!     MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+
+
+!     *******************************************
+!     *******************************************
+!
+
+Chapman routines by David L. Huestis, SRI International:
+C*  chapman.for                                                      *C
+C*                                                                   *C
+C*  Written by:  David L. Huestis, Molecular Physics Laboratory      *C
+C*                                                                   *C
+C*  Copyright (c) 2000  SRI International                            *C
+C*  All Rights Reserved                                              *C
+C*                                                                   *C
+C*  This software is provided on an as is basis; without any         *C
+C*  warranty; without the implied warranty of merchantability or     *C
+C*  fitness for a particular purpose.                                *C
+C*                                                                   *C
+C*********************************************************************C
+
+HWM93: original source and references retained in reference/SAMI2-main/src/hwm93.f.
+NRLMSISE-00: native Rust dependency nrlmsise00 0.2.0; original source retained in reference/.
+SAMI3 reference archive: https://zenodo.org/records/7895859 (version 3.22).
+
+SAMI3 Apex coordinate mapping:
+apexsh.f90 version 1.0 (2009), John Emmert and Art Richmond.
+Original reference source and attribution are retained in reference/sami3-3.22.
+References: Richmond (1995), J. Geomag. Geoelectr. 47, 191–212;
+Emmert, Richmond and Drob (2010), doi:10.1029/2010JA015326.
+
+Additional routines and coefficient data in the SAMI3 3.22 archive
+are retained with their source comments in reference/sami3-3.22.
+
+NRLMSIS 2.1 by Doug Drob and John Emmert (msis2.f90, gtd8d.F90, msis20.inp).
+IGRF routines by Vincent B. Wickwar and Art Richmond and contributors (magfld.f).
+GEOPACK-08 by N. A. Tsyganenko, as distributed in weimer_omni.f.
+Weimer W05sc electric potential and its associated model tables
+(weimer_phi.f90, W05scEpot.inp, W05scBndy.inp, SCHAtable.inp).
+Hardy precipitation and Rees auroral ionization calculations and tables
+(hardy_sami3.f90, eavekp.inp, elekp.inp, lambda_zor.inp, atm_params_int.inp).
+Madala SEVP solver (madala_sevp_dp.f90 and sevp13_dp.f).
+
+NRL Horizontal Wind Model 14 by Douglas Drob (quiet-time winds) and
+John Emmert (DWM disturbance winds). The original July 2014 source
+and tables are retained under reference/sami3-3.22 as hwm14.f90,
+hwm123114.bin, dwm07b104i.inp and gd2qd.inp.
+
+SAMI3 magnetic data and validation
+IAGA International Geomagnetic Reference Field, 14th generation
+Beggan et al. (2026), Earth Planets Space 78, 127.
+https://doi.org/10.1186/s40623-025-02360-0
+https://www.ngdc.noaa.gov/IAGA/vmod/coeffs/igrf14coeffs.txt
+https://www.ngdc.noaa.gov/IAGA/vmod/igrf14.f (independent test data)
+
+ApexPy 2.1.1 from https://pypi.org/project/apexpy/2.1.1/
+The unmodified Fortran sources under reference/igrf14/fortranapex
+generate the IGRF-14 Apex fit and test data. Copyright and MIT license
+are retained in reference/igrf14/APEXPY-LICENSE.
+
+SAMI3 benchmark and validation
+GFZ Kp and Ap indices, Matzka et al. (2021),
+https://doi.org/10.5880/Kp.0001 and https://doi.org/10.1029/2020SW002641
+https://creativecommons.org/licenses/by/4.0/
+Daily F10.7 radio flux from Dominion Radio Astrophysical Observatory,
+Natural Resources Canada. The extracted series includes previous-day
+flux and calculated 81-day means. Sunspot numbers are excluded.
+NASA Space Physics Data Facility, high-resolution OMNI data.
+https://omniweb.gsfc.nasa.gov/html/HROdocum.html
+LASP Interactive Solar Irradiance Datacenter, FISM2 daily high-resolution
+model spectra. Chamberlin et al. (2020), Space Weather 18, e2020SW002588.
+https://lasp.colorado.edu/lisird/data/fism_daily_hr/
+https://doi.org/10.1029/2020SW002588
+Brack, Andreas, Männel, Benjamin, Bradke, Markus, Brandt, Andre, and
+Nischan, Thomas (2021). GFZ Global Ionosphere Maps. GFZ Data Services.
+https://doi.org/10.5880/GFZ.1.1.2021.006
+https://creativecommons.org/licenses/by/4.0/
+May 14 and 19 vertical TEC sampled at selected map nodes and times for
+the comparison with SAMI3. Scores and visualizations are derived here.
+NICT World Data Center for Ionosphere and Space Weather, Japan,
+manually scaled hourly ionosonde data, including Syowa Station.
+UCAR COSMIC Program (2022), COSMIC-1 Data Products [Data set].
+UCAR/NCAR - COSMIC, https://doi.org/10.5065/ZD80-KD74
+Accessed 20 December 2026. See benchmarks/README.md for data sources,
+processing, calculated metrics and sampling limitations.

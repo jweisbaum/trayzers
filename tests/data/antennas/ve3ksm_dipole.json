@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "wires": [
+    {
+      "x1": -5.1,
+      "y1": 0,
+      "z1": 10,
+      "x2": 5.1,
+      "y2": 0,
+      "z2": 10,
+      "radius": 0.001,
+      "segments": 21,
+      "material": "copper",
+      "coatingThickness": 0,
+      "coatingEpsR": 2.3,
+      "coatingLossTan": 0
+    }
+  ],
+  "source": {
+    "wireIndex": 0,
+    "segmentIndex": 10,
+    "voltage": 1
+  },
+  "loads": [
+    {
+      "wireIndex": 0,
+      "segmentIndex": 15,
+      "topology": "series_rlc",
+      "r": 0,
+      "l": 2e-6,
+      "c": 0
+    }
+  ],
+  "transmissionLines": [
+    {
+      "a": { "wireIndex": 0, "segmentIndex": 10 },
+      "b": { "wireIndex": -1, "segmentIndex": 0 },
+      "z0": 450,
+      "length": 3.5,
+      "velocityFactor": 0.9,
+      "lossDbPerM": 0
+    }
+  ],
+  "referenceImpedance": 50,
+  "ground": {
+    "type": "real",
+    "conductivity": 0.005,
+    "permittivity": 13,
+    "moisturePreset": "average",
+    "regionPreset": "",
+    "method": "image"
+  },
+  "frequency": {
+    "mode": "single",
+    "frequencyMhz": 14.2,
+    "freqStart": 13.5,
+    "freqEnd": 14.5,
+    "freqSteps": 50,
+    "sweepMode": "auto",
+    "basisOrder": ""
+  }
+}

@@ -1,0 +1,5 @@
+backend,bearing_step_deg,initial_step_deg,threads,method,pass,items,ms,returns,escapes,numerical,substituted,steps,cubecl,wgpu,gpu_legs,cpu_legs,retries,unresolved,failures,limited
+cpu,10,5,4,F,1,36,5150.193,9,0,0,0,0,0,0,0,187,0,0,0,0
+auto,10,5,4,F,1,36,3841.211,11,0,0,0,0,42,0,1072,0,0,0,0,0
+auto,1,1,4,F,1,360,44006.064,103,0,0,0,0,216,0,12617,0,0,0,0,0
+auto,90,5,3,J,1,4,514676.319,0,0,0,0,0,235,0,4141,10925,0,0,0,0

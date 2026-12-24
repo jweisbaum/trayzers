@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Trayzers
+Comment=Explore radio propagation and trace ionospheric paths
+Exec=Trayzers
+Icon=Trayzers
+Terminal=false
+Categories=Science;HamRadio;

@@ -1,0 +1,9 @@
+/target
+/.remember/
+*.png
+!assets/Trayzers.png
+!assets/landmask_2048.png
+!packaging/Trayzers-256.png
+!tests/data/geospace-global.png
+!docs/*.jpg
+.DS_Store
