@@ -119,6 +119,10 @@ pub(super) struct Tests {
     pub sweep: ranges::Settings,
     pub ranges: ranges::Settings,
     #[serde(default)]
+    pub python: Vec<u64>,
+    #[serde(default)]
+    pub python_overrides: [Vec<u64>; 5],
+    #[serde(default)]
     pub method_overrides: [Option<Methods>; 5],
 }
 
@@ -130,6 +134,8 @@ impl Default for Tests {
             slices: Default::default(),
             sweep: Default::default(),
             ranges: Default::default(),
+            python: vec![],
+            python_overrides: Default::default(),
             method_overrides: Default::default(),
         }
     }
@@ -193,6 +199,8 @@ pub(super) fn read_tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Er
                 slices: [slice.clone(), slice.clone(), slice],
                 sweep,
                 ranges,
+                python: vec![],
+                python_overrides: Default::default(),
                 method_overrides: Default::default(),
             }
         }
@@ -230,11 +238,29 @@ impl Tests {
 
 impl Plan {
     pub(super) fn methods_for(&self, kind: Kind) -> impl Iterator<Item = Method> {
+        let i = kind as usize;
+        let selected = if self.tests.method_overrides[i].is_some() {
+            &self.tests.python_overrides[i]
+        } else {
+            &self.tests.python
+        };
+        let registered = super::super::python::registered();
+        let external: Vec<_> = selected
+            .iter()
+            .map(|&key| {
+                registered
+                    .iter()
+                    .find(|r| r.key == key)
+                    .map(|r| r.method())
+                    .unwrap_or(Method::External(key, false))
+            })
+            .collect();
         let mask = self.tests.method_overrides[kind as usize].unwrap_or(self.methods);
         Method::ALL
             .into_iter()
             .zip(mask)
             .filter_map(|(method, on)| on.then_some(method))
+            .chain(external)
     }
 
     pub(super) fn validate_tests(&self) -> Result<(), String> {

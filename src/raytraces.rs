@@ -6,6 +6,7 @@ pub mod benchmark;
 mod color;
 pub mod map;
 mod medium;
+pub(crate) mod python;
 mod ranges;
 mod receiver;
 mod run;
@@ -484,7 +485,7 @@ impl Request {
             ..
         } = self;
         let path = if from_b { section.reversed() } else { section };
-        let field = if options.volume() {
+        let mut field = if options.volume() {
             // A bent ray needs the full horizontal gradients and local
             // magnetic field. Reuse the geographic map preparation once per
             // run, including WAM-IPE's native grid and the shared snapshot.
@@ -521,6 +522,17 @@ impl Request {
             }
             field
         };
+        if !options.ensemble {
+            field.python = python::Session::start(
+                options.method,
+                options.slice_geometry(),
+                &field,
+                &progress.profile,
+                &progress.control,
+                drivers.time.timestamp(),
+                options.max_hops,
+            )?;
+        }
         let run = Run {
             id,
             section,
@@ -529,7 +541,11 @@ impl Request {
             layers: Vec::new(),
             failures: Vec::new(),
         };
-        run.solve(&field, drivers.time, sites, progress)
+        let result = run.solve(&field, drivers.time, sites, progress);
+        if let Some(session) = &field.python {
+            session.check()?;
+        }
+        result
     }
 }
 

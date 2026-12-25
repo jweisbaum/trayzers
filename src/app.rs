@@ -2186,6 +2186,7 @@ impl TrayzersApp {
         });
         ui.separator();
         crate::compute::controls(ui, &mut self.settings_error);
+        crate::raytraces::python::controls(ui);
         if let Some(error) = &self.settings_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }

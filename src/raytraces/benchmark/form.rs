@@ -175,7 +175,7 @@ impl Page {
             });
             ui.add_space(6.);
             ui.group(|ui| {
-                Plan::methods_ui(ui, &mut plan.methods);
+                Plan::methods_ui(ui, &mut plan.methods, &mut plan.tests.python);
                 ui.label(format!("{} enabled types · {} total runs",plan.tests.enabled().count(),plan.tasks().len()));
                 if plan.tasks().iter().any(|t|!super::super::uses_fan(t.method)) {
                     ui.small("F and J search every map cell and use endpoint searches for slice fans. Large grids can take a long time.");
@@ -194,15 +194,18 @@ impl Page {
 }
 
 impl Plan {
-    fn methods_ui(ui: &mut Ui, methods: &mut config::Methods) {
+    fn methods_ui(ui: &mut Ui, methods: &mut config::Methods, selected: &mut Vec<u64>) {
+        let external = super::super::python::registered();
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.strong("Raytracers");
             if ui.button("Select all").clicked() {
                 methods.fill(true);
+                *selected = external.iter().map(|r| r.key).collect();
             }
             if ui.button("Select none").clicked() {
                 methods.fill(false);
+                selected.clear();
             }
         });
         let columns = if ui.available_width() >= 840. {
@@ -219,10 +222,30 @@ impl Plan {
                 cols[i % columns].checkbox(enabled, super::super::ui::method_name(method));
             }
         });
+        for r in &external {
+            let mut enabled = selected.contains(&r.key);
+            if ui
+                .checkbox(&mut enabled, format!("Python · {}", r.label))
+                .changed()
+            {
+                selected.retain(|&k| k != r.key);
+                if enabled {
+                    selected.push(r.key);
+                }
+            }
+        }
+        selected.retain(|&key| {
+            if external.iter().any(|r| r.key == key) {
+                return true;
+            }
+            let mut on = true;
+            ui.checkbox(&mut on, format!("Unavailable Python solver {key:x}"));
+            on
+        });
         ui.small(format!(
             "{} of {} selected",
-            methods.iter().filter(|&&b| b).count(),
-            methods.len()
+            methods.iter().filter(|&&b| b).count() + selected.len(),
+            methods.len() + external.len()
         ));
     }
 
@@ -289,10 +312,7 @@ impl Plan {
                     }
                 });
             if let Some(s) = current.and_then(|c| c.snapshot_time()) {
-                ui.label(format!(
-                    "Snapshot · {} UTC",
-                    s.format("%Y-%m-%d %H:%M:%S")
-                ));
+                ui.label(format!("Snapshot · {} UTC", s.format("%Y-%m-%d %H:%M:%S")));
             } else {
                 ui.label("Time (UTC)");
                 if let Some(t) = &mut self.utc {
@@ -414,9 +434,10 @@ impl Tests {
                 .changed()
             {
                 *methods = custom.then_some(shared);
+                self.python_overrides[i] = self.python.clone();
             }
             if let Some(methods) = methods {
-                Plan::methods_ui(ui, methods);
+                Plan::methods_ui(ui, methods, &mut self.python_overrides[i]);
             }
         });
     }
@@ -537,7 +558,12 @@ impl Launch {
             }
         }
         if !fan {
-            super::super::ui::homing_elevations(ui, &mut self.start, &mut self.end, &mut self.search);
+            super::super::ui::homing_elevations(
+                ui,
+                &mut self.start,
+                &mut self.end,
+                &mut self.search,
+            );
             return;
         }
         ui.label("Homing search interval");

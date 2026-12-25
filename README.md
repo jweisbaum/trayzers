@@ -124,6 +124,14 @@ background every 5 minutes whether or not it is shown.
 - Colours: clear under 4 % of the scale (16 nT, 4 mV/km), yellow to red at
   400 nT and 100 mV/km.
 
+## Python raytracers
+
+Register a local Python file or installed solver with its own interpreter in
+**Settings → Python raytracers → Manage**. Use it for slices, coverage maps and
+benchmarks. The built-in methods require no Python installation. See
+[Python raytracers in Trayzers](docs/python-raytracers.md) for installation,
+capabilities and examples.
+
 ## Raytracer benchmarks
 
 Open **Library → Benchmark** or start with `--library benchmark`. Choose a

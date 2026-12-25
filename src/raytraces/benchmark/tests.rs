@@ -868,7 +868,7 @@ fn manual_result(
     if let Some(mode) = kind.mode() {
         let mut state = State::default();
         state.editor = Some(Editor {
-            options: plan.options(Method::K, mode),
+            options: plan.options(plan.methods_for(kind).next().unwrap(), mode),
             ..Default::default()
         });
         let req = click_editor(&ctx, "Run raytrace", |ui| {
@@ -884,7 +884,11 @@ fn manual_result(
         output::Saved::slice(&mut state).expect("manual slice result")
     } else {
         let sweep = kind == Kind::Sweep;
-        let mut state = plan.map_panel(Method::K, sweep, Profile::default());
+        let mut state = plan.map_panel(
+            plan.methods_for(kind).next().unwrap(),
+            sweep,
+            Profile::default(),
+        );
         let request = click_editor(&ctx, "Run map", |ui| {
             state.ui(
                 ui,
@@ -933,7 +937,16 @@ fn saved_wam_capture_matches_interactive_runs() {
     compare_all_five(Some(crate::wamipe::capture_fixture()));
 }
 
+#[test]
+#[ignore = "requires PYTRAZERS_PYTHON pointing to a Python with pytrazers installed"]
+fn python_matches_interactive_runs() {
+    compare_with_solver(None, Some(super::super::python::register_fixture()));
+}
+
 fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
+    compare_with_solver(nowcast, None);
+}
+fn compare_with_solver(nowcast: Option<crate::wamipe::WamIpe>, python: Option<u64>) {
     let (locations, mut c, mut plan) = fixture();
     let dir = std::env::temp_dir().join(crate::antenna::store::new_id("benchmark-output"));
     if let Some(w) = nowcast {
@@ -962,6 +975,11 @@ fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
     plan.tests.sweep.start_mhz = 7.;
     plan.tests.sweep.stop_mhz = 8.;
     plan.tests.ranges = plan.tests.sweep.clone();
+    if let Some(key) = python {
+        plan.methods.fill(false);
+        plan.tests.python.push(key);
+        plan.tests.maps[0].launch.hops = 2;
+    }
     plan.tests.maps[0].threshold_km = 2.5;
     plan.tests.maps[0].columns = 16;
     plan.tests.maps[0].rows = 16;
@@ -1014,7 +1032,14 @@ fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
     for (kind, step) in Kind::ALL.into_iter().zip(&record.steps) {
         assert_eq!(step.kind, Some(kind));
         assert!(!step.failed, "{} {}", step.test, step.details);
-        let usage = step.compute.expect("missing measured hardware in saved step");
+        if let Some(key) = python {
+            let report = step.python.as_ref().expect("Missing Python report");
+            assert_eq!(report.key, key);
+            assert!(report.calls > 0 && report.legs > 0 && report.setup_ms > 0.);
+        }
+        let usage = step
+            .compute
+            .expect("missing measured hardware in saved step");
         eprintln!("Hardware {kind:?} · {usage:?}");
         assert!(usage.trace.cpu || usage.trace.gpu, "{kind:?}");
         match policy.rays() {
@@ -1071,7 +1096,7 @@ fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
         let labels = render(vec![]);
         let pos = labels
             .iter()
-            .filter(|(s, _)| s == "▸  K")
+            .filter(|(s, _)| s == &format!("▸  {}", record.steps[n].method))
             .nth(n)
             .unwrap_or_else(|| panic!("Missing table row {n}: {labels:?}"))
             .1;
@@ -1138,4 +1163,30 @@ fn homing_elevation_settings_are_independent_and_survive_reload() {
         .validate_tests()
         .unwrap_err()
         .contains("2D homing solver"));
+}
+
+#[test]
+fn python_selections_survive_reload_and_per_type_overrides() {
+    let (_, _, mut plan) = fixture();
+    plan.methods.fill(false);
+    plan.tests.python = vec![92, 93];
+    plan.tests.python_overrides[Kind::Fan as usize] = vec![93];
+    plan.tests.method_overrides[Kind::Fan as usize] = Some([false; Method::ALL.len()]);
+    let data = serde_json::to_vec(&plan).unwrap();
+    let restored: Plan = serde_json::from_slice(&data).unwrap();
+    assert_eq!(restored, plan);
+    let selected = |kind| restored.methods_for(kind).collect::<Vec<_>>();
+    assert_eq!(selected(Kind::Fan), vec![Method::External(93, false)]);
+    assert_eq!(
+        selected(Kind::Single),
+        vec![Method::External(92, false), Method::External(93, false)]
+    );
+    // Unknown registrations must stay unavailable, without matching by name.
+    let options = restored.options(Method::External(93, false), RunMode::Fan);
+    assert!(super::super::python::problem(
+        &options,
+        options.slice_geometry(),
+        hf_raytracers::Backend::Cpu,
+    )
+    .is_some());
 }

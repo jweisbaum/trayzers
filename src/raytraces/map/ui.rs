@@ -111,7 +111,15 @@ impl State {
                     }
                     let adjustable_grid = config.is_some_and(|c| c.snapshot_time().is_none());
                     settings.analysis_ui(ui, radius_deg, adjustable_grid);
-                    let problem = if settings.options.source_id.is_none() && wam.is_none() {
+                    let python_problem = super::super::python::problem(
+                        &settings.options, settings.geometry, self.profile.for_run().backend,
+                    );
+                    if submit && python_problem.is_some() {
+                        self.error = python_problem.map(str::to_owned);
+                    }
+                    let problem = if python_problem.is_some() {
+                        python_problem.map(str::to_owned)
+                    } else if settings.options.source_id.is_none() && wam.is_none() {
                         Some(
                             "Waiting for WAM-IPE density. You can also choose a saved model."
                                 .to_string(),
@@ -171,7 +179,7 @@ impl State {
             let name = if run.settings.options.ensemble {
                 "Ensemble".into()
             } else {
-                format!("{:?}", run.settings.options.method)
+                super::super::ui::short_name(run.settings.options.method)
             };
             ui.push_id(("map_run", run.id), |ui| {
                 ui.horizontal(|ui| {

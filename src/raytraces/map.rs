@@ -490,7 +490,11 @@ impl State {
             ui.strong(format!("{} · {value}", raster.metric.label()));
             let (_, m, _) = self.current.unwrap();
             let (method, rasters) = &maps.methods[m];
-            ui.small(format!("{method:?} · {}", maps.caption));
+            ui.small(format!(
+                "{} · {}",
+                super::ui::short_name(*method),
+                maps.caption
+            ));
             for other in rasters.iter().filter(|r| {
                 r.metric != raster.metric
                     && ((raster.metric == Metric::ArcPreference

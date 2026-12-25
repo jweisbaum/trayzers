@@ -38,6 +38,8 @@ pub(in crate::raytraces) struct Step {
     pub(super) file: Option<String>,
     #[serde(skip)]
     pub(super) data: Option<Arc<[u8]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<super::super::python::Report>,
     pub method: String,
     pub test: String,
     pub frequencies: usize,
@@ -291,7 +293,11 @@ impl Record {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         let columns = [
-                            Some(76.),
+                            Some(if rows.iter().any(|(_, s)| s.python.is_some()) {
+                                185.
+                            } else {
+                                76.
+                            }),
                             Some(94.),
                             Some(122.),
                             Some(127.),
@@ -432,6 +438,9 @@ impl Record {
                                             }
                                         });
                                         viewer.show(ui, step, dir);
+                                        if let Some(info) = &step.python {
+                                            ui.label(info.summary());
+                                        }
                                         ui.label(&step.details);
                                     });
                                 });

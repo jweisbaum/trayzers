@@ -107,6 +107,8 @@ pub(super) fn run_group<'a>(
             summary.push_str(" · GPU-assisted fan");
         }
         summary.push_str(&format!(" ({name})"));
+    } else if matches!(options.method, Method::External(..)) {
+        summary.push_str(" · Python tracing");
     } else {
         summary.push_str(" · CPU tracing");
     }

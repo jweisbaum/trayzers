@@ -212,7 +212,13 @@ impl Engine<'_> {
     /// Matching forward solvers also use device orbits for homing.
     /// Specialist methods retain their own integrators.
     pub fn with_acceleration(mut self, request: Backend) -> Self {
-        self.gpu.policy = request;
+        // The external provider negotiates its own device policy. Never send
+        // its launches through a built-in GPU pilot, retry or orbit kernel.
+        self.gpu.policy = if matches!(self.settings.method, crate::Method::External(..)) {
+            Backend::Cpu
+        } else {
+            request
+        };
         self
     }
     /// Minimum number of independent jobs in a GPU dispatch (default 1).

@@ -115,6 +115,7 @@ impl Usage {
 
 #[derive(Default)]
 struct Clock {
+    python: Option<super::super::python::Report>,
     usage: Usage,
     last: Option<(Instant, Phase)>,
     totals: Timing,
@@ -175,6 +176,29 @@ impl Profile {
         }
     }
 
+    pub fn python_setup(&self) {
+        self.phase(Phase::Processing);
+    }
+    pub fn python_start(&self, report: super::super::python::Report) {
+        if let Some(clock) = &self.clock {
+            clock.lock().unwrap().python = Some(report)
+        }
+    }
+    pub fn python_batch(&self, gpu: bool, ms: f64, legs: usize) {
+        if let Some(clock) = &self.clock {
+            let mut c = clock.lock().unwrap();
+            c.usage.trace.cpu |= !gpu;
+            c.usage.trace.gpu |= gpu;
+            if let Some(report) = &mut c.python {
+                report.compute_ms += ms;
+                report.calls += 1;
+                report.legs += legs;
+            }
+        }
+    }
+    pub(super) fn python(&self) -> Option<super::super::python::Report> {
+        self.clock.as_ref()?.lock().unwrap().python.clone()
+    }
     pub fn traced(&self, stats: &AccelerationStats) {
         if let Some(clock) = &self.clock {
             let mut clock = clock.lock().unwrap();

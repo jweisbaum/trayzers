@@ -228,7 +228,8 @@ impl Run {
             };
             let dimension = if options.volume() { " 3D" } else { "" };
             let name = format!(
-                "{method:?}{tag}{dimension} · {} MHz  #{id}",
+                "{}{tag}{dimension} · {} MHz  #{id}",
+                super::ui::short_name(method),
                 crate::layers::fmt_deg(mhz)
             );
             let hue = 0.52 + (id - 1) as f32 * 0.618_034 + index as f32 / Method::ALL.len() as f32;

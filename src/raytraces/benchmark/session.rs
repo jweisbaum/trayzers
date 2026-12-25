@@ -272,7 +272,11 @@ impl Active {
         let step = Step {
             kind: Some(kind),
             test: kind.label().into(),
-            method: format!("{method:?}"),
+            method: if matches!(method, Method::External(..)) {
+                super::super::ui::method_name(method)
+            } else {
+                format!("{method:?}")
+            },
             frequencies,
             ..Default::default()
         };
@@ -387,6 +391,7 @@ impl Active {
             }
         }
         self.step.time = self.profile.timing();
+        self.step.python = self.profile.python();
         self.step.compute = Some(self.profile.usage());
         if !self.step.failed && !cancelled {
             let draw = Instant::now();
