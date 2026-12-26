@@ -10,8 +10,8 @@ egui = "0.38"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rayon = "1.12"
 # All builds include both compute backends. Hardware is optional at runtime.
-hf-raytracers = { path = "vendor/hf-raytracers", features = ["gpu"] }
-sami-rust = { path = "vendor/sami-rust", features = ["gpu"] }
+hf-raytracers = { path = "../trayzerses_raytracers", features = ["gpu"] }
+sami-rust = { path = "../sami3_rust", features = ["gpu"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # TLS via rustls with the pure-Rust `ring` provider: no cmake, no C toolchain, no system OpenSSL.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }

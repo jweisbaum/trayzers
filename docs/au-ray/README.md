@@ -1,6 +1,6 @@
 # AU-Ray demo decompilation and comparison with L
 
-[Search the pseudocode offline](AU-Ray-pseudocode.html) · [Download the archive](AU-Ray-pseudocode.zip) · [Run the Rust comparisons](../../vendor/hf-raytracers/AURAY.md)
+[Search the pseudocode offline](AU-Ray-pseudocode.html) · [Download the archive](AU-Ray-pseudocode.zip) · [Run the Rust comparisons](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/AURAY.md)
 
 The three Linux x86-64 executables in the [AU-Ray demo](https://doi.org/10.5281/zenodo.15301110)
 contain the ray solver, photon map generator and profile generator. The Python
@@ -22,13 +22,13 @@ raytracer +0x367e0.
 | --- | --- | --- |
 | [readConfigFile +0x9970](AU-Ray-pseudocode.html#raytracer-00009970) | Parsing and validation of profile and integration settings | Shared engine settings, archived test inputs |
 | [interpolate3D +0x2e1a0](AU-Ray-pseudocode.html#raytracer-0002e1a0), [calc_grad_X +0x309a0](AU-Ray-pseudocode.html#raytracer-000309a0) | Cell interpolation and derivatives | Shared medium, test profile and solver stencil |
-| [rindex_WFWC +0x27270](AU-Ray-pseudocode.html#raytracer-00027270), [AH_WFWC +0x277b0](AU-Ray-pseudocode.html#raytracer-000277b0) | Complex Appleton–Hartree index and derivatives with field and collisions | [appleton, initial, rhs](../../vendor/hf-raytracers/src/auray.rs) |
+| [rindex_WFWC +0x27270](AU-Ray-pseudocode.html#raytracer-00027270), [AH_WFWC +0x277b0](AU-Ray-pseudocode.html#raytracer-000277b0) | Complex Appleton–Hartree index and derivatives with field and collisions | [appleton, initial, rhs](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/auray.rs) |
 | [BQ_WFWC +0x2b400](AU-Ray-pseudocode.html#raytracer-0002b400), [BQ_WFNC +0x2cbc0](AU-Ray-pseudocode.html#raytracer-0002cbc0) | Booker polynomial with or without collisions | booker |
 | [calc_critical_Z +0x2f8f0](AU-Ray-pseudocode.html#raytracer-0002f8f0) | Condition for a change of magnetoionic sign | crossing_mode |
 | [integrate_ck45 +0x367e0](AU-Ray-pseudocode.html#raytracer-000367e0), [step_controller +0x364c0](AU-Ray-pseudocode.html#raytracer-000364c0) | Stage selection, six-component error, retries, time accumulation | step, scaled_error, step_factor, run |
-| [calc_mode_polarization +0x330f0](AU-Ray-pseudocode.html#raytracer-000330f0), [reflectHop +0x35950](AU-Ray-pseudocode.html#raytracer-00035950) | Polarization at the lower ionosphere and specular reflection | [polarization](../../vendor/hf-raytracers/src/auray/polarization.rs), [Flight::accept](../../vendor/hf-raytracers/src/engine.rs) |
+| [calc_mode_polarization +0x330f0](AU-Ray-pseudocode.html#raytracer-000330f0), [reflectHop +0x35950](AU-Ray-pseudocode.html#raytracer-00035950) | Polarization at the lower ionosphere and specular reflection | [polarization](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/auray/polarization.rs), [Flight::accept](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/engine.rs) |
 | [calc_field_reflection +0x35e90](AU-Ray-pseudocode.html#raytracer-00035e90), [calc_splitting_selectbranch +0x35bb0](AU-Ray-pseudocode.html#raytracer-00035bb0) | Fresnel amplitudes, projection and stronger-mode selection | Soil::fresnel, conversion, dominant |
-| [printStrike_bin +0x3e250](AU-Ray-pseudocode.html#raytracer-0003e250), [photonmap integrator +0x37000](AU-Ray-pseudocode.html#photonmap-00037000) | Arrival mode, position, direction, signed power and elapsed time | [Figure 5 comparisons](../../vendor/hf-raytracers/src/auray/photons.rs) |
+| [printStrike_bin +0x3e250](AU-Ray-pseudocode.html#raytracer-0003e250), [photonmap integrator +0x37000](AU-Ray-pseudocode.html#photonmap-00037000) | Arrival mode, position, direction, signed power and elapsed time | [Figure 5 comparisons](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/auray/photons.rs) |
 | [generateProfile +0x115c0](AU-Ray-pseudocode.html#generate-000115c0) | Separate generation of ionosphere inputs | Trayzers supplies its selected medium |
 
 ## What changed in L
@@ -78,7 +78,7 @@ propagation, all 192 systematically sampled histories matched. In the separate
 set of 51 rare mode-changing histories, 39 matched and some endpoint errors
 exceeded 1,000 km. Replaying a reflection isolates the local calculation.
 It cannot establish that the incoming path is accurate. The [comparison
-tables](../../vendor/hf-raytracers/AURAY.md) report both magnetic presets
+tables](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/AURAY.md) report both magnetic presets
 and distinguish the two tests.
 
 ## Recovery and attribution

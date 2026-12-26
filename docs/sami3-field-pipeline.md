@@ -9,13 +9,13 @@ in that order.
 
 ## What changed
 
-The [host](../vendor/sami-rust/src/sami3/acceleration/fields.rs) prepares
+The [host](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/fields.rs) prepares
 the field terms that depend only on the incoming state. These include
 pressure, neutral collisions, nightglow and temperature-dependent reaction
 rates. It splits the force into high and low parts to retain small residuals
 when the ion momentum term nearly cancels it.
 
-The [source kernel](../vendor/sami-rust/src/sami3/acceleration/kernels.rs)
+The [source kernel](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/kernels.rs)
 adds ion-pair, chemical and daylight terms. It writes the velocity and
 density equations in altitude-major order so adjacent lanes can sweep
 adjacent ions and field lines. Both GPU backends run the ordered sweeps
@@ -23,7 +23,7 @@ directly from this buffer. The CPU reads seven velocities, seven densities
 and five daylight rates per cell. Those rates let the CPU keep the
 temperature equations in double precision.
 
-The [worker](../vendor/sami-rust/src/sami3/acceleration/dispatch.rs)
+The [worker](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/dispatch.rs)
 submits the copy before reusing the solver buffers. A separate thread
 waits for the readback. Up to three tiles of at most 16,384 cells each can
 be in progress. The worker reuses constants while the inputs match and
@@ -46,7 +46,7 @@ The [app](../src/ionomodel/sami3.rs) can keep one healthy worker for
 sampling and later runs under the same compute setting. It releases the
 solver workspaces, plasma and sampling tables between runs. Sampling can
 retry device selection independently after a failed field calculation.
-The [Apex basis](../vendor/sami-rust/src/apex_basis.rs) now uses fixed
+The [Apex basis](https://github.com/jweisbaum/sami3_rust/blob/main/src/apex_basis.rs) now uses fixed
 degree-eight loops for initialization and geographic planning on both paths.
 
 ## End-to-end timing
@@ -106,6 +106,6 @@ wgpu path by disabling CubeCL startup.
 ```sh
 cargo test --locked nowcast_uses_gpu -- --ignored --nocapture --test-threads=1
 CUBECL_WGPU_MAX_TASKS=0 cargo test --locked nowcast_uses_gpu -- --ignored --nocapture --test-threads=1
-cargo test --manifest-path vendor/sami-rust/Cargo.toml --features gpu --lib
-cargo test --manifest-path vendor/sami-rust/Cargo.toml --features gpu --lib gpu_field_steps -- --ignored --nocapture
+cargo test --manifest-path ../sami3_rust/Cargo.toml --features gpu --lib
+cargo test --manifest-path ../sami3_rust/Cargo.toml --features gpu --lib gpu_field_steps -- --ignored --nocapture
 ```

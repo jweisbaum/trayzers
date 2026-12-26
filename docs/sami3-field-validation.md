@@ -7,11 +7,11 @@
 > pipeline with one readback per batch.
 
 [Trayzers](../src/ionomodel/sami3.rs) now uses
-[`Accelerator::step`](../vendor/sami-rust/src/sami3/acceleration/mod.rs)
-throughout the simulation. The [kernels](../vendor/sami-rust/src/sami3/acceleration/kernels.rs)
+[`Accelerator::step`](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/mod.rs)
+throughout the simulation. The [kernels](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/kernels.rs)
 evaluate ion-pair collision and momentum sums, daytime ionization spectra,
 chemical production and loss, and the ordered parallel velocity and density
-equations. The [host](../vendor/sami-rust/src/sami3/acceleration/fields.rs)
+equations. The [host](https://github.com/jweisbaum/sami3_rust/blob/main/src/sami3/acceleration/fields.rs)
 keeps up to three batches of complete field lines in progress. Each holds at
 most 16,384 cells. The CPU prepares temperature-dependent rates, advances
 temperatures, computes potential and transport and enforces timestep limits.

@@ -21,14 +21,14 @@ Both `.gpuRestart` files show the same Metal compute submission from `finaltests
 
 ## What the test was doing
 
-I rebuilt the pre-crash test executable offline. Its Mach-O UUID matched both WindowServer stack samples (`81125290-D24D-36F4-86EC-B9D8A4BC8367`). I did not run the rebuilt test. The samples at 23:34:47 and 23:35:27 show the same wait in [the route comparison test](../vendor/hf-raytracers/src/gpu/verify.rs).
+I rebuilt the pre-crash test executable offline. Its Mach-O UUID matched both WindowServer stack samples (`81125290-D24D-36F4-86EC-B9D8A4BC8367`). I did not run the rebuilt test. The samples at 23:34:47 and 23:35:27 show the same wait in [the route comparison test](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/gpu/verify.rs).
 
-The return address in that test was `0x1001cdcf4` after removing the load slide. This is the first of the paired survey calls, `full.survey`, which uses the ordinary path for 24 launch directions. The thread reached `Engine::integrate`, [CubeCL dispatch](../vendor/hf-raytracers/src/gpu/cube.rs) and `Client::read_one`. It was waiting for the result. The test also exercises a reduced map path and direct wgpu, but the samples point to neither of those calls. The samples don't identify the exact method, hop or ray.
+The return address in that test was `0x1001cdcf4` after removing the load slide. This is the first of the paired survey calls, `full.survey`, which uses the ordinary path for 24 launch directions. The thread reached `Engine::integrate`, [CubeCL dispatch](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/gpu/cube.rs) and `Client::read_one`. It was waiting for the result. The test also exercises a reduced map path and direct wgpu, but the samples point to neither of those calls. The samples don't identify the exact method, hop or ray.
 
 ## What the reports can tell us
 
 - Several engines failed to accept command queue pointer updates, even when the driver retried. The driver also reported failures controlling GFXOFF, a [GPU power-saving feature](https://docs.kernel.org/gpu/amdgpu/thermal.html). The second report shows a failed power-limit request. These errors were observed during the stall and recovery. Their timing cannot establish that a power transition triggered it.
-- Both reports show idle compute and shader units at capture time and zero recorded VM protection faults. The [trace kernel](../vendor/hf-raytracers/src/gpu/trace.rs) limits each dispatch to 4,096 attempts and 2,048 accepted steps per ray. There is no direct evidence of an infinite shader loop or an illegal memory access. A workload that triggers a driver or firmware fault remains possible.
+- Both reports show idle compute and shader units at capture time and zero recorded VM protection faults. The [trace kernel](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/src/gpu/trace.rs) limits each dispatch to 4,096 attempts and 2,048 accepted steps per ray. There is no direct evidence of an infinite shader loop or an illegal memory access. A workload that triggers a driver or firmware fault remains possible.
 - At 23:34:08, `pmset` reported a CPU speed limit of 20%. This tells us little about GPU temperature. The records cannot distinguish a thermal or hardware problem from a driver or firmware bug.
 
 ## Running on Intel

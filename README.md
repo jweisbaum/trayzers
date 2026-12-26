@@ -330,7 +330,7 @@ as workers become available. Compatible rays share GPU submissions across
 frequencies. The app combines results in frequency order and keeps
 antenna patterns, noise and operating frequency selection separate.
 A fixed carrier still takes one pass per method. See the
-[frequency scheduler](vendor/hf-raytracers/ACCELERATION.md#multiple-frequencies)
+[frequency scheduler](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/ACCELERATION.md#multiple-frequencies)
 for forward sweeps and adaptive searches.
 
 **CPU tracing** uses one Rayon thread pool across all 16 methods in 2D,
@@ -339,7 +339,7 @@ homing seeds can run concurrently. The same CPU routines handle fallback
 from the GPU. The default uses all available logical processors. Four-lane
 SIMD accelerates launch directions, section and geographic interpolation,
 and plasma calculations where samples are independent. Each ray still
-advances in order. See the [per-method CPU details](vendor/hf-raytracers/ACCELERATION.md#cpu-work-sharing).
+advances in order. See the [per-method CPU details](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/ACCELERATION.md#cpu-work-sharing).
 
 **Run notes** lists the GPU backends used by each map method across all
 passes. A slice reports its backend in the layer details. A run can use
@@ -386,7 +386,7 @@ All five electron density sources can supply both GPU backends in 2D
 and 3D. D, I, 3D K and L–P can sample WMM2025 on the GPU.
 L–P use cubic interpolation of Earth-fixed field vectors. All frequencies
 and methods in a run share the same electron density snapshot.
-See the [library's numerical limits](vendor/hf-raytracers/ACCELERATION.md).
+See the [library's numerical limits](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/ACCELERATION.md).
 
 ### Reading the rasters
 
@@ -613,11 +613,11 @@ reference versions, tests and differences from upstream.
 
 | Method | How it traces the ray |
 |---|---|
-| [L · AU-Ray](vendor/hf-raytracers/AURAY.md) | Switches between two propagation equations and follows the stronger reflected mode at each ground bounce. |
-| [M · IONORT](vendor/hf-raytracers/IONORT.md) | Predicts and corrects each step in group range, starting with Runge–Kutta steps. |
-| [N · IonoTrace](vendor/hf-raytracers/IONOTRACE.md) | Uses the OT 75-76 equations. Can integrate collisional loss if given a collision profile. |
-| [O · AutoNVIS](vendor/hf-raytracers/AUTONVIS.md) | Traces index gradients with a changing field angle. Corrects upstream units, wave labels and bending direction. |
-| [P · PyRayHF](vendor/hf-raytracers/PYRAYHF.md) | Uses the spherical 2D gradient solver with distinct phase and group indices. The app adds 3D propagation. |
+| [L · AU-Ray](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/AURAY.md) | Switches between two propagation equations and follows the stronger reflected mode at each ground bounce. |
+| [M · IONORT](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/IONORT.md) | Predicts and corrects each step in group range, starting with Runge–Kutta steps. |
+| [N · IonoTrace](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/IONOTRACE.md) | Uses the OT 75-76 equations. Can integrate collisional loss if given a collision profile. |
+| [O · AutoNVIS](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/AUTONVIS.md) | Traces index gradients with a changing field angle. Corrects upstream units, wave labels and bending direction. |
+| [P · PyRayHF](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/PYRAYHF.md) | Uses the spherical 2D gradient solver with distinct phase and group indices. The app adds 3D propagation. |
 
 See [GPU acceleration](#gpu-acceleration) for eligible searches and fans.
 The layer details report whether the GPU helped. For a range scan the
@@ -794,7 +794,7 @@ The CPU and GPU use the same source samples for single and ensemble runs.
 
 All traces use WMM2025 and stop at 1,000 km. Higher source levels stay
 available for interpolation near the ceiling.
-See the [method guide](vendor/hf-raytracers/README.md#choose-a-method).
+See the [method guide](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/README.md#choose-a-method).
 
 ## Realtime space weather
 
@@ -1709,7 +1709,7 @@ the same profile everywhere, which can make short runs look nearly
 uniform. Regenerate older runs to use the new default.
 
 The full grid uses several GB of RAM. See the bundled solver's
-[scientific limitations](vendor/sami-rust/REFERENCE_DEVIATIONS.md).
+[scientific limitations](https://github.com/jweisbaum/sami3_rust/blob/main/REFERENCE_DEVIATIONS.md).
 
 **Regenerate model** starts a fresh solve. The last successful snapshot
 stays in `sami3/<config-id>.bin` beside the config index until replaced
@@ -1831,7 +1831,7 @@ The prediction engine does not use any config.
 | IRI-2026 | International Reference Ionosphere 2026 | 45, and 16 value fields | the table of the 50 `JF` switches in `irisub.for` (version 2026.04), the prompts of `iritest.for` and `00_readme.txt` at irimodel.org/IRI-2026 |
 | NeQuick 2 | NeQuick 2 (ITU-R P.531) | 8, and 5 value fields | the ITU-R P.531 software supplement (`README.txt`, `NeQuick_2.for`, `slQu_2.for`), Report ITU-R P.2297-1, ICTP's web model |
 | E-CHAIM | Empirical Canadian High Arctic Ionospheric Model | 8, and 2 value fields | the E-CHAIM Primer (version 3.0) and the C package (version 3.2.4) |
-| SAMI3 | NRL SAMI3 3.22 | 16 | [Native Rust solver](vendor/sami-rust/README.md), [configuration](vendor/sami-rust/CONFIGURATION.md) and [profiles](vendor/sami-rust/OUTPUTS.md) |
+| SAMI3 | NRL SAMI3 3.22 | 16 | [Native Rust solver](https://github.com/jweisbaum/sami3_rust/blob/main/README.md), [configuration](https://github.com/jweisbaum/sami3_rust/blob/main/CONFIGURATION.md) and [profiles](https://github.com/jweisbaum/sami3_rust/blob/main/OUTPUTS.md) |
 | WAM-IPE Nowcast Capture | NOAA WAM-IPE | None | Trayzers download of ipe05 maps and matching ipe10 density |
 | NEDM | Neustrelitz Electron Density Model (NEDM2020) | 4, and 1 value field | Hoque, Jakowski and Prol (2022), DLR's model page, the IMPC models service interface, the CCMC run forms |
 
@@ -1883,7 +1883,7 @@ read; the other configs and values are kept.
 `--library ionosphere` opens the tab, `--iono-config NAME` opens a saved
 config and `--iono-new TYPE` (`iri-2026`, `nequick-2`, `e-chaim`, `nedm`, `sami3`, `wam-ipe-nowcast-capture`) opens the form for a new one with the type picked.
 
-See the SAMI [source notices](vendor/sami-rust/NOTICE). The NeQuick 2 package says it is
+See the SAMI [source notices](https://github.com/jweisbaum/sami3_rust/blob/main/NOTICE). The NeQuick 2 package says it is
 meant for scientific use only, E-CHAIM is under the GNU GPL version 3, IRI
 asks for an acknowledgement, and no source code is published for NEDM.
 
@@ -1915,10 +1915,23 @@ Requires a stable Rust toolchain (1.89 or newer). Windows MSVC builds
 use the Windows SDK resource compiler to embed the app icon. The
 [desktop icons](packaging/icon.md) are included in the repository.
 
+Clone Trayzers and run the setup script from the app checkout. The script
+downloads the two Rust libraries next to `trayzers` using the same revisions
+as the automated builds. On Windows, run these commands in Git Bash.
+
 ```sh
-cargo build --release
+git clone https://github.com/jweisbaum/trayzers.git
+cd trayzers
+bash tools/checkout-libraries.sh
+cargo build --release --locked
 ./target/release/Trayzers
 ```
+
+Cargo uses [SAMI3](https://github.com/jweisbaum/sami3_rust) at
+`../sami3_rust` and the [HF raytracers](https://github.com/jweisbaum/trayzerses_raytracers)
+at `../trayzerses_raytracers`. Changes in either checkout apply on the next
+build. The setup script leaves existing checkouts and local edits intact.
+The packaged app runs without the source directories.
 
 On macOS, package the local build with its Finder and Dock icon.
 
@@ -2014,7 +2027,7 @@ src/ionomodel/sami3.rs  SAMI3 integration, profile sampling, maps and slice band
 src/ionoconfig/sami3_runs.rs  background simulation jobs and saved snapshots
 src/ionomodel/nequick.rs  NeQuick 2 (ITU-R P.531), rewritten from the reference Fortran
 src/ionoconfig/  options for IRI, NeQuick, E-CHAIM, NEDM and SAMI3
-vendor/sami-rust/  native SAMI solver, reference data and source notices
+../sami3_rust/  native SAMI solver, reference data and source notices
 src/antenna/catalog.rs standard HF antennas per band, tuned to resonance
 src/slippy.rs   Web Mercator OpenStreetMap view for picking a location's position
 src/noise.rs    noise modes for locations, noise-source model, Census and OpenStreetMap lookups
@@ -2030,7 +2043,7 @@ src/realtime.rs space-weather feeds: polling threads, parsers, grids, series, co
 src/charts.rs   time-series charts (axes, bands, bars, areas, hover) for the panel below the map
 src/slice.rs    vertical profile along an azimuth: data assembly and drawing
 src/raytraces.rs and src/raytraces/  2D and 3D slice traces, geographic raytrace maps, density profiles and solver adapters
-vendor/hf-raytracers/  standalone A–P library used by the slice
+../trayzerses_raytracers/  standalone A–P library used by the slice
 src/ccir.rs     CCIR/URSI monthly-median foF2 and M(3000)F2 maps, modip grid, hmF2
 src/voacap.rs   VOACAP coefficient maps: CCIR 322 atmospheric noise and foEs
 src/ionex.rs    gzip and Unix-compress decoders, IONEX parser, GIM feed
