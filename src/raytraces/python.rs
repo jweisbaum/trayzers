@@ -186,7 +186,7 @@ pub(crate) fn controls(ui: &mut egui::Ui) {
     }
     egui::Window::new("Python raytracers")
         .open(&mut open)
-        .default_width(545.)
+        .default_width(650.)
         .vscroll(true)
         .show(ui.ctx(), |ui| {
             let busy = state.pending.is_some();
@@ -246,12 +246,17 @@ impl Editor {
         egui::Grid::new("python_binding")
             .num_columns(3)
             .show(ui, |ui| {
-                for (label, value) in [
-                    ("Python executable", &mut d.python),
-                    ("Solver file or entry:name", &mut d.source),
+                let python_hint = "/usr/local/bin/python3 or /opt/anaconda3/envs/rays/bin/python or /Users/me/.venv/bin/python";
+                for (label, value, hint) in [
+                    ("Python path", &mut d.python, python_hint),
+                    ("Solver file or entry:name", &mut d.source, ""),
                 ] {
                     ui.label(label);
-                    ui.add(egui::TextEdit::singleline(value).desired_width(265.));
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .hint_text(egui::RichText::new(hint).small())
+                            .min_size(egui::vec2(405., 0.)),
+                    );
                     if ui.button("Browse…").clicked() {
                         if let Some(p) = rfd::FileDialog::new().pick_file() {
                             *value = p.display().to_string();
@@ -259,7 +264,7 @@ impl Editor {
                     }
                     ui.end_row();
                 }
-                ui.label("File factory");
+                ui.label("Class Name");
                 ui.add_enabled(
                     !d.source.starts_with("entry:"),
                     egui::TextEdit::singleline(&mut d.factory),

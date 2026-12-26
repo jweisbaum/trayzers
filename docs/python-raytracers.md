@@ -18,7 +18,7 @@ python3 -m venv .venv
 On Windows use `.venv\Scripts\python.exe`. To try the smaller spherical Snell example, install `examples/snell`. A local Python file can use just the SDK and its own dependencies.
 
 1. Open **Settings → Python raytracers → Manage**.
-2. Pick the absolute Python executable path from your environment. Enter `entry:hamiltonian`, `entry:snell` or select your own Python file. The default file factory is `Solver`.
+2. In **Python path**, select the Python executable in your environment. Enter `entry:hamiltonian`, `entry:snell` or select your own Python file. For a local file, **Class Name** defaults to `Solver` and also accepts the name of a factory function.
 3. Give the registration a label. Choose **Trust, check and save**. This launches Python, imports the selected implementation, checks the protocol and reads its capabilities. The first actual job runs the numerical code.
 4. Select the new solver in a map, slice or benchmark. To compare two environments in the same test, register each separately. Methods A–P remain the members of the built-in Ensemble.
 5. Edit the file and run again. A fresh worker reads your changes. Recheck the registration after changing supported modes, geometries or devices. **Remove** removes a binding and leaves the Python environment alone.
