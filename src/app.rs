@@ -8909,6 +8909,7 @@ impl eframe::App for TrayzersApp {
         }
         // The model configs' maps follow what is saved in the Library.
         self.iono_configs.poll_sami3();
+        self.iono_configs.poll_archive();
         if crate::ionomodel::sync(self.iono_configs.items()) {
             // The same slot and output can refer to a newly generated snapshot.
             self.slice_cache = None;

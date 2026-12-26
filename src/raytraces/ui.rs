@@ -621,6 +621,8 @@ impl Options {
                     density.valid.format("%d %b %H:%M")
                 ));
             }
+        } else if let Some(a) = config.and_then(|c| c.archive.as_ref()) {
+            ui.small(a.description());
         } else if let Some(w) = config.and_then(|c| c.capture.as_ref()) {
             ui.small(w.times());
         } else if config.is_some_and(|c| matches!(c.model, ModelType::EChaim | ModelType::Sami3)) {

@@ -1,4 +1,4 @@
-//! NEC-2 card decks (`.nec`), as EZNEC Pro, 4nec2, VE3KSM Antenna Studio,
+//! NEC wire card decks (`.nec`), as EZNEC Pro, 4nec2, VE3KSM Antenna Studio,
 //! AN-SOF, xnec2c and hand editing write them.
 //!
 //! Cards are read free-format (fields separated by blanks or commas, an
@@ -29,7 +29,7 @@ use super::super::model::{
     AntennaModel, Ground, LineEnd, Load, LoadKind, Place, Source, SourceKind, TransmissionLine,
     Wire,
 };
-use super::{decode_text, parse_num};
+use super::{decode_text, expr};
 
 /// NEC's frequency when a deck has no `FR` card.
 const NEC_DEFAULT_MHZ: f64 = 299.8;
@@ -72,7 +72,12 @@ impl Card {
     }
 }
 
-fn parse_card(k: usize, line: &str, name: &str) -> Result<Option<Card>, String> {
+fn parse_card(
+    k: usize,
+    line: &str,
+    name: &str,
+    vars: &mut expr::Vars,
+) -> Result<Option<Card>, String> {
     let Some(mn) = mnemonic(line) else {
         return Ok(None);
     };
@@ -85,17 +90,58 @@ fn parse_card(k: usize, line: &str, name: &str) -> Result<Option<Card>, String> 
             text: rest.trim().to_string(),
         }));
     }
-    let mut vals = Vec::new();
-    for piece in rest.split(',') {
-        let p = piece.trim();
-        if p.is_empty() {
-            vals.push(0.0);
-            continue;
+    let rest = rest.split(['\'', '!', ';']).next().unwrap_or_default();
+    let rest = rest.strip_prefix(',').unwrap_or(rest);
+    if mn == "SY" {
+        for pair in expr::fields(rest, false) {
+            let (key, value) = pair
+                .split_once('=')
+                .ok_or_else(|| format!("{name} line {k}: expected SY variable=value"))?;
+            let key = key.trim().to_ascii_uppercase();
+            if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return Err(format!("{name} line {k}: invalid variable name {key:?}"));
+            }
+            let value = expr::eval(value, vars, false)
+                .map_err(|e| format!("{name} line {k}: SY {key} · {e}"))?;
+            vars.insert(key, value);
         }
-        for tok in p.split_whitespace() {
-            vals.push(parse_num(tok).ok_or_else(|| {
-                format!("{name} line {k}: field {tok:?} on card {mn} is not a number")
-            })?);
+        return Ok(None);
+    }
+    let mut vals = Vec::new();
+    // The original fixed-column GW format is A2,I3,I5,7F10.
+    if mn == "GW" && rest.is_ascii() && rest.len() >= 78 && !rest.contains(',') {
+        let fixed = std::iter::once(&rest[..3])
+            .chain(std::iter::once(&rest[3..8]))
+            .chain((0..7).map(|i| &rest[8 + i * 10..18 + i * 10]))
+            .map(|s| {
+                if s.trim().is_empty() {
+                    Some(0.)
+                } else {
+                    super::parse_num(s)
+                }
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(row) = fixed.filter(|r| r[1] >= 1.) {
+            vals = row;
+        }
+    }
+    if vals.is_empty() {
+        for piece in expr::fields(rest, false) {
+            let p = piece.trim();
+            if p.is_empty() {
+                vals.push(0.);
+                continue;
+            }
+            for tok in expr::fields(p, true).into_iter().filter(|s| !s.is_empty()) {
+                let val = if mn == "GW" && vals.len() == 8 && tok.starts_with('#') {
+                    expr::eval(&tok[1..], vars, false).map(|n| expr::awg(n) * 0.5)
+                } else {
+                    expr::eval(tok, vars, false)
+                };
+                vals.push(val.map_err(|e| {
+                    format!("{name} line {k}: field {tok:?} on card {mn} is not a number · {e}")
+                })?);
+            }
         }
     }
     Ok(Some(Card {
@@ -176,13 +222,11 @@ fn apply_gm(wires: &mut Vec<NecWire>, c: &Card) {
         }
         return;
     }
-    let base: Vec<NecWire> = wires[start..].to_vec();
+    let mut base: Vec<NecWire> = wires[start..].to_vec();
     for k in 1..=nrpt {
-        for w in &base {
+        for w in &mut base {
+            transform(w, rot, shift);
             let mut copy = w.clone();
-            for _ in 0..k {
-                transform(&mut copy, rot, shift);
-            }
             if copy.tag != 0 {
                 copy.tag += itsi * k;
             }
@@ -367,10 +411,25 @@ pub fn import(name: &str, data: &[u8]) -> Result<AntennaModel, String> {
     let mut unknown: Vec<String> = Vec::new();
     let mut ge_ground = false;
 
+    let mut vars = expr::Vars::new();
     for (k, raw) in text.lines().enumerate() {
-        let Some(card) = parse_card(k + 1, raw, name)? else {
+        let Some(card) = parse_card(k + 1, raw, name, &mut vars)? else {
             continue;
         };
+        // Validate counts before expanding a formula into geometry.
+        let count = card.int(1).max(0) as usize;
+        let size = match card.name.as_str() {
+            "GR" | "GM" => wires.len().max(1).saturating_mul(count.saturating_add(1)),
+            "GX" => wires.len().saturating_mul(8),
+            "GA" | "GH" | "GW" => wires.len().saturating_add(count),
+            _ => 0,
+        };
+        if size > 100_000 || card.vals.iter().take(2).any(|x| x.abs() > 1e10) {
+            return Err(format!(
+                "{name} line {} · unreasonable card index or geometry count",
+                card.line
+            ));
+        }
         match card.name.as_str() {
             "CM" => {
                 if title.is_empty() {
@@ -716,6 +775,12 @@ pub fn import(name: &str, data: &[u8]) -> Result<AntennaModel, String> {
                 .into(),
         );
     }
+    if !vars.is_empty() {
+        notes.push(format!(
+            "Evaluated {} 4nec2 variables at their saved values.",
+            vars.len()
+        ));
+    }
     if !unknown.is_empty() {
         notes.push(format!(
             "Cards {} are not understood and are ignored.",
@@ -974,4 +1039,18 @@ mod tests {
         assert_eq!(mnemonic("  Ex 0 1"), Some("EX".into()));
         assert_eq!(mnemonic("Antenna model"), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn symbolic_4nec2_and_wire_deck_extensions() {
+    let s="CM Dipole\nCE\nSY len=10, h=5*cos(60) ' comment\nSY f = 7.1 * 2\nGW 1 21 -len/2 0 h len/2 0 h #12\nGE 0\nEX 0 1 11 0 1 0\nFR 0 1 0 0 f\nEN";
+    for ext in ["nec", "nec1", "nec2", "nec3", "nec4", "nec5", "inp"] {
+        let (_, m) = super::import_bytes(&format!("test.{ext}"), s.as_bytes()).unwrap();
+        assert!((m.wires[0].a[2] - 2.5).abs() < 1e-10);
+        assert!((m.wires[0].radius_m - 0.001026).abs() < 2e-6);
+        assert_eq!(m.wires[0].length_m(), 10.);
+        assert_eq!(m.freq_mhz, 14.2);
+    }
+    assert!(import("unknown.nec", s.replace("len/2", "missing").as_bytes()).is_err());
 }

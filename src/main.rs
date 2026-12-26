@@ -393,7 +393,7 @@ fn parse_args() -> Result<StartupOptions, String> {
                      models2: {}\n\
                      TRAYZERS_CONFIG_DIR overrides where saved locations and antennas are kept.\n\
                      TRAYZERS_CACHE_DIR overrides where downloads are cached.\n\
-                     Antenna imports: EZNEC .ez, MMANA-GAL .maa, NEC-2 .nec, VE3KSM Antenna Studio .json.",
+                     Antenna imports: EZNEC .ez, AutoEZ .weq, MMANA-GAL .maa, NEC 1–5 wire decks, VE3KSM .json, FEKO .ffe, CST .ffs, HFSS .ffd, openEMS .h5, NEC .out and 3D gain tables.",
                     identity::NAME,
                     app::Layers::NAMES,
                     app::ChartSet::NAMES,

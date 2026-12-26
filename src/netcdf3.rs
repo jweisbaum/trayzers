@@ -67,7 +67,7 @@ pub struct NetCdf3<'a> {
     pub attrs: HashMap<String, AttrValue>,
     pub vars: Vec<Var>,
     numrecs: usize,
-    record_size: usize,
+    pub(crate) record_size: usize,
 }
 
 struct Cursor<'a> {
@@ -212,9 +212,12 @@ impl<'a> NetCdf3<'a> {
             for _ in 0..nvars {
                 let name = c.name(version)?;
                 let nd = c.count(version)?;
+                if nd > data.len() / 4 { return Err("Invalid NetCDF rank".into()); }
                 let mut vd = Vec::with_capacity(nd);
                 for _ in 0..nd {
-                    vd.push(c.count(version)?);
+                    let id = c.count(version)?;
+                    if id >= dims.len() { return Err("Invalid NetCDF dimension".into()); }
+                    vd.push(id);
                 }
                 let vattrs = read_attrs(&mut c, version)?;
                 let nc_type = c.u32()?;

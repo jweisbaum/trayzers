@@ -96,6 +96,7 @@ mod tests {
             values: model.defaults(),
             saved_at: String::new(),
             sami3: None,
+            archive: None,
             capture: None,
         }
     }

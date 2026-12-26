@@ -483,6 +483,7 @@ fn geographic_nequick_map_runs_once_per_distinct_frequency() {
         values: model.defaults(),
         saved_at: String::new(),
         sami3: None,
+        archive: None,
         capture: None,
     };
     let mut settings = Settings {

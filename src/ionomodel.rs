@@ -212,6 +212,7 @@ pub(crate) fn density_column<'a>(
             let m = c.sami3.as_ref().ok_or("Generate SAMI3 first.")?;
             Ok(Box::new(move |p| heights.iter().map(|&h| m.density(p, h)).collect()))
         }
+        ModelType::Archive(_) => wam::wam_column(&c.archive.as_ref().ok_or("Missing archive grid.")?.density, heights),
         ModelType::WamCapture => wam::wam_column(&c.capture.as_ref().ok_or("Missing WAM-IPE capture.")?.density, heights),
         ModelType::Nedm => Err("NEDM does not provide total electron density.".into()),
     }
@@ -225,13 +226,14 @@ pub fn layer_support(model: ModelType, values: &Values) -> [bool; 4] {
         ModelType::NeQuick2 => [false, true, true, true],
         ModelType::EChaim => [false, true, true, true],
         ModelType::Nedm => [false, true, false, false],
-        ModelType::Sami3 | ModelType::WamCapture => [false, true, true, true],
+        ModelType::Sami3 | ModelType::WamCapture | ModelType::Archive(_) => [false, true, true, true],
     }
 }
 
 /// How each model's layer heights and thicknesses are taken, for hints.
 pub fn layer_source_hint(model: ModelType) -> &'static str {
     match model {
+        ModelType::Archive(_) => "Peaks and layer edges are calculated from the saved electron density at the original altitude levels.",
         ModelType::WamCapture => "Captured WAM-IPE E and F1 peaks and edges from ipe10. F2 spans the ipe05 peak height plus or minus the ipe10 bottomside semi-thickness.",
         ModelType::Sami3 => "Saved SAMI3 profile. E and F bands extend to half density or a valley. Daytime F1 can also end at twice its peak density. Missing coverage leaves gaps.",
         ModelType::Iri2026 => "IRI's own layer regions: D from 11.5 km below to 4.6 km above its peak by day (4 below, 4.5 above at night), E from the top of the D region to the end of the E valley, F1 from the start of the intermediate region to hmF1, F2 from hmF2 − B0 to where the topside falls to 0.24 NmF2 (the level B0 is defined by).",
@@ -246,13 +248,20 @@ pub fn layer_source_hint(model: ModelType) -> &'static str {
 /// model is.
 pub fn unavailable(model: ModelType) -> Option<&'static str> {
     match model {
-        ModelType::NeQuick2 | ModelType::Nedm | ModelType::Iri2026 | ModelType::EChaim | ModelType::Sami3 | ModelType::WamCapture => None,
+        ModelType::NeQuick2 | ModelType::Nedm | ModelType::Iri2026 | ModelType::EChaim | ModelType::Sami3 | ModelType::WamCapture | ModelType::Archive(_) => None,
     }
 }
 
 /// The maps a config yields: none for a model that is not computed.
 pub fn outputs(model: ModelType, values: &Values) -> Vec<Output> {
     match model {
+        ModelType::Archive(_) => {
+            let mut layers = sami3::outputs();
+            let tec = layers.iter_mut().find(|o| o.key == "tec").unwrap();
+            tec.label = "Vertical TEC (saved levels)".into();
+            tec.hint = "Integral over the full altitude span of this archived density profile.";
+            layers
+        }
         ModelType::WamCapture => wam::outputs(),
         ModelType::Sami3 => sami3::outputs(),
         ModelType::NeQuick2 => nequick::outputs(&nequick::Settings::from_values(values)),
@@ -267,6 +276,7 @@ pub fn outputs(model: ModelType, values: &Values) -> Vec<Output> {
 /// The model of a config, ready for a time.
 pub fn build(c: &IonoConfig, d: &Drivers, env: &Env) -> Option<Box<dyn Model>> {
     match c.model {
+        ModelType::Archive(_) => Some(Box::new(Arc::clone(c.archive.as_ref()?))),
         ModelType::WamCapture => Some(Box::new(Arc::clone(c.capture.as_ref()?))),
         ModelType::Sami3 if c.ready() => Some(Box::new(Arc::clone(c.sami3.as_ref()?))),
         ModelType::Sami3 => None,
@@ -290,10 +300,14 @@ pub fn grids(c: &IonoConfig, d: &Drivers, env: &Env) -> Option<(Vec<LatLonGrid>,
     }
     let model = build(c, d, env)?;
     let n = outputs(c.model, &c.values).len();
-    let cells: Vec<Vec<f32>> = (0..NLAT * NLON)
+    let (ny, nx, y, x, dy, dx) = c.archive.as_ref().map_or((NLAT, NLON, -90., -180., STEP, STEP), |a| {
+        let g = &a.density.levels[0];
+        (g.nlat, g.nlon, g.lat0, g.lon0, g.dlat, g.dlon)
+    });
+    let cells: Vec<Vec<f32>> = (0..ny * nx)
         .into_par_iter()
         .map(|i| {
-            let p = LatLon::new(-90.0 + (i / NLON) as f64 * STEP, -180.0 + (i % NLON) as f64 * STEP);
+            let p = LatLon::new(y + (i / nx) as f64 * dy, x + (i % nx) as f64 * dx);
             let mut v = model.eval(p);
             v.resize(n, f32::NAN);
             v
@@ -301,12 +315,12 @@ pub fn grids(c: &IonoConfig, d: &Drivers, env: &Env) -> Option<(Vec<LatLonGrid>,
         .collect();
     let out = (0..n)
         .map(|k| LatLonGrid {
-            nlat: NLAT,
-            nlon: NLON,
-            lat0: -90.0,
-            dlat: STEP,
-            lon0: -180.0,
-            dlon: STEP,
+            nlat: ny,
+            nlon: nx,
+            lat0: y,
+            dlat: dy,
+            lon0: x,
+            dlon: dx,
             values: cells.iter().map(|v| v[k]).collect(),
         })
         .collect();
@@ -448,6 +462,7 @@ mod layer_tests {
             let values = model.defaults();
             let c = IonoConfig {
                 sami3: None,
+                archive: None,
                 capture: None,
                 id: "t".into(),
                 name: "t".into(),

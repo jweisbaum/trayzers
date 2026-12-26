@@ -1,18 +1,13 @@
-//! Importers for saved antenna-modelling projects.
-//!
-//! Four formats become an [`AntennaModel`]: EZNEC `.ez` (binary records),
-//! MMANA-GAL `.maa` (positional text), NEC-2 decks (`.nec` cards, as EZNEC
-//! Pro, 4nec2, VE3KSM and AN-SOF export them) and VE3KSM Antenna Studio
-//! saves (`.json`). [`detect`] sniffs the content before it trusts the
-//! extension, so a renamed file still opens. Every importer records what it
-//! approximated or left out in the model's `notes`, one sentence each, and
-//! fails only when the file cannot be read as a meaningful antenna: no
-//! wires, no source that reaches a wire, or a layout it does not understand.
+//! Import wire projects as models for the internal solver. External far-field
+//! results use a separate path so they never acquire fictional wires or feeds.
 
 use super::model::AntennaModel;
 use std::path::Path;
 
+mod autoez;
+mod expr;
 pub mod eznec;
+pub mod field;
 pub mod mmana;
 pub mod nec;
 pub mod ve3ksm;
@@ -20,6 +15,7 @@ pub mod ve3ksm;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Eznec,
+    AutoEz,
     Mmana,
     Nec,
     Ve3ksm,
@@ -31,8 +27,9 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Format::Eznec => "EZNEC",
+            Format::AutoEz => "AutoEZ",
             Format::Mmana => "MMANA-GAL",
-            Format::Nec => "NEC-2 deck",
+            Format::Nec => "NEC wire deck",
             Format::Ve3ksm => "VE3KSM Antenna Studio",
             Format::Builtin => "built-in",
         }
@@ -42,7 +39,10 @@ impl Format {
         match ext {
             "ez" => Some(Format::Eznec),
             "maa" => Some(Format::Mmana),
-            "nec" => Some(Format::Nec),
+            "weq" => Some(Format::AutoEz),
+            "nec" | "nec1" | "nec2" | "nec3" | "nec4" | "nec5" | "inp" | "in" | "deck" => {
+                Some(Format::Nec)
+            }
             "json" => Some(Format::Ve3ksm),
             _ => None,
         }
@@ -51,6 +51,7 @@ impl Format {
     fn import(self, name: &str, data: &[u8]) -> Result<AntennaModel, String> {
         match self {
             Format::Eznec => eznec::import(name, data),
+            Format::AutoEz => autoez::import(name, data),
             Format::Mmana => mmana::import(name, data),
             Format::Nec => nec::import(name, data),
             Format::Ve3ksm => ve3ksm::import(name, data),
@@ -60,12 +61,21 @@ impl Format {
 }
 
 /// File extensions the importer recognises, lower case, without the dot.
-pub const EXTENSIONS: &[&str] = &["ez", "maa", "nec", "json"];
+pub const EXTENSIONS: &[&str] = &[
+    "ez", "weq", "maa", "nec", "nec1", "nec2", "nec3", "nec4", "nec5", "inp", "in", "deck", "json",
+];
 
 /// Guess the format from the content first (EZNEC's integrity word at byte
 /// 0x3F, a JSON object with a `wires` array, MMANA's bare `*` second line,
 /// NEC `GW` cards), then from the file extension.
 pub fn detect(name: &str, data: &[u8]) -> Option<Format> {
+    if data
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(data)
+        .starts_with(b"MultiNEC\t")
+    {
+        return Some(Format::AutoEz);
+    }
     if eznec::looks_like(data) {
         return Some(Format::Eznec);
     }
@@ -86,14 +96,53 @@ pub fn detect(name: &str, data: &[u8]) -> Option<Format> {
     Format::from_extension(&ext)
 }
 
-/// Read and import a saved project.
-pub fn import(path: &Path) -> Result<(Format, AntennaModel), String> {
+pub enum Import {
+    Model(Format, AntennaModel),
+    Patterns(Vec<field::Imported>),
+}
+
+/// Read a project or already solved far-field data without running other applications.
+pub fn read(path: &Path, options: field::Options) -> Result<Import, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let help = match ext.as_str() {
+        "emm" | "wre" | "pwr" => {
+            Some("AN-SOF · export a NEC deck or the Far-Field Angular Table as CSV.")
+        }
+        "cfx" | "fek" | "bof" => Some("Altair FEKO · export a spherical gain .ffe."),
+        "cst" => Some("CST Studio Suite · export a far-field source .ffs or ASCII gain table."),
+        "aedt" | "hfss" => Some("Ansys HFSS · export a .ffd or a 3D gain CSV."),
+        "mph" => Some("COMSOL RF · export a theta, phi and gain (dBi) table."),
+        "xml" | "m" => Some("openEMS · import the CalcNF2FF .h5 results."),
+        _ => None,
+    };
+    if let Some(help) = help {
+        return Err(help.into());
+    }
+    if path
+        .metadata()
+        .is_ok_and(|m| !m.is_file() || m.len() > 512 * 1024 * 1024)
+    {
+        return Err("Select an antenna file up to 512 MiB.".into());
+    }
+
     let data = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("antenna");
-    import_bytes(name, &data)
+    if data.starts_with(b"\x89HDF")
+        || field::EXTENSIONS.contains(&ext.as_str())
+            && (ext == "out" || detect(name, &data).is_none())
+    {
+        return field::read(name, &ext, &data, options)
+            .map(Import::Patterns)
+            .map_err(|e| format!("{name} · {e}"));
+    }
+    import_bytes(name, &data).map(|(format, model)| Import::Model(format, model))
 }
 
 /// Import a saved project from its bytes; `name` is used for format detection
@@ -101,7 +150,7 @@ pub fn import(path: &Path) -> Result<(Format, AntennaModel), String> {
 pub fn import_bytes(name: &str, data: &[u8]) -> Result<(Format, AntennaModel), String> {
     let format = detect(name, data).ok_or_else(|| {
         format!(
-            "{name}: unrecognised file type (expected an EZNEC .ez, MMANA-GAL .maa, NEC .nec or VE3KSM .json file)"
+            "{name}: unrecognised file type (expected a wire project or an exported 3D far-field pattern)"
         )
     })?;
     let mut model = format.import(name, data)?;
@@ -232,10 +281,20 @@ mod tests {
 
     #[test]
     fn import_reads_a_path() {
-        let (format, model) = import(Path::new(&format!("{DIR}40m-Dipole.ez"))).unwrap();
+        let Import::Model(format, model) = read(
+            Path::new(&format!("{DIR}40m-Dipole.ez")),
+            Default::default(),
+        )
+        .unwrap() else {
+            panic!()
+        };
         assert_eq!(format, Format::Eznec);
         assert_eq!(model.wires.len(), 1);
-        assert!(import(Path::new(&format!("{DIR}does-not-exist.ez"))).is_err());
+        assert!(read(
+            Path::new(&format!("{DIR}does-not-exist.ez")),
+            Default::default()
+        )
+        .is_err());
     }
 
     #[test]
@@ -256,7 +315,9 @@ mod tests {
         assert_eq!(parse_num("inf"), None);
         assert_eq!(decode_text(b"\xEF\xBB\xBFabc"), "abc");
         assert_eq!(decode_text(b"\xC4\xE8\xEF\xEE\xEB\xFC"), "Диполь");
-        assert_eq!(EXTENSIONS.len(), 4);
-        assert_eq!(Format::Nec.label(), "NEC-2 deck");
+        for ext in EXTENSIONS {
+            assert!(Format::from_extension(ext).is_some(), "{ext}");
+        }
+        assert_eq!(Format::Nec.label(), "NEC wire deck");
     }
 }

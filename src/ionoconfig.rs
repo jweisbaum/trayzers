@@ -9,6 +9,7 @@
 //! The configs are stored in `ionosphere_models.json` next to the other
 //! libraries. SAMI3 results live in separate files keyed by config ID.
 
+pub mod archive;
 mod echaim;
 mod iri;
 mod nedm;
@@ -38,20 +39,25 @@ pub enum ModelType {
     Nedm,
     Sami3,
     WamCapture,
+    Archive(archive::Source),
 }
 
 impl ModelType {
-    pub const ALL: [ModelType; 6] = [
+    pub const ALL: [ModelType; 9] = [
         ModelType::Iri2026,
         ModelType::NeQuick2,
         ModelType::EChaim,
         ModelType::Nedm,
         ModelType::Sami3,
         ModelType::WamCapture,
+        ModelType::Archive(archive::Source::Gis),
+        ModelType::Archive(archive::Source::Wam),
+        ModelType::Archive(archive::Source::Icon),
     ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Archive(source) => source.label(),
             ModelType::Iri2026 => "IRI-2026",
             ModelType::NeQuick2 => "NeQuick 2",
             ModelType::EChaim => "E-CHAIM",
@@ -64,6 +70,7 @@ impl ModelType {
     /// Name in the saved file and on the command line.
     pub fn key(self) -> &'static str {
         match self {
+            Self::Archive(source) => source.key(),
             ModelType::Iri2026 => "iri-2026",
             ModelType::NeQuick2 => "nequick-2",
             ModelType::EChaim => "e-chaim",
@@ -82,6 +89,7 @@ impl ModelType {
 
     pub fn full_name(self) -> &'static str {
         match self {
+            Self::Archive(source) => source.full_name(),
             ModelType::Iri2026 => iri::FULL_NAME,
             ModelType::NeQuick2 => nequick::FULL_NAME,
             ModelType::EChaim => echaim::FULL_NAME,
@@ -94,6 +102,7 @@ impl ModelType {
     /// What the model is, who keeps it and what it covers.
     pub fn about(self) -> &'static str {
         match self {
+            Self::Archive(source) => source.about(),
             ModelType::Iri2026 => iri::ABOUT,
             ModelType::NeQuick2 => nequick::ABOUT,
             ModelType::EChaim => echaim::ABOUT,
@@ -106,6 +115,7 @@ impl ModelType {
     /// The documentation the options were taken from.
     pub fn sources(self) -> &'static str {
         match self {
+            Self::Archive(source) => source.sources(),
             ModelType::Iri2026 => iri::SOURCES,
             ModelType::NeQuick2 => nequick::SOURCES,
             ModelType::EChaim => echaim::SOURCES,
@@ -126,7 +136,7 @@ impl ModelType {
             ModelType::EChaim => echaim::options(),
             ModelType::Nedm => nedm::options(),
             ModelType::Sami3 => sami3::options(),
-            ModelType::WamCapture => Vec::new(),
+            ModelType::WamCapture | Self::Archive(_) => Vec::new(),
         })
     }
 
@@ -440,6 +450,7 @@ pub struct IonoConfig {
     /// The last successful run, including when its settings are now stale.
     pub sami3: Option<std::sync::Arc<crate::ionomodel::sami3::Snapshot>>,
     /// Immutable, shared even when the config is copied into a worker.
+    pub archive: Option<std::sync::Arc<archive::Snapshot>>,
     pub capture: Option<std::sync::Arc<crate::ionomodel::wam::Capture>>,
 }
 
@@ -448,19 +459,24 @@ impl IonoConfig {
         match self.model {
             ModelType::Sami3 => self.sami3.as_ref().is_some_and(|s| s.values == self.values),
             ModelType::WamCapture => self.capture.is_some(),
+            ModelType::Archive(source) => self.archive.as_ref().is_some_and(|a| a.source == source),
             _ => true,
         }
     }
 
     /// Epoch of the native density field, independent of the wall clock.
     pub fn snapshot_time(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        self.capture.as_ref().map(|w| w.density.valid)
+        self.archive.as_ref().map(|a| a.density.valid)
+            .or_else(|| self.capture.as_ref().map(|w| w.density.valid))
             .or_else(|| self.sami3.as_ref().map(|s| s.valid_at))
     }
 
-    /// Both interactive and benchmark runs use live indices at the
-    /// captured ipe10 epoch, exactly as for a live WAM-IPE profile.
+    /// Archive and SAMI3 replays use fixed indices. A WAM Nowcast Capture
+    /// follows the live feed convention at its captured ipe10 epoch.
     pub fn ray_drivers(&self, mut d: crate::ionomodel::Drivers) -> crate::ionomodel::Drivers {
+        if let Some(a) = &self.archive {
+            return crate::ionomodel::Drivers::quiet(a.density.valid);
+        }
         if let Some(s) = &self.sami3 {
             return crate::ionomodel::Drivers::quiet(s.valid_at);
         }
@@ -491,6 +507,9 @@ impl IonoConfig {
         if let Some(w) = &self.capture {
             doc["nowcast"] = w.metadata();
         }
+        if let Some(a) = &self.archive {
+            doc["archive"] = a.metadata();
+        }
         doc
     }
 
@@ -499,6 +518,7 @@ impl IonoConfig {
         let stored = v.get("values").and_then(Value::as_object);
         Some(Self {
             sami3: None,
+            archive: None,
             capture: None,
             id: v.get("id")?.as_str()?.to_owned(),
             name: v.get("name")?.as_str()?.to_owned(),
@@ -541,6 +561,7 @@ fn complete(model: ModelType, get: impl Fn(&str) -> Option<Val>) -> Values {
 pub struct IonoConfigStore {
     items: Vec<IonoConfig>,
     pub runs: sami3_runs::Runs,
+    pub downloads: archive::Downloads,
     /// None when no config directory is available: kept in memory only.
     dir: Option<PathBuf>,
 }
@@ -555,6 +576,7 @@ impl IonoConfigStore {
         let mut store = Self {
             items: Vec::new(),
             runs: sami3_runs::Runs::default(),
+            downloads: Default::default(),
             dir,
         };
         if let Some(path) = store.index_path() {
@@ -578,6 +600,7 @@ impl IonoConfigStore {
         store.sort();
         store.restore_sami3();
         store.restore_captures();
+        store.restore_archives();
         store
     }
 
@@ -677,6 +700,9 @@ impl IonoConfigStore {
         capture: Option<std::sync::Arc<crate::ionomodel::wam::Capture>>,
     ) -> io::Result<usize> {
         let name = self.check_name(name, None)?;
+        if matches!(model, ModelType::Archive(_)) {
+            return Err(io::Error::other("Download an archive grid first."));
+        }
         let id = crate::antenna::store::new_id(&name);
         if model == ModelType::WamCapture {
             let data = capture.as_ref().ok_or_else(|| io::Error::other("A complete WAM-IPE nowcast is required."))?;
@@ -685,6 +711,7 @@ impl IonoConfigStore {
         self.items.push(IonoConfig {
             id: id.clone(),
             sami3: None,
+            archive: None,
             capture,
             name,
             model,
@@ -727,6 +754,9 @@ impl IonoConfigStore {
             name = format!("{base} {n}");
             n += 1;
         }
+        if matches!(model, ModelType::Archive(_)) {
+            return self.duplicate_archive(idx, &name);
+        }
         self.create_with_capture(&name, model, &values, self.items[idx].capture.clone())
     }
 
@@ -740,6 +770,8 @@ impl IonoConfigStore {
             self.remove_sami3(&removed.id);
         } else if removed.model == ModelType::WamCapture {
             self.remove_capture(&removed.id);
+        } else if matches!(removed.model, ModelType::Archive(_)) {
+            self.remove_archive(&removed.id);
         }
         Ok(())
     }
@@ -759,7 +791,7 @@ mod tests {
     fn every_model_lists_well_formed_options() {
         for model in ModelType::ALL {
             let opts = model.options();
-            assert_eq!(opts.is_empty(), model == ModelType::WamCapture);
+            assert_eq!(opts.is_empty(), matches!(model, ModelType::WamCapture | ModelType::Archive(_)));
             assert!(!model.about().is_empty() && !model.sources().is_empty());
             assert_eq!(ModelType::from_key(model.key()), Some(model));
             assert_eq!(ModelType::from_key(model.label()), Some(model));

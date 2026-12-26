@@ -19,6 +19,7 @@ fn fixture() -> (LocationStore, IonoConfig, Plan) {
         values: model.defaults(),
         saved_at: String::new(),
         sami3: None,
+        archive: None,
         capture: None,
     };
     let map = config::Coverage {
@@ -933,7 +934,37 @@ fn saved_wam_capture_matches_interactive_runs() {
     compare_all_five(Some(crate::wamipe::capture_fixture()));
 }
 
+// Keep the large daily ICON ZIP optional for developers verifying a
+// different source. Every test uses the same five UI and benchmark paths.
+mod archive_benchmark_matches_interactive {
+    use super::compare_snapshot;
+    use crate::ionoconfig::archive::{tests::sample, Source};
+
+    #[test]
+    #[ignore = "requires the GIS archive fixture"]
+    fn gis() {
+        compare_snapshot(None, Some(sample(Source::Gis)));
+    }
+
+    #[test]
+    #[ignore = "requires the WAM-IPE archive fixture"]
+    fn wam() {
+        compare_snapshot(None, Some(sample(Source::Wam)));
+    }
+
+    #[test]
+    #[ignore = "requires the full ICON SAMI3 ZIP"]
+    fn icon() {
+        compare_snapshot(None, Some(sample(Source::Icon)));
+    }
+
+}
+
 fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
+    compare_snapshot(nowcast, None);
+}
+
+fn compare_snapshot(nowcast: Option<crate::wamipe::WamIpe>, archive: Option<IonoConfig>) {
     let (locations, mut c, mut plan) = fixture();
     let dir = std::env::temp_dir().join(crate::antenna::store::new_id("benchmark-output"));
     if let Some(w) = nowcast {
@@ -956,11 +987,32 @@ fn compare_all_five(nowcast: Option<crate::wamipe::WamIpe>) {
             c.capture.as_ref().unwrap()
         );
     }
+    if let Some(saved) = archive {
+        c = saved;
+        plan.model = c.id.clone();
+        assert_eq!(plan.resolve(&locations, std::slice::from_ref(&c)).unwrap().time, c.snapshot_time().unwrap());
+    }
     let configs = [c];
     plan.tests.enabled.fill(true);
     plan.methods = Method::ALL.map(|m| m == Method::K);
     plan.tests.sweep.start_mhz = 7.;
     plan.tests.sweep.stop_mhz = 8.;
+    if let Some(a) = &configs[0].archive {
+        use crate::ionoconfig::archive::Source;
+        // Keep this comparison in a band with returns on the 1,785 km
+        // route. The WRS sample is at night, with foF2 near 2.5–3 MHz.
+        let (carrier, start, stop) = match a.source {
+            Source::Wam => (4., 3., 4.),
+            Source::Icon => (7., 6., 7.),
+            Source::Gis => (10., 7., 8.),
+        };
+        for slice in &mut plan.tests.slices {
+            slice.launch.mhz = carrier;
+        }
+        plan.tests.maps[0].launch.mhz = carrier;
+        plan.tests.sweep.start_mhz = start;
+        plan.tests.sweep.stop_mhz = stop;
+    }
     plan.tests.ranges = plan.tests.sweep.clone();
     plan.tests.maps[0].threshold_km = 2.5;
     plan.tests.maps[0].columns = 16;

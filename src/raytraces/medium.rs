@@ -104,7 +104,10 @@ pub(super) fn prepare(
     }
     let (density, note, absorption): (Arc<dyn Medium>, String, QuietDRegion) = match source {
         Source::Config(c) => {
-            let (field, note): (Arc<dyn Medium>, String) = if c.model == ModelType::WamCapture {
+            let (field, note): (Arc<dyn Medium>, String) = if matches!(c.model, ModelType::Archive(_)) {
+                let (v, note) = native::archive_density(c, ctl)?;
+                (Arc::new(v), note)
+            } else if c.model == ModelType::WamCapture {
                 let (v, note) = captured_density(c, ctl)?;
                 (Arc::new(v), note)
             } else if c.model == ModelType::Sami3 {
@@ -277,6 +280,7 @@ fn geographic_density(
     let provider = match c.model {
         ModelType::Iri2026 => Provider::Iri2026,
         ModelType::NeQuick2 => Provider::NeQuick2,
+        ModelType::Archive(_) => return native::archive_density(c, ctl),
         ModelType::WamCapture => return captured_density(c, ctl),
         ModelType::Sami3 => return sami_density(c, drivers, env, ctl),
         ModelType::EChaim => Provider::EChaim,
@@ -600,6 +604,7 @@ mod tests {
             values: model.defaults(),
             saved_at: String::new(),
             sami3: None,
+            archive: None,
             capture: None,
         }
     }
@@ -701,6 +706,34 @@ mod tests {
         .is_err());
         ctl.cancel();
         assert!(prepare_map(&input, &d, &env, ground, SoilSource::LandSea, 1, &ctl).is_err());
+    }
+
+    #[test]
+    fn archive_profiles_keep_original_nodes_for_maps_and_slice() {
+        use crate::ionoconfig::archive::{tests::fixture, Source as Archive};
+        let (section, drivers, _, ground) = inputs();
+        let ctl = Control::default();
+        let soil = SoilSource::LandSea;
+        for source in [Archive::Gis, Archive::Wam, Archive::Icon] {
+            let config = fixture(source);
+            let grid = &config.archive.as_ref().unwrap().density;
+            let d = config.ray_drivers(drivers.clone());
+            let env = Env::embedded(d.time);
+            let slice = prepare(&section, Source::Config(&config), &d, &env, ground.clone(), soil, &ctl).unwrap();
+            let map = prepare_map(&Input::Config(config.clone()), &d, &env, ground.clone(), soil, 0, &ctl).unwrap();
+            for saved in [&slice, &map] {
+                let Some(DensitySource::Grid(native)) = saved.device_density() else {
+                    panic!("Expected archived nodes for {source:?}");
+                };
+                let extra = if source == Archive::Gis { 0 } else { 2 };
+                assert_eq!(native.native_shape(), (5, 8, grid.heights.len() + extra));
+                for (k, &h) in grid.heights.iter().enumerate().filter(|(_, h)| **h >= 90.) {
+                    let expected = grid.levels[k].values[2 * 8 + 4] as f64;
+                    let ne = saved.ne(Geo::new(0., 0.).ecef(h));
+                    assert!((expected - ne).abs() < expected * 1e-5, "{source:?} {h}: {ne} vs {expected}");
+                }
+            }
+        }
     }
 
     #[test]

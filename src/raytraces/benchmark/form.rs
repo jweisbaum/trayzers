@@ -373,7 +373,7 @@ impl Plan {
             &mut self.terrain,
             "Use saved terrain horizons when available",
         );
-        ui.small("Saving fixes the UTC time for future runs. Trayzers reads solar and magnetic indices at launch. SAMI3 and WAM-IPE captures use their saved density time.");
+        ui.small("Saving fixes the UTC time for future runs. Snapshots use their saved density time. Archived grids use fixed quiet indices.");
     }
 }
 

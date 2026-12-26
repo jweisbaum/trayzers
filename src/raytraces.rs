@@ -697,6 +697,7 @@ mod tests {
             values: model.defaults(),
             saved_at: String::new(),
             sami3: None,
+            archive: None,
             capture: None,
         };
         click_on(ctx, state, label, section, &[config], None)
@@ -1046,6 +1047,7 @@ mod tests {
                 values: model.defaults(),
                 saved_at: String::new(),
                 sami3: None,
+                archive: None,
                 capture: None,
             }),
             options: Options {

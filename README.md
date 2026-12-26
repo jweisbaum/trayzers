@@ -124,6 +124,30 @@ background every 5 minutes whether or not it is shown.
 - Colours: clear under 4 % of the scale (16 nT, 4 mV/km), yellow to red at
   400 nT and 100 mV/km.
 
+## Archived 3D electron density
+
+In **Library → Ionosphere models → Add new**, enter a name, choose the archive,
+select a date and UTC time and click **Download**. A successful download
+saves a fixed model config. The same volume is available in the map and
+slice pickers, ray fans, homing, 2.5D and 3D maps, and every benchmark type.
+Use **Copy folder path** on the saved config to find the original files.
+
+| Model type | Availability and file contents |
+|---|---|
+| [GIS](https://tacc.cwa.gov.tw/data-service/fs7rt_trops/level3/GIS/) | Published hourly TROPS Level 3 files. The [TACC format description](https://tacc.cwa.gov.tw/v2/fileFormats_trops/GIS.xml) specifies the implicit geographic axes and density units. Trayzers preserves the original 51 × 73 × 72 array and uses a factor of 10¹¹ to convert its values to electrons/m³. |
+| [WAM-IPE Archive](https://nomads.ncep.noaa.gov/pub/data/nccf/com/wfs/prod/) | Rolling WRS coverage. Only past valid times present in the listed ipe10 files are offered. The most recent cycle wins if two runs cover the same instant. The entire NetCDF is saved including temperatures and drifts. The seven ion densities sum to the electron density. **Import ipe10** accepts older local files. |
+| [ICON SAMI3](https://spdf.gsfc.nasa.gov/pub/data/icon/l4/sami3/) | The full daily Level 4.4 ZIP is about 4.4 GB. All epochs and I-0, I-1 and I-2 fields stay in the original ZIP. The selected nominal UTC hour uses the I-2 geographic electron density at all 100 heights. The simulation clock can be a few seconds short of the nominal hour. Select the same day in another config to reuse the ZIP. |
+
+The Library keeps the original files and a checksummed density cache in
+`ionosphere_archives/<config-id>/` next to `ionosphere_models.json`.
+The cache uses one float32 value per geographic node in electrons/m³.
+The solver uses all levels, adding a vacuum boundary where the lowest
+level is above ground. Archived density and solar geometry use the saved
+UTC epoch. Other driver inputs use the app's quiet defaults. This is a
+density replay, so it does not reconstruct historical absorption indices.
+
+See the [archive verification guide](tests/ARCHIVE_GRIDS.md) for sample files and benchmark checks.
+
 ## Raytracer benchmarks
 
 Open **Library → Benchmark** or start with `--library benchmark`. Choose a
@@ -136,6 +160,7 @@ matching run's model time. If no matching run exists, enter a time before
 running. Solar and magnetic indices still come from the app at launch.
 SAMI3 uses its simulation time. WAM-IPE Nowcast Capture uses its saved
 density valid time, including when the peak maps are five minutes newer.
+Archive configs use the selected density epoch and fixed quiet drivers.
 
 Under **Benchmark types**, check any combination of tests. Select a name
 to edit its settings. Each type keeps its own configuration when disabled.
@@ -199,8 +224,8 @@ then click **Run map**. New maps start in **3D** with **Either** selected
 under **Paths to each cell**, on the short path at the operating frequency.
 The map uses the current radius and freezes the atmospheric inputs at run time.
 WAM-IPE shares the app's downloaded density snapshot. Saved profiles
-can use IRI-2026, NeQuick 2, E-CHAIM, a generated SAMI3 model or a
-WAM-IPE Nowcast Capture.
+can use IRI-2026, NeQuick 2, E-CHAIM, a generated SAMI3 model, a
+WAM-IPE Nowcast Capture or an archived grid.
 
 - **2.5D** sweeps vertical great-circle planes around A. **3D** allows lateral
   bending. Choose **Great-circle only**, **Non-great-circle only** or
@@ -740,7 +765,8 @@ tapers density to zero below the lowest level. If only the iSWA peak
 maps are available, wait for NOMADS or choose a saved config.
 
 **Library sources** include saved NeQuick 2, IRI-2026 with electron
-density enabled, E-CHAIM, generated SAMI3 configs and WAM-IPE captures.
+density enabled, E-CHAIM, generated SAMI3 configs, WAM-IPE captures
+and archived grids.
 NeQuick 2 is a menu option only when saved. It also supplies the background for missing
 E-CHAIM or SAMI3 samples. The layer reports how many samples needed it.
 The run stops if the selected model has no coverage on the sampled grid.
@@ -1416,8 +1442,8 @@ every background download (map tiles, terrain, space-weather feeds) and
 antenna solve, and holds the *Library…* button at its right-hand end.
 
 *Library…* replaces the map with a full-screen view (*Back*, top left, returns
-to the map) with three tabs, the two below and *Ionosphere models*
-(see [Ionosphere model configs](#ionosphere-model-configs)):
+to the map) with four tabs. Alongside Locations and Antennas, it includes
+[Ionosphere models](#ionosphere-model-configs) and [Benchmark](#raytracer-benchmarks).
 
 - **Locations** — *Add new* opens a form with a name and separate boxes for
   latitude, longitude, grid square (Maidenhead) and H3 index. Typing in any
@@ -1499,25 +1525,58 @@ to the map) with three tabs, the two below and *Ionosphere models*
   The sources add up to one spectrum, continuous from 0.1 to 60 MHz, which
   is plotted beside the map and on the location's page: hover to read a
   frequency, click to list the sources by their level at it.
-- **Antennas** — import saved projects by typing a path or dropping files on
-  the window: EZNEC `.ez` (binary, EZNEC 4–7 and pre-4 layouts), MMANA-GAL
-  `.maa`, NEC-2 decks `.nec` (GW/GS/GM/GX/GN/EX/LD/TL/FR cards) and VE3KSM
-  Antenna Studio `.json`. The file is normalised to wires, sources, loads,
-  transmission lines and ground, saved in the library, and solved in the
-  background by the built-in thin-wire method-of-moments solver
-  (`src/antenna/mom.rs`: piecewise-linear Galerkin EFIE with the reduced
-  kernel, image theory over perfect ground, MININEC-style real ground with
-  Fresnel reflection in the far field, lumped loads, lossless transmission
-  lines and stubs, wire loss). The result is a 1° × 1° gain grid (total,
-  vertical and horizontal polarisation), the feed impedance and the
-  efficiency. Antennas can be renamed and deleted (their placements go with
-  them) and re-solved; the geometry itself is not editable here. The far
-  field is shown as 2-D polar cuts (azimuth cut at a chosen elevation,
-  elevation cut through a chosen azimuth, 40 dB scale) or as a rotatable 3-D
-  surface with a wireframe (drag to turn, scroll to zoom). Hovering a plot
-  reads out the gain under the pointer. Import notes list what a file asked
-  for that the solver does not model (Sommerfeld ground, insulation,
-  transformers and networks, a second ground medium).
+- **Antennas** — select **Choose files…**, type a path, drop files on the window,
+  or pass one or more `--import-antenna FILE` options at launch. **File formats
+  and settings…** lists the supported inputs and optional values. Select a
+  saved antenna to see elevation and azimuth cuts or a rotatable 3D pattern.
+  Under **Locations**, add it as a placement and set the bearing of its +x axis.
+
+### Antenna import formats
+
+See [example files and expected results](tests/data/antennas/IMPORTS.md) for sample projects and patterns.
+
+| Program | What to open in Trayzers |
+|---|---|
+| EZNEC | Binary `.ez` models, including versions 4–7 and earlier layouts. |
+| [AutoEZ](https://ac6la.com/autoez.html) | MultiNEC `.weq` files with the SLT30 layout, numeric wire designs, supported variables and formulas, direct feeds and simple RLC loads. For complex workbooks, virtual feeds and transmission lines, use **Save Model As → EZNEC (.ez)** in AutoEZ first. |
+| MMANA-GAL | Native `.maa` wire models. |
+| 4nec2 | `.nec` models with numeric cards or `SY` variables. Supports arithmetic, powers, common math functions, trigonometry in degrees, wire gauges and common length units. |
+| [xnec2c](https://github.com/KJ7LNW/xnec2c/tree/master/examples) | `.nec` wire decks. |
+| [AN-SOF](https://antennasimulator.com/index.php/knowledge-base/exporting-wires/) | Export linear wires to NEC and include the source and frequency. For solved fields export a [Far-Field Angular Table](https://antennasimulator.com/index.php/knowledge-base/exporting-the-far-field/) with total gain in dBi. |
+| NEC 1–5 | The common wire-card subset in `.nec`, `.nec1` through `.nec5`, `.inp`, `.in` or `.deck`. Standard NEC `.out` radiation tables need frequency and vertical, horizontal and total gain. |
+| [Altair FEKO](https://2025.help.altair.com/2025/feko/topics/feko/user_guide/appendix/files_native_ffe_format_feko_r.htm) | Spherical `.ffe` exports with a Gain or Directivity result block and theta, phi and total powers. |
+| CST Studio Suite | Far-field source `.ffs` with accepted power, frequency and complex fields, or an ASCII table with Abs(Gain) or Abs(Dir.) in dBi. |
+| [Ansys HFSS](https://github.com/ansys/pyaedt/blob/main/src/ansys/aedt/core/visualization/advanced/farfield_visualization.py) | A single excitation's complex `.ffd` or gain report CSV. For FFD set **HFSS accepted W** to the accepted power for peak phasors. With that field blank, supply a full sphere for directivity normalization. |
+| COMSOL RF | Export a CSV or text table of theta, phi and total gain in dBi, including frequency and its unit when available. |
+| [openEMS](https://docs.openems.de/en/stable/concepts/nf2ff.html) | The `.h5` output of CalcNF2FF with `/Mesh`, frequency, linear `Dmax` and both field components. Supports complex arrays and legacy separate real and imaginary arrays. |
+| VE3KSM Antenna Studio | `.json` wire models. |
+
+**Wire models** are saved with the geometry, sources, loads, transmission lines
+and ground. Trayzers uses its own thin-wire method-of-moments solver. The
+normalized project and import notes describe how the model was interpreted.
+Common supported cards include GW, GC, GS, GM, GX, GR, GA, GH, GE, EX, LD,
+TL, GN and FR. The first FR frequency becomes the design frequency. Inspect
+the notes for approximations, especially ground, networks and loads. Surface
+patches, proprietary project databases and version-specific NEC solver
+behavior require an export of the solved pattern for an accurate comparison.
+Spreadsheet expressions are parsed locally. Macros are never run.
+
+**External patterns** use rectangular samples covering all azimuths and
+theta from 0° at the zenith to 90° at the horizon or 180° at the nadir.
+Elevation and azimuth columns are also supported. A single 2D cut is
+insufficient. For example, a CSV header can be
+`Frequency [MHz],Theta [deg],Phi [deg],Gain [dBi]`. If the export omits
+frequency, include a value such as `14.2MHz` in the file name or set
+**Missing MHz** in the import settings. A sweep creates one entry per
+frequency. Trayzers interpolates linear powers onto its 1° grid and uses
+the supplied polarization components when available. Directivity assumes
+100% radiation efficiency and the Library shows a warning. Export absolute
+gain to include losses.
+
+A fixed external pattern stays unchanged at all operating frequencies and
+soil settings. Select the appropriate frequency entry for each placement.
+The pattern works in the station plots, raytracing and benchmarks. Feed
+impedance, currents and geometry cannot be recovered from a gain table.
 
 Model axes follow the modelling programs: metres, z up, model azimuth φ from
 +x towards +y. A placement's bearing says where +x points, so a direction at
@@ -1532,13 +1591,13 @@ Environment variables with the `TRAYZERS_` prefix take precedence over their
 
 Storage is `locations.json` (locations and placements), `terrain_profiles/*.terrain`
 (about 13 MB each, a compact binary of the full ray set), `antennas.json` and
-`antennas/<id>/{model.json,pattern.bin}` in the per-user config directory
+`antennas/<id>/{model.json,pattern.bin}` (only `pattern.bin` for a fixed pattern) in the per-user config directory
 (`~/Library/Application Support/Trayzers` on macOS,
 `~/.config/Trayzers` on Linux, `%APPDATA%\Trayzers` on
 Windows); `TRAYZERS_CONFIG_DIR` overrides it. `--location NAME[/PLACEMENT]`
 and `--second NAME[/PLACEMENT]` pick the stations at launch (a placement is
 named by the start of its label, e.g. `Home/Yagi`), `--rx` makes A the
-receiver, `--import-antenna FILE` imports a project, `--library antennas`
+receiver, `--import-antenna FILE` imports a project or an exported pattern, `--library antennas`
 opens the Library on a tab, `--antenna NAME` selects an antenna in it,
 `--pattern-3d` shows the 3-D view, `--noise-map` opens the noise-source map of `--location`, `--edit-location` opens its page in the Library, `--point-cloud FILE` imports a scan into the open form, `--point-cloud-3d` shows it in 3D, `--pick-map` opens the new-location form
 and `--top DEG` starts with that azimuth at the top of the map.
@@ -1575,7 +1634,7 @@ receive antenna at A).
 ## Ionosphere model configs
 
 The Library's third tab, *Ionosphere models*, keeps named model
-configurations and WAM-IPE captures.
+configurations, WAM-IPE captures and [archived grids](#archived-3d-electron-density).
 
 **WAM-IPE Nowcast Capture.** Choose *Add new → WAM-IPE Nowcast Capture*,
 enter a name and click **Save**. There are no model settings. The editor
@@ -1956,7 +2015,7 @@ src/climatology.rs  global grids of the CCIR/URSI foF2, foEs and noise climatolo
 src/pointcloud.rs  LAZ/LAS import to a height grid, transverse Mercator placement, saved grid format
 src/swpcanom.rs SWPC's WAM-IPE TEC and MUF anomaly maps, read from its picture
 src/soil.rs     soil conductivity modes for locations, default ground classes, SoilGrids lookup
-src/antenna/    antenna library: model.rs (normalised wire model), formats/ (EZNEC, MMANA, NEC, VE3KSM importers),
+src/antenna/    antenna library: model.rs (normalised wire model), formats/ (wire projects and far-field imports),
                 mom.rs (method-of-moments solver), pattern.rs (gain grid file), store.rs (index, solve queue), view.rs (2-D/3-D plots)
 src/osm.rs      tile store, background fetch threads, disk cache
 src/realtime.rs space-weather feeds: polling threads, parsers, grids, series, colour maps

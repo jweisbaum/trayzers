@@ -19,7 +19,7 @@ impl<'a> Native<'a> {
             .ok_or("Invalid density grid size.")?;
         if heights.len() < 2
             || heights.len() != levels.len()
-            || heights[0] <= 0.
+            || heights[0] < 0.
             || !heights
                 .windows(2)
                 .all(|w| w[0].is_finite() && w[0] < w[1] && w[1].is_finite())
@@ -91,16 +91,33 @@ impl<'a> Native<'a> {
 }
 
 pub(super) fn wam_density(d: &wamipe::Density, ctl: &Control) -> Result<Volume, String> {
+    density_volume(d, Provider::WamIpe, ctl)
+}
+
+pub(super) fn archive_density(c: &IonoConfig, ctl: &Control) -> Result<(Volume, String), String> {
+    use crate::ionoconfig::archive::Source;
+    let a = c.archive.as_ref().filter(|_| c.ready()).ok_or("Missing saved archive grid.")?;
+    let provider = match a.source {
+        Source::Wam => Provider::WamIpe,
+        Source::Icon => Provider::Sami3,
+        _ => Provider::Other,
+    };
+    Ok((density_volume(&a.density, provider, ctl)?, format!("{} · {}", c.name, a.description())))
+}
+
+fn density_volume(d: &wamipe::Density, provider: Provider, ctl: &Control) -> Result<Volume, String> {
     let alt = &d.heights;
     let native = Native::new(alt, &d.levels)?;
     // Add only the vacuum boundary below the first measured level.
     let transition = (alt[1] - alt[0]).min(10.).min(alt[0] / 2.);
-    let mut z = vec![0., alt[0] - transition];
+    // GIS already includes a measured sea-level node.
+    let mut z = if alt[0] == 0. { vec![] } else { vec![0., alt[0] - transition] };
+    let prefix = z.len();
     z.extend_from_slice(alt);
-    let source = ModelSource::new(Provider::WamIpe, &d.label, d.valid.timestamp());
+    let source = ModelSource::new(provider, &d.label, d.valid.timestamp());
     native.volume(source, z, ctl, |_, out| {
-        out[..2].fill(0.);
-        if !out[2..].iter().any(|&n| n > 0.) {
+        out[..prefix].fill(0.);
+        if !out[prefix..].iter().any(|&n| n > 0.) {
             return Err(hf_raytracers::Error::Missing("empty plasma profile"));
         }
         Ok(())

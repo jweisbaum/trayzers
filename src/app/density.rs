@@ -191,6 +191,8 @@ impl State {
                         .add_enabled(ready, row)
                         .on_disabled_hover_text(if c.model == ModelType::Sami3 {
                             "Generate this SAMI3 model in the Library first."
+                        } else if matches!(c.model, ModelType::Archive(_)) {
+                            "The saved archive grid is missing or unreadable."
                         } else if c.model == ModelType::WamCapture {
                             "This capture file is missing or unreadable."
                         } else {

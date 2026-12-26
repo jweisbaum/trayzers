@@ -1428,6 +1428,8 @@ pub struct Library {
     pub ant_selected: Option<String>,
     ant_rename: String,
     ant_import_path: String,
+    ant_default_mhz: String,
+    ant_accepted_w: String,
     pub ant_notice: Option<String>,
     /// Band chosen in the standard-antenna list (index into `catalog::BANDS`).
     std_band: usize,
@@ -1479,6 +1481,8 @@ impl Default for Library {
             ant_selected: None,
             ant_rename: String::new(),
             ant_import_path: String::new(),
+            ant_default_mhz:String::new(),
+            ant_accepted_w:String::new(),
             ant_notice: None,
             std_band: 5,
             three_d: false,
@@ -1648,8 +1652,44 @@ impl Library {
     pub fn import_files(&mut self, paths: &[PathBuf], shared: &mut Shared, ctx: &egui::Context) {
         let mut lines = Vec::new();
         for path in paths {
-            match formats::import(path) {
-                Ok((format, model)) => {
+            let positive = |s: &str| {
+                s.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite() && *x > 0.)
+            };
+            let options = formats::field::Options {
+                missing_mhz: positive(&self.ant_default_mhz),
+                accepted_w: positive(&self.ant_accepted_w),
+            };
+            if (!self.ant_default_mhz.trim().is_empty() && options.missing_mhz.is_none())
+                || (!self.ant_accepted_w.trim().is_empty() && options.accepted_w.is_none())
+            {
+                lines.push("Use positive numbers or clear the optional import fields.".into());
+                break;
+            }
+            match formats::read(path, options) {
+                Ok(formats::Import::Patterns(patterns)) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("antenna");
+                    match shared.antennas.add_patterns(name, patterns) {
+                        Ok(ids) => {
+                            lines.push(match ids.len() {
+                                1 => format!("Imported a fixed pattern from {name}."),
+                                n => format!("Imported {n} fixed patterns from {name}."),
+                            });
+                            self.ant_selected = ids.first().cloned();
+                            self.ant_rename.clear();
+                            self.ant_query.clear();
+                            self.tab = Tab::Antennas;
+                            self.open = true;
+                        }
+                        Err(e) => lines.push(format!("Could not save {name} · {e}")),
+                    }
+                }
+                Ok(formats::Import::Model(format, model)) => {
                     let name = path
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -1669,6 +1709,8 @@ impl Library {
                                 .solver
                                 .start(&id, Arc::new(model), move || ctx.request_repaint());
                             self.ant_selected = Some(id);
+                            self.ant_rename.clear();
+                            self.ant_query.clear();
                             self.tab = Tab::Antennas;
                             self.open = true;
                         }
@@ -1680,6 +1722,8 @@ impl Library {
         }
         if !lines.is_empty() {
             self.ant_notice = Some(lines.join("\n"));
+            self.tab = Tab::Antennas;
+            self.open = true;
         }
     }
 
@@ -2945,24 +2989,53 @@ impl Library {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(list_w);
-                ui.label(egui::RichText::new("Import").strong());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Import").strong());
+                    if ui.button("Choose files…").clicked() {
+                        let mut extensions = formats::EXTENSIONS.to_vec();
+                        extensions.extend_from_slice(formats::field::EXTENSIONS);
+                        if let Some(paths) = rfd::FileDialog::new()
+                            .add_filter("Antenna projects and far fields", &extensions)
+                            .add_filter("Wire models", formats::EXTENSIONS)
+                            .add_filter("Radiation patterns", formats::field::EXTENSIONS)
+                            .add_filter("All files", &["*"])
+                            .pick_files()
+                        {
+                            self.import_files(&paths, shared, &ui.ctx().clone());
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.ant_import_path)
-                            .hint_text("path to .ez / .maa / .nec / .json")
+                            .hint_text("Project or pattern path")
                             .desired_width(list_w - 64.0),
                     );
                     let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Import").clicked() || submit)
-                        && !self.ant_import_path.trim().is_empty()
-                    {
+                    if (ui.button("Import").clicked() || submit) && !self.ant_import_path.trim().is_empty() {
                         let path = expand_home(self.ant_import_path.trim());
                         let ctx = ui.ctx().clone();
                         self.import_files(&[path], shared, &ctx);
                         self.ant_import_path.clear();
                     }
                 });
-                ui.small("EZNEC .ez, MMANA-GAL .maa, NEC-2 .nec, VE3KSM Antenna Studio .json. Files dropped on the window are imported too.");
+                ui.small("Drop wire models or 3D far-field files here.");
+                ui.menu_button("File formats and settings…", |ui| {
+                    ui.set_width(310.);
+                    ui.small("EZNEC .ez · AutoEZ .weq · MMANA-GAL .maa · VE3KSM .json");
+                    ui.small("4nec2, xnec2c, AN-SOF and NEC 1–5 wire decks · .nec, .inp, .nec1–5 · NEC patterns .out");
+                    ui.small("FEKO .ffe · CST .ffs or ASCII · HFSS .ffd or CSV · openEMS NF2FF .h5");
+                    ui.small("AN-SOF and COMSOL RF · export a table of theta, phi and total gain in dBi. Include all azimuths and the upper hemisphere.");
+                    ui.horizontal(|ui| {
+                        ui.label("Missing MHz");
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_default_mhz).hint_text("optional").desired_width(82.));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("HFSS accepted W");
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_accepted_w).hint_text("optional").desired_width(68.));
+                    });
+                    ui.small("Without accepted power, FFD imports use directivity from the full sphere. External patterns stay fixed across soil and frequency changes.");
+                });
                 ui.add_space(6.0);
                 let mut add: Vec<catalog::Kind> = Vec::new();
                 ui.horizontal(|ui| {
@@ -3137,7 +3210,7 @@ impl Library {
                     }
                 }
                 let running = shared.solver.is_running(&entry.id);
-                if ui
+                if entry.fixed_components.is_none() && ui
                     .add_enabled(!running, egui::Button::new("Re-solve"))
                     .on_hover_text("Run the method-of-moments solver again")
                     .clicked()
@@ -3177,6 +3250,15 @@ impl Library {
         }
         let running = shared.solver.is_running(&entry.id);
         match (&entry.solved, &entry.error, running) {
+            _ if entry.fixed_components.is_some() => {
+                ui.small(format!("Fixed at {} MHz. Placements use this pattern for every frequency and soil.",entry.freq_mhz));
+                if let Some(note)=entry.notes.iter().find(|s|s.contains("100% radiation")){
+                    ui.colored_label(ui.visuals().warn_fg_color,note);
+                }
+                if shared.antennas.pattern(idx).is_none(){
+                    ui.colored_label(ui.visuals().error_fg_color,"Pattern file unavailable. Import the original file again.");
+                }
+            }
             (_, _, true) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -4846,6 +4928,7 @@ struct IonoForm {
     focus_name: bool,
     /// Words that narrow the option list.
     filter: String,
+    archive: ionoconfig::archive::Picker,
 }
 
 impl IonoForm {
@@ -4857,6 +4940,7 @@ impl IonoForm {
             values: model.map(ModelType::defaults).unwrap_or_default(),
             focus_name: true,
             filter: String::new(),
+            archive: Default::default(),
         }
     }
 
@@ -4868,6 +4952,7 @@ impl IonoForm {
             values: c.values.clone(),
             focus_name: false,
             filter: String::new(),
+            archive: Default::default(),
         }
     }
 }
@@ -5162,6 +5247,22 @@ impl Library {
     }
 
     fn iono_tab(&mut self, ui: &mut egui::Ui, shared: &mut Shared) {
+        shared.iono.downloads.progress(ui);
+        if let Some(result) = shared.iono.downloads.result.take() {
+            match result {
+                Ok(id) => {
+                    if let Some(i) = shared.iono.find_id(&id) {
+                        let c = &shared.iono.items()[i];
+                        if self.iono_form.as_ref().is_some_and(|f| f.editing.is_none() && f.name.trim() == c.name && f.model == Some(c.model)) {
+                            self.iono_selected = Some(id);
+                            self.iono_form = Some(IonoForm::edit(c));
+                        }
+                        self.iono_notice = Some(format!("Saved {} for offline use.", c.name));
+                    }
+                }
+                Err(e) => self.iono_notice = Some(e),
+            }
+        }
         let avail = ui.available_size();
         let list_w = 260.0f32.min(avail.x * 0.4);
         ui.horizontal_top(|ui| {
@@ -5202,13 +5303,17 @@ impl Library {
                             let resp = ui.selectable_label(selected, &c.name);
                             let n = c.changed();
                             let detail = match n {
-                                _ if c.model == ModelType::WamCapture => c.model.label().to_owned(),
+                                _ if matches!(c.model, ModelType::Archive(_) | ModelType::WamCapture) => c.model.label().to_owned(),
                                 0 => format!("{}  · all defaults", c.model.label()),
                                 1 => format!("{}  · 1 option changed", c.model.label()),
                                 n => format!("{}  · {n} options changed", c.model.label()),
                             };
                             ui.small(egui::RichText::new(detail).color(Color32::from_gray(150)));
-                            if c.model == ModelType::WamCapture {
+                            if matches!(c.model, ModelType::Archive(_)) {
+                                if let Some(t) = c.snapshot_time() {
+                                    ui.small(format!("Valid {} UTC", t.format("%Y-%m-%d %H:%M")));
+                                } else { ui.colored_label(CHANGED, "Archive unavailable"); }
+                            } else if c.model == ModelType::WamCapture {
                                 if let Some(w) = &c.capture {
                                     ui.small(format!("Valid {} UTC", w.valid.format("%Y-%m-%d %H:%M")));
                                 } else {
@@ -5261,7 +5366,7 @@ impl Library {
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Choose IRI-2026, NeQuick 2, E-CHAIM, NEDM, SAMI3 or WAM-IPE Nowcast Capture. \
+                    "Add a model, capture a nowcast or download GIS, WAM-IPE or ICON SAMI3 data. \
                      Saved models appear under their config name in Raster layers and Slice layers. \
                      For SAMI3, use Generate model to run the simulation first.",
                 )
@@ -5290,7 +5395,8 @@ impl Library {
         };
         let capturing = saved.is_none() && form.model == Some(ModelType::WamCapture);
         let waiting = capturing && !latest.as_deref().is_some_and(|w| Capture::check(w).is_ok());
-        let can_save = !waiting && !running && dirty && !form.name.trim().is_empty() && form.model.is_some();
+        let downloading = saved.is_none() && matches!(form.model, Some(ModelType::Archive(_)));
+        let can_save = !downloading && !waiting && !running && dirty && !form.name.trim().is_empty() && form.model.is_some();
         let mut generate = false;
         let (mut save, mut cancel, mut delete, mut duplicate, mut revert) =
             (false, false, false, false, false);
@@ -5320,7 +5426,9 @@ impl Library {
                 save = ui
                     .add_enabled(can_save, egui::Button::new("Save"))
                     .on_hover_text(if capturing { "Save the displayed nowcast for offline reuse" } else { "Save this configuration" })
-                    .on_disabled_hover_text(if running {
+                    .on_disabled_hover_text(if downloading {
+                        "Download a grid to save this config"
+                    } else if running {
                         "Wait for generation or cancel it first"
                     } else if waiting {
                         "Wait for the matching nowcast maps and density profile"
@@ -5372,6 +5480,7 @@ impl Library {
                         });
                     if form.model != before {
                         // Another model, another set of options.
+                        form.archive = Default::default();
                         form.values = form.model.map(ModelType::defaults).unwrap_or_default();
                         form.filter.clear();
                     }
@@ -5381,7 +5490,13 @@ impl Library {
             ui.end_row();
         });
         notice(ui, &self.iono_notice);
-        if form.model == Some(ModelType::WamCapture) {
+        if let Some(ModelType::Archive(source)) = form.model {
+            ui.add_space(6.);
+            egui::ScrollArea::vertical().id_salt("archive_grid").show(ui, |ui| {
+                ui.set_max_width(720.);
+                form.archive.show(ui, shared.iono, source, &form.name, saved.as_ref());
+            });
+        } else if form.model == Some(ModelType::WamCapture) {
             let model = ModelType::WamCapture;
             ui.add_space(6.);
             egui::ScrollArea::vertical().id_salt("wam_capture").show(ui, |ui| {
@@ -5570,7 +5685,9 @@ impl Library {
             if c.sami3.is_some() {
                 ui.label("This also removes the saved SAMI3 run.");
             }
-            if c.model == ModelType::WamCapture {
+            if matches!(c.model, ModelType::Archive(_)) {
+                ui.label("This permanently deletes this config’s original files and saved density grid.");
+            } else if c.model == ModelType::WamCapture {
                 ui.label("This permanently deletes the saved nowcast and its electron density grid.");
             } else {
                 ui.label(format!(

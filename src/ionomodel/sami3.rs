@@ -291,7 +291,7 @@ impl InitialDensity {
             return reference;
         }
         let point = LatLon::new(p.latitude_deg, p.longitude_deg);
-        let n = density_cm3(&self.heights, &self.levels, point, h);
+        let n = interpolate_height(&self.heights, &self.levels, point, h);
         if !n.is_finite() || n <= 0. {
             return reference;
         }
@@ -301,7 +301,7 @@ impl InitialDensity {
     }
 }
 
-fn density_cm3(heights: &[f64], levels: &[LatLonGrid], p: LatLon, h: f64) -> f64 {
+fn interpolate_height(heights: &[f64], levels: &[LatLonGrid], p: LatLon, h: f64) -> f64 {
     let at = |i: usize| levels[i].sample_profile(p.lat as f32, p.lon as f32) as f64;
     let k = heights.partition_point(|&z| z < h);
     if heights.get(k) == Some(&h) {
@@ -397,8 +397,12 @@ pub fn generate_on(
     // Keep the field worker and bounded line workspaces across timesteps.
     // The SAMI3 step transaction replays failures before updating its clock.
     let mut accelerator = field_accelerator(backend);
-    if backend == crate::compute::ComputeBackend::ForceGpu && accelerator.backend() == Backend::Cpu {
-        return Err(format!("Force GPU could not start SAMI3. {}", accelerator.notes().join(" · ")));
+    if backend == crate::compute::ComputeBackend::ForceGpu && accelerator.backend() == Backend::Cpu
+    {
+        return Err(format!(
+            "Force GPU could not start SAMI3. {}",
+            accelerator.notes().join(" · ")
+        ));
     }
     let mut field_steps = [0u64; 3];
     let mut elapsed = 0.;
@@ -512,22 +516,44 @@ impl Snapshot {
         format!("{field} · {profiles}")
     }
 
+    fn geographic(&self) -> Geographic<'_> {
+        Geographic {
+            heights: &self.heights,
+            levels: &self.levels,
+            valid_at: self.valid_at,
+            to_cm3: 1.,
+        }
+    }
+}
+
+// The same peak and layer algorithms apply to every saved geographic grid.
+// Only the in-memory density unit differs. No second copy of the volume.
+struct Geographic<'a> {
+    heights: &'a [f64],
+    levels: &'a [LatLonGrid],
+    valid_at: DateTime<Utc>,
+    to_cm3: f64,
+}
+
+impl Geographic<'_> {
     fn at(&self, k: usize, p: LatLon) -> f64 {
         self.levels[k].sample_profile(p.lat as f32, p.lon as f32) as f64
     }
 
     fn column(&self, p: LatLon) -> Option<Column> {
-        let ne: Vec<_> = (0..self.levels.len()).map(|i| self.at(i, p)).collect();
+        let ne: Vec<_> = (0..self.levels.len())
+            .map(|i| self.at(i, p) * self.to_cm3)
+            .collect();
         let profile = Profile::new(
-            self.heights.clone(),
+            self.heights.to_vec(),
             ne.iter().map(|&v| v.is_finite().then_some(v)).collect(),
         )
         .ok()?;
         let f2 = profile
             .f2_peak(180., 700.)
             .map(|peak| (peak.nmf2_cm3, peak.hmf2_km));
-        let e = e_region_peak(&self.heights, &ne);
-        let f1 = f1_ledge(&self.heights, &ne, e.map_or(0., |v| v.0)).filter(|&(n, h)| {
+        let e = e_region_peak(self.heights, &ne);
+        let f1 = f1_ledge(self.heights, &ne, e.map_or(0., |v| v.0)).filter(|&(n, h)| {
             n.is_finite()
                 && f1_kept(
                     h,
@@ -540,9 +566,7 @@ impl Snapshot {
             peaks: [None, e, f1, f2],
         })
     }
-}
 
-impl Model for Arc<Snapshot> {
     fn eval(&self, p: LatLon) -> Vec<f32> {
         let Some(c) = self.column(p) else {
             return vec![];
@@ -565,7 +589,7 @@ impl Model for Arc<Snapshot> {
     }
 
     fn density(&self, p: LatLon, h_km: f64) -> f64 {
-        density_cm3(&self.heights, &self.levels, p, h_km) * 1e6
+        interpolate_height(self.heights, self.levels, p, h_km) * (self.to_cm3 * 1e6)
     }
 
     fn bands(&self, p: LatLon) -> Bands {
@@ -581,7 +605,7 @@ impl Model for Arc<Snapshot> {
         std::array::from_fn(|i| {
             let (n, h) = c.peaks[i]?;
             let limit = if i == 2 { 2. } else { f64::INFINITY };
-            let (lo, hi) = layer_extent(&self.heights, &ne, h, n, limit)?;
+            let (lo, hi) = layer_extent(self.heights, &ne, h, n, limit)?;
             // Don't bridge a gap between the two edges of a band.
             if self
                 .heights
@@ -594,7 +618,44 @@ impl Model for Arc<Snapshot> {
             Band::new(h, lo, hi, plasma_mhz(n * 1e6))
         })
     }
+}
 
+impl crate::ionoconfig::archive::Snapshot {
+    fn geographic(&self) -> Geographic<'_> {
+        Geographic {
+            heights: &self.density.heights,
+            levels: &self.density.levels,
+            valid_at: self.density.valid,
+            to_cm3: 1e-6,
+        }
+    }
+}
+
+impl Model for Arc<crate::ionoconfig::archive::Snapshot> {
+    fn eval(&self, p: LatLon) -> Vec<f32> {
+        self.geographic().eval(p)
+    }
+    fn density(&self, p: LatLon, h_km: f64) -> f64 {
+        self.geographic().density(p, h_km)
+    }
+    fn bands(&self, p: LatLon) -> Bands {
+        self.geographic().bands(p)
+    }
+    fn note(&self) -> String {
+        self.description()
+    }
+}
+
+impl Model for Arc<Snapshot> {
+    fn eval(&self, p: LatLon) -> Vec<f32> {
+        self.geographic().eval(p)
+    }
+    fn density(&self, p: LatLon, h_km: f64) -> f64 {
+        self.geographic().density(p, h_km)
+    }
+    fn bands(&self, p: LatLon) -> Bands {
+        self.geographic().bands(p)
+    }
     fn note(&self) -> String {
         format!(
             "SAMI3 · valid {} UTC · generated {} UTC · {} grid · {} with fixed inputs · {} initial density. {}",
@@ -619,9 +680,12 @@ mod tests {
     fn forced_cpu_nowcast_uses_cpu_for_both_stages() {
         let now = Utc.with_ymd_and_hms(2026, 12, 21, 16, 0, 0).unwrap();
         let run = generate_on(
-            ModelType::Sami3.defaults(), now, &Progress::default(),
+            ModelType::Sami3.defaults(),
+            now,
+            &Progress::default(),
             crate::compute::ComputeBackend::ForceCpu,
-        ).unwrap();
+        )
+        .unwrap();
         eprintln!("{}", run.sampling_note());
         assert!(run.field_steps[2] > 0);
         assert_eq!(run.field_steps[0] + run.field_steps[1], 0);
@@ -651,13 +715,19 @@ mod tests {
         for snap in [&first, &second] {
             assert!(snap.field_steps[0] + snap.field_steps[1] > 0);
             assert_eq!(snap.field_steps[2], 0);
-            assert!(matches!(snap.profile_backend, Backend::CubeCl | Backend::Wgpu));
+            assert!(matches!(
+                snap.profile_backend,
+                Backend::CubeCl | Backend::Wgpu
+            ));
             assert_eq!(snap.levels.len(), heights().len());
             assert!(snap.levels.iter().all(|g| g.values.len() == NLAT * NLON));
         }
         let cpu = run(later, ForceCpu);
         assert_eq!(cpu.profile_backend, Backend::Cpu);
-        assert_eq!(cpu.field_steps[2], second.field_steps[0] + second.field_steps[1]);
+        assert_eq!(
+            cpu.field_steps[2],
+            second.field_steps[0] + second.field_steps[1]
+        );
         for (a, b) in cpu.levels.iter().zip(&second.levels) {
             for (&x, &y) in a.values.iter().zip(&b.values) {
                 if x.is_nan() {

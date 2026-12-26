@@ -19,6 +19,7 @@ struct Selected {
     azimuth_deg: f64,
     model: Option<Arc<AntennaModel>>,
     saved: Option<Arc<Pattern>>,
+    fixed_components: Option<bool>,
     soil: Option<(f64, f64)>,
 }
 
@@ -36,6 +37,7 @@ impl Endpoint {
             azimuth_deg: placement.azimuth_deg,
             model: idx.and_then(|i| store.model(i)),
             saved: idx.and_then(|i| store.pattern(i)),
+            fixed_components: idx.and_then(|i| store.items()[i].fixed_components),
             soil: ground,
         }))
     }
@@ -53,6 +55,14 @@ impl Endpoint {
         // Both grids use model +x minus the geographic look bearing. The
         // engine already reverses the arrival direction at the receiver.
         station.orientation_deg = selected.azimuth_deg;
+        if selected.fixed_components.is_some() {
+            if let Some(p) = &selected.saved {
+                return Ok(format!(
+                    "{} (+x {:.1}°, fixed {} MHz pattern)",
+                    selected.name, selected.azimuth_deg, p.freq_mhz
+                ));
+            }
+        }
         Ok(format!(
             "{} (+x {:.1}°)",
             selected.name, selected.azimuth_deg
@@ -62,6 +72,21 @@ impl Endpoint {
 
 impl Selected {
     fn pattern(&self, mhz: f64) -> Result<RayPattern, String> {
+        if let Some(polarized) = self.fixed_components {
+            // Fixed patterns are explicitly independent of soil and carrier.
+            // Attach the same gain table to each carrier in a frequency sweep.
+            let p = self
+                .saved
+                .as_ref()
+                .ok_or("The imported pattern is missing.")?;
+            return RayPattern::new(
+                mhz,
+                p.el_min_deg,
+                p.total.clone(),
+                polarized.then(|| [p.horizontal.clone(), p.vertical.clone()]),
+            )
+            .map_err(|e| e.to_string());
+        }
         // The library's asynchronous pattern_over can return the original
         // pattern while a soil solve is pending. A frozen trace needs the
         // requested soil from the first run. Free-space models stay in space.
@@ -115,6 +140,53 @@ mod tests {
             azimuth_deg,
             height_agl_m: 10.,
         }
+    }
+
+    #[test]
+    fn exported_patterns_reopen_and_keep_bearing_for_every_carrier() {
+        use crate::antenna::formats;
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("sweep.csv");
+        let mut data = "Frequency [MHz],Theta [deg],Phi [deg],Gain [dBi]\n".to_string();
+        for f in [7, 14] {
+            for t in [0, 45, 90] {
+                for p in [0, 90, 180, 270] {
+                    let g = if p == 90 { f } else { 1 };
+                    data.push_str(&format!("{f},{t},{p},{g}\n"));
+                }
+            }
+        }
+        std::fs::write(&input, data).unwrap();
+        let formats::Import::Patterns(patterns) =
+            formats::read(&input, Default::default()).unwrap()
+        else {
+            panic!()
+        };
+        let open = || AntennaStore::open(Some(d.path().into()));
+        let ids = open().add_patterns("sweep.csv", patterns).unwrap();
+        std::fs::remove_file(input).unwrap();
+        let mut store = open();
+        assert_eq!(store.len(), 2);
+        for (id, expected) in ids.iter().zip([7., 14.]) {
+            let i = store.find(id).unwrap();
+            assert!(store.model(i).is_none());
+            assert_eq!(store.items()[i].fixed_components, Some(false));
+            assert_eq!(
+                store.pattern_over(i, Some((10., 0.01))).unwrap().at(45, 90),
+                expected as f32
+            );
+            let endpoint = Endpoint::capture(&placement(id.clone(), 135.), &store, Some((40., 1.)));
+            for mhz in [7., 11., 14.] {
+                let mut station = Station::at(Geo::new(0., 0.));
+                let label = endpoint.apply(&mut station, mhz).unwrap();
+                assert!(label.contains("fixed"));
+                assert_eq!(station.antenna.as_ref().unwrap().mhz, mhz);
+                assert_eq!(station.gain(Launch::new(45., 45.), None), Some(expected));
+                assert_eq!(station.gain(Launch::new(135., 45.), None), Some(1.));
+            }
+            store.remove(i).unwrap();
+        }
+        assert!(open().is_empty());
     }
 
     #[test]

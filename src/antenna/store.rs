@@ -118,6 +118,9 @@ pub struct AntennaEntry {
     pub summary: String,
     /// Importer notes: what was approximated.
     pub notes: Vec<String>,
+    /// Some for a fixed external pattern. The flag records whether both
+    /// linear polarization components were present in the original export.
+    pub fixed_components: Option<bool>,
     pub solved: Option<SolveSummary>,
     /// Why the last solve failed, if it did.
     pub error: Option<String>,
@@ -134,6 +137,7 @@ impl AntennaEntry {
             "freq_mhz": self.freq_mhz,
             "summary": self.summary,
             "notes": self.notes,
+            "fixed_components":self.fixed_components,
             "solved": self.solved.as_ref().map(SolveSummary::to_json),
             "error": self.error,
         })
@@ -159,6 +163,7 @@ impl AntennaEntry {
                         .collect()
                 })
                 .unwrap_or_default(),
+            fixed_components: v.get("fixed_components").and_then(Value::as_bool),
             solved: v.get("solved").and_then(SolveSummary::from_json),
             error: v.get("error").and_then(Value::as_str).map(str::to_string),
         })
@@ -166,6 +171,9 @@ impl AntennaEntry {
 
     /// Short status for lists: peak gain, or the solve state.
     pub fn status(&self) -> String {
+        if self.fixed_components.is_some() {
+            return self.summary.clone();
+        }
         match (&self.solved, &self.error) {
             (Some(s), _) => format!(
                 "{:+.1} dBi at {}° el, {}",
@@ -339,6 +347,66 @@ impl AntennaStore {
         unreachable!()
     }
 
+    /// Publish every frequency in one operation. A failed sweep should not
+    /// leave a partial antenna list or orphaned pattern files.
+    pub fn add_patterns(
+        &mut self,
+        source: &str,
+        patterns: Vec<super::formats::field::Imported>,
+    ) -> io::Result<Vec<String>> {
+        let mut ids = vec![];
+        let result = (|| {
+            for item in patterns {
+                let pattern = item.pattern;
+                let mhz = pattern.freq_mhz;
+                let title = format!("{} · {mhz:.6} MHz", super::formats::stem(source));
+                let name = self.unique_name(&title, source);
+                let id = new_id(&name);
+                if let Some(dir) = self.antenna_dir(&id) {
+                    fs::create_dir_all(dir.parent().unwrap())?;
+                    fs::create_dir(&dir)?;
+                    ids.push(id.clone());
+                    pattern.write_to(&dir.join(PATTERN_FILE))?;
+                } else {
+                    ids.push(id.clone());
+                    self.patterns
+                        .borrow_mut()
+                        .insert(id.clone(), Arc::new(pattern.clone()));
+                }
+                let (gain, el, az) = pattern.peak();
+                let summary = format!(
+                    "Fixed pattern · peak {gain:+.2} dBi at {el}° elevation, {az}° azimuth"
+                );
+                self.items.push(AntennaEntry {
+                    id,
+                    name,
+                    format: item.format.into(),
+                    source_file: source.into(),
+                    imported_at: now_rfc3339(),
+                    freq_mhz: mhz,
+                    summary,
+                    notes: item.notes,
+                    solved: None,
+                    error: None,
+                    fixed_components: Some(item.polarized),
+                });
+            }
+            self.sort();
+            self.write_index()
+        })();
+        if let Err(e) = result {
+            self.items.retain(|i| !ids.contains(&i.id));
+            for id in ids {
+                self.patterns.borrow_mut().remove(&id);
+                if let Some(dir) = self.antenna_dir(&id) {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+            return Err(e);
+        }
+        Ok(ids)
+    }
+
     /// Add an imported model. Returns the index of the new entry.
     pub fn add(
         &mut self,
@@ -370,6 +438,7 @@ impl AntennaStore {
             freq_mhz: model.freq_mhz,
             summary: model.summary(),
             notes: model.notes.clone(),
+            fixed_components: None,
             solved: None,
             error: None,
         });
@@ -409,7 +478,11 @@ impl AntennaStore {
 
     /// The normalised model of entry `idx` (cached after the first read).
     pub fn model(&self, idx: usize) -> Option<Arc<AntennaModel>> {
-        let id = &self.items.get(idx)?.id;
+        let entry = self.items.get(idx)?;
+        if entry.fixed_components.is_some() {
+            return None;
+        }
+        let id = &entry.id;
         if let Some(m) = self.models.borrow().get(id) {
             return Some(Arc::clone(m));
         }
@@ -438,7 +511,9 @@ impl AntennaStore {
     /// The solved pattern of entry `idx`, if it has one (cached after the first read).
     pub fn pattern(&self, idx: usize) -> Option<Arc<Pattern>> {
         let entry = self.items.get(idx)?;
-        entry.solved.as_ref()?;
+        if entry.fixed_components.is_none() {
+            entry.solved.as_ref()?;
+        }
         if let Some(p) = self.patterns.borrow().get(&entry.id) {
             return Some(Arc::clone(p));
         }
@@ -717,7 +792,8 @@ mod tests {
     use num_complex::Complex64;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("trayzers_antennas_{}_{tag}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("trayzers_antennas_{}_{tag}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
