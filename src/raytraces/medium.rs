@@ -1,4 +1,4 @@
-//! Freeze native WAM-IPE and SAMI3 grids once per run. Continuous models
+//! Freeze native archive, WAM-IPE and SAMI3 grids once per run. Continuous models
 //! supply either a whole great circle or a geographic volume.
 mod native;
 use native::{sami_density, wam_density};
@@ -725,7 +725,11 @@ mod tests {
         let (section, drivers, _, ground) = inputs();
         let ctl = Control::default();
         let soil = SoilSource::LandSea;
-        for source in [Archive::Gis, Archive::Wam, Archive::Icon] {
+        for (source, provider) in [
+            (Archive::Gis, Provider::Gis),
+            (Archive::Wam, Provider::WamIpe),
+            (Archive::Icon, Provider::IconSami3),
+        ] {
             let config = fixture(source);
             let grid = &config.archive.as_ref().unwrap().density;
             let d = config.ray_drivers(drivers.clone());
@@ -736,9 +740,14 @@ mod tests {
                 let Some(DensitySource::Grid(native)) = saved.device_density() else {
                     panic!("Expected archived nodes for {source:?}");
                 };
+                assert_eq!(native.sources.len(), 1);
+                assert_eq!(native.sources[0].provider, provider);
+                assert_eq!(native.sources[0].config, grid.label);
+                assert_eq!(native.sources[0].utc, grid.valid.timestamp());
                 let extra = if source == Archive::Gis { 0 } else { 2 };
                 assert_eq!(native.native_shape(), (5, 8, grid.heights.len() + extra));
-                for (k, &h) in grid.heights.iter().enumerate().filter(|(_, h)| **h >= 90.) {
+                assert_eq!(&native.heights_km()[extra..], grid.heights.as_slice());
+                for (k, &h) in grid.heights.iter().enumerate() {
                     let expected = grid.levels[k].values[2 * 8 + 4] as f64;
                     let ne = saved.ne(Geo::new(0., 0.).ecef(h));
                     assert!((expected - ne).abs() < expected * 1e-5, "{source:?} {h}: {ne} vs {expected}");
@@ -1212,6 +1221,10 @@ mod tests {
         )
         .unwrap();
         let p = Geo::new(s.center.lat, s.center.lon);
+        let Some(DensitySource::Grid(native)) = field.device_density() else {
+            panic!("Expected a native SAMI3 snapshot");
+        };
+        assert_eq!(native.sources[0].provider, Provider::Sami3);
         assert!((field.ne(p.ecef(300.)) / 3.5e11 - 1.).abs() < 1e-6);
         assert!(field.ne(p.ecef(75.)).is_finite());
         assert!(field.provenance().contains("NeQuick 2 filled"));

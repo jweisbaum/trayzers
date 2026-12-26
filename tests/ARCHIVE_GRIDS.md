@@ -1,8 +1,21 @@
 # Verifying saved ionosphere grids
 
-The default test suite covers date selection, storage, missing or damaged
-downloads and offline reopening. The optional network test checks provider
-listings and downloads GIS and WAM-IPE files.
+The offline tests cover date selection, storage, missing or damaged
+downloads and reopening. They also check that maps and slices preserve
+the archive's label, valid time, heights and electron densities. GIS uses
+`Provider::Gis`, WAM-IPE Archive uses `Provider::WamIpe` and ICON SAMI3 uses
+`Provider::IconSami3`. Locally generated SAMI3 keeps `Provider::Sami3`.
+
+Run both the app checks and the raytracer's synthetic grid tests from
+the Trayzers checkout.
+
+```sh
+cargo test --locked --bin Trayzers archive
+cargo test --locked --manifest-path ../trayzerses_raytracers/Cargo.toml --test archive_grids
+```
+
+The optional network test checks provider listings and downloads GIS
+and WAM-IPE files.
 
 ```sh
 cargo test --locked --bin Trayzers archive_live_downloads -- --ignored --nocapture

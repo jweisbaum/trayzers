@@ -98,9 +98,9 @@ pub(super) fn archive_density(c: &IonoConfig, ctl: &Control) -> Result<(Volume, 
     use crate::ionoconfig::archive::Source;
     let a = c.archive.as_ref().filter(|_| c.ready()).ok_or("Missing saved archive grid.")?;
     let provider = match a.source {
+        Source::Gis => Provider::Gis,
         Source::Wam => Provider::WamIpe,
-        Source::Icon => Provider::Sami3,
-        _ => Provider::Other,
+        Source::Icon => Provider::IconSami3,
     };
     Ok((density_volume(&a.density, provider, ctl)?, format!("{} · {}", c.name, a.description())))
 }

@@ -24,4 +24,4 @@ checkout_library() {
 }
 
 checkout_library sami3_rust e615d095c15a4d4fe4c46bb2d878ea2ab8ebcba6
-checkout_library trayzerses_raytracers fd5260a32fa74e5806b2662c1f1e87f0fef9a12e
+checkout_library trayzerses_raytracers 8b0713a96340611574c83361a2cd88f3c1adda53
