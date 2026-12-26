@@ -148,6 +148,14 @@ density replay, so it does not reconstruct historical absorption indices.
 
 See the [archive verification guide](tests/ARCHIVE_GRIDS.md) for sample files and benchmark checks.
 
+## Python raytracers
+
+Register a local Python file or installed solver with its own interpreter in
+**Settings → Python raytracers → Manage**. Use it for slices, coverage maps and
+benchmarks. The built-in methods require no Python installation. See
+[Python raytracers in Trayzers](docs/python-raytracers.md) for installation,
+capabilities and examples.
+
 ## Raytracer benchmarks
 
 Open **Library → Benchmark** or start with `--library benchmark`. Choose a

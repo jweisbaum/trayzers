@@ -34,6 +34,7 @@ struct SectionGrid<T> {
 }
 
 pub(super) struct Atmosphere {
+    pub(super) python: Option<super::python::Session>,
     table: Option<SectionField>,
     density: Arc<dyn Medium>,
     field: Arc<WmmEpoch>,
@@ -129,6 +130,7 @@ pub(super) fn prepare(
         }
     };
     Ok(Atmosphere {
+        python: None,
         table: None,
         density,
         absorption,
@@ -346,6 +348,7 @@ pub(super) fn prepare_map(
         Input::Config(c) => geographic_density(c, drivers, env, spacing_deg, ctl)?,
     };
     Ok(Atmosphere {
+        python: None,
         table: None,
         density: Arc::new(volume),
         absorption: match input {
@@ -553,14 +556,22 @@ impl Medium for Atmosphere {
         crate::iono::quiet_absorption_db(self.absorption.r12, chi, fh, mhz, 1. / sine.max(0.1))
     }
 
+    fn external(&self) -> Option<&dyn hf_raytracers::ExternalSolver> {
+        self.python
+            .as_ref()
+            .map(|w| w as &dyn hf_raytracers::ExternalSolver)
+    }
     fn ground(&self, at: Geo) -> Soil {
-        let ((epsilon, sigma), _) = self.soil.ground_at(
+        self.ground_sample(at).0
+    }
+    fn ground_sample(&self, at: Geo) -> (Soil, &'static str) {
+        let ((epsilon, sigma), source) = self.soil.ground_at(
             LatLon::new(at.lat, at.lon),
             &self.ground.land,
             &self.ground.points,
             self.ground.moisture.as_ref().map(|m| m.grid.as_ref()),
         );
-        Soil { epsilon, sigma }
+        (Soil { epsilon, sigma }, source)
     }
 
     fn provenance(&self) -> String {
@@ -839,6 +850,7 @@ mod tests {
         .unwrap();
         let (_, drivers, _, ground) = inputs();
         let air = Atmosphere {
+            python: None,
             density: Arc::new(density),
             field: Arc::new(crate::wmm::Wmm::embedded().at(2026.97)),
             table: None,
@@ -1040,6 +1052,7 @@ mod tests {
         let tx = Station::at(Geo::new(40., -114.));
         let power = |ground: &Ground, soil| {
             let field = Atmosphere {
+                python: None,
                 density: Arc::new(Chapman::default()),
                 field: Arc::clone(&env.wmm),
                 absorption: QuietDRegion::new(&drivers, drivers.r12),

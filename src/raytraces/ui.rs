@@ -22,6 +22,7 @@ pub fn swatch(ui: &mut Ui, color: Color32, by: ColorBy) {
 
 fn description(method: Method) -> (&'static str, &'static str) {
     match method {
+        Method::External(..) => ("Python", "User-provided Python raytracer. Manage trusted interpreters and solvers in Settings."),
         Method::A => ("Quasi-parabolic", "Fits local parabolic layers and joins fast analytic ray arcs."),
         Method::B => ("Piecewise linear", "Traces through a mesh of linear density gradients. Thin layers need fine steps."),
         Method::C => ("Scalar Hamiltonian", "Follows refraction with adaptive steps. A good starting point."),
@@ -53,7 +54,17 @@ pub(super) fn target_tolerance(ui: &mut Ui, km: &mut f64) {
     ui.end_row();
 }
 
+pub(super) fn short_name(method: Method) -> String {
+    if let Method::External(key, _) = method {
+        super::python::name(key)
+    } else {
+        format!("{method:?}")
+    }
+}
 pub(super) fn method_name(method: Method) -> String {
+    if let Method::External(key, _) = method {
+        return super::python::name(key);
+    }
     format!("{method:?} · {}", description(method).0)
 }
 
@@ -157,7 +168,7 @@ impl State {
                         .get(done / methods.len())
                         .map(|&f| {
                             let m = methods[done % methods.len()];
-                            format!(" · {m:?} · {} MHz", fmt_deg(f))
+                            format!(" · {} · {} MHz", short_name(m), fmt_deg(f))
                         })
                         .unwrap_or_default();
                     ui.add(
@@ -229,7 +240,13 @@ impl State {
             } else {
                 None
             };
-            let problem = if o.source_id.is_none() && wam.is_none() {
+            let python_problem = super::python::problem(o, o.slice_geometry(), self.profile.for_run().backend);
+            if submit && python_problem.is_some() {
+                self.error = python_problem.map(str::to_owned);
+            }
+            let problem = if python_problem.is_some() {
+                python_problem
+            } else if o.source_id.is_none() && wam.is_none() {
                 Some("WAM-IPE density is unavailable. Wait for the app to refresh or choose a saved model.")
             } else if o.source_id.is_some() && config.is_none() {
                 Some("This model is unavailable. Choose another density source.")
@@ -544,7 +561,10 @@ impl Options {
                     o.ensemble = true;
                 }
                 ui.separator();
-                for m in Method::ALL {
+                for m in Method::ALL
+                    .into_iter()
+                    .chain(super::python::registered().iter().map(|r| r.method()))
+                {
                     if ui
                         .selectable_label(!o.ensemble && o.method == m, method_name(m))
                         .on_hover_text(description(m).1)
@@ -933,7 +953,7 @@ impl State {
         } else {
             Some(run.options.method)
         };
-        let title = method.map_or_else(|| ENSEMBLE.to_owned(), |m| format!("{m:?}"));
+        let title = method.map_or_else(|| ENSEMBLE.to_owned(), short_name);
         egui::Window::new(format!("Homing Ranges · {title}  #{id}"))
             .id(egui::Id::unique("homing_ranges"))
             .open(&mut open)

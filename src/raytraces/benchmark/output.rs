@@ -201,6 +201,11 @@ impl Viewer {
             let method = Method::ALL
                 .into_iter()
                 .find(|m| format!("{m:?}") == step.method)
+                .or_else(|| {
+                    step.python
+                        .as_ref()
+                        .map(|r| Method::External(r.key, r.split))
+                })
                 .ok_or("Unknown raytracer.")?;
             step.load_result(dir)?.preview(method)
         });

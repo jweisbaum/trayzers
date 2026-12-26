@@ -96,7 +96,7 @@ impl Request {
         };
         update(done, "Preparing geographic electron density…".into());
         let r = &resources;
-        let field = medium::prepare_map(
+        let mut field = medium::prepare_map(
             &self.input,
             &r.drivers,
             &r.env,
@@ -105,6 +105,17 @@ impl Request {
             settings.spacing_deg,
             ctl,
         )?;
+        if !o.ensemble {
+            field.python = super::super::python::Session::start(
+                o.method,
+                settings.geometry,
+                &field,
+                &profile,
+                ctl,
+                r.drivers.time.timestamp(),
+                o.max_hops,
+            )?;
+        }
         profile.phase(Phase::Sites);
         let time = r.drivers.time;
         let origin = Geo::new(self.center.lat, self.center.lon);
@@ -212,7 +223,13 @@ impl Request {
                 } else {
                     format!("{}–{} MHz", window[0], window[window.len() - 1])
                 };
-                update(done, format!("{method:?} · {label} · Coverage"));
+                update(
+                    done,
+                    format!(
+                        "{} · {label} · Coverage",
+                        super::super::ui::short_name(*method)
+                    ),
+                );
                 let method = *method;
                 profile.phase(Phase::Processing);
                 let frames = batch.map(&jobs, |group, (mhz, operating, alternatives, _, _, _)| {
@@ -236,6 +253,9 @@ impl Request {
                         &profile,
                     )
                 });
+                if let Some(session) = &field.python {
+                    session.check()?;
+                }
                 profile.phase(Phase::Score);
                 // Reduce strictly in frequency order for MUF/LUF intervals,
                 // best-path ties and selection of a separate fixed carrier.
@@ -272,22 +292,23 @@ impl Request {
         update(done, "Building raster layers…".into());
         let mut outputs = vec![];
         for (m, accum) in results {
+            let label = super::super::ui::short_name(m);
             if let Some(reason) = accum.failed {
-                warnings.push(format!("{m:?} unavailable. {reason}"));
+                warnings.push(format!("{label} unavailable. {reason}"));
                 continue;
             }
             if accum.incomplete {
-                warnings.push(format!("{m:?} reached a search, propagation or branch limit. Some paths may be missing."));
+                warnings.push(format!("{label} reached a search, propagation or branch limit. Some paths may be missing."));
             }
             if accum.extra_launches > 0 {
                 warnings.push(format!(
-                    "{m:?} · Adaptive sampling added {} launches across all passes.",
+                    "{label} · Adaptive sampling added {} launches across all passes.",
                     accum.extra_launches
                 ));
             }
             if accum.gpu_unresolved > 0 || accum.gpu_retries > 0 {
                 warnings.push(format!(
-                    "{m:?} · {} GPU retries, {} unresolved legs including search probes.",
+                    "{label} · {} GPU retries, {} unresolved legs including search probes.",
                     accum.gpu_retries, accum.gpu_unresolved
                 ));
             }
@@ -308,10 +329,16 @@ impl Request {
                     gpu.push(format!("{task} ({backend})"));
                 }
             }
-            warnings.push(if gpu.is_empty() {
-                format!("{m:?} · CPU only")
+            warnings.push(if let Some(session) = &field.python {
+                let mut line = format!("{label} · {} tracing", session.device_label());
+                if !gpu.is_empty() {
+                    line.push_str(&format!(" · GPU used for {}", gpu.join(", ")))
+                }
+                line
+            } else if gpu.is_empty() {
+                format!("{label} · CPU only")
             } else {
-                format!("{m:?} · GPU used for {}", gpu.join(", "))
+                format!("{label} · GPU used for {}", gpu.join(", "))
             });
             profile.phase(Phase::Raster);
             let layers = accum.finish(settings, has_terrain, &names);
@@ -321,7 +348,7 @@ impl Request {
                 .any(|r| r.metric == Metric::Snr && r.values.iter().any(|v| v.is_finite()))
             {
                 warnings.push(format!(
-                    "{m:?} found no usable arrival. Check the path, hop limit and search settings."
+                    "{label} found no usable arrival. Check the path, hop limit and search settings."
                 ));
             }
             outputs.push((m, layers));
