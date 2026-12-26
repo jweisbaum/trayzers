@@ -29,7 +29,7 @@ The table uses the second pass of each repeated run. The last three columns desc
 | G · Spherical Snell | 3.20 | 1.75 | 7,025 | 32,760 | 171 |
 | H · Adiabatic | 3.32 | 2.02 | 7,025 | 32,760 | 179 |
 | I · Polarized branches | 7.28 | 4.08 | 14,022 | 0 | 294 |
-| K · PHaRLAP | 6.75 | 3.77 | 14,023 | 0 | 278 |
+| K · PHaRLAP-like | 6.75 | 3.77 | 14,023 | 0 | 278 |
 | L · AU-Ray | 11.07 | 5.40 | 14,042 | 0 | 365 |
 | M · IONORT | 9.10 | 4.56 | 14,033 | 0 | 394 |
 | N · IonoTrace | 10.30 | 4.42 | 14,027 | 0 | 404 |

@@ -33,7 +33,7 @@ fn description(method: Method) -> (&'static str, &'static str) {
         Method::H => ("Adiabatic", "Averages the ray motion through gradually changing layers. Best for smooth profiles."),
         Method::I => ("Polarized branches", "Splits ordinary and extraordinary waves at ground reflections and follows polarization changes."),
         Method::J => ("Airy diffraction", "Looks for a high and low ray pair near a skip edge at the receiver. Needs both paths."),
-        Method::K => ("PHaRLAP", "Uses the Coleman equations in vertical sections and Haselgrove equations in 3D."),
+        Method::K => ("PHaRLAP-like", "Uses the Coleman equations in vertical sections and Haselgrove equations in 3D."),
         Method::L => ("AU-Ray", "Magnetoionic rays follow the stronger reflected wave at each bounce. Independent implementation of the published model."),
         Method::M => ("IONORT", "Predicts and corrects the path of each wave using the IONORT integration scheme."),
         Method::N => ("IonoTrace", "Tracks magnetized plasma with the OT 75-76 equations, including collisions when available."),
