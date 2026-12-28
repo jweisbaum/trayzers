@@ -473,7 +473,7 @@ pub struct Glotec {
 
 /// The further maps made from a GloTEC file: its other fields, what
 /// follows from them, and their change over the last hour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GlotecLayer {
     NmF2,
     HmF2,
@@ -733,7 +733,7 @@ impl GlotecLayer {
 }
 
 /// The E and F1 maps reduced from WAM-IPE's density profiles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProfileLayer {
     FoE,
     HmE,
@@ -853,6 +853,8 @@ impl Glotec {
 
 pub struct OvationGrid {
     pub grid: LatLonGrid,
+    /// Forecast validity differs from the upstream solar wind observation.
+    pub valid: Option<i64>,
     pub observed: String,
 }
 
@@ -1271,6 +1273,10 @@ fn fetch_ovation() -> Result<OvationGrid, String> {
         "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json",
         8 << 20,
     )?;
+    parse_ovation(&v)
+}
+
+fn parse_ovation(v: &Value) -> Result<OvationGrid, String> {
     let coords = v["coordinates"]
         .as_array()
         .ok_or("OVATION: no coordinates")?;
@@ -1301,6 +1307,7 @@ fn fetch_ovation() -> Result<OvationGrid, String> {
             dlon: 1.0,
             values,
         },
+        valid: v["Forecast Time"].as_str().and_then(parse_time_tag),
         observed: v["Observation Time"].as_str().unwrap_or("").to_owned(),
     })
 }
@@ -2027,6 +2034,20 @@ mod tests {
         };
         assert!(g2.sample(89.0, 0.0).is_nan());
         assert!(g2.sample(-30.5, 0.0).is_finite());
+    }
+
+    #[test]
+    fn ovation_valid_time_comes_from_the_forecast() {
+        let mut data = serde_json::json!({
+            "Observation Time": "2026-12-12T22:00:00Z",
+            "Forecast Time": "2026-12-12T22:25:00Z",
+            "coordinates": [[0, 12, 30]]
+        });
+        let grid = parse_ovation(&data).unwrap();
+        assert_eq!(grid.valid, Some(1797114300));
+        assert_eq!(grid.observed, "2026-12-12T22:00:00Z");
+        data["Forecast Time"] = Value::Null;
+        assert!(parse_ovation(&data).unwrap().valid.is_none());
     }
 
     #[test]

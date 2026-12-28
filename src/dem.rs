@@ -48,7 +48,7 @@ pub struct Patch {
     /// Pixels a side.
     pub n: usize,
     /// Metres above sea level.
-    pub heights: Vec<i16>,
+    pub heights: Vec<f32>,
     /// Global pixel coordinates of the grid's first pixel.
     origin: (f64, f64),
 }
@@ -59,7 +59,7 @@ impl Patch {
         let keys = tiles_for(center)?;
         let side = (2 * REACH + 1) as usize;
         let n = side * TILE;
-        let mut heights = vec![0i16; n * n];
+        let mut heights = vec![0.0; n * n];
         for (k, key) in keys.iter().enumerate() {
             let bytes = std::fs::read(tile_path(dir, *key)).ok()?;
             let tile = crate::terrain::decode_terrarium(&bytes).ok()?;
@@ -87,7 +87,7 @@ impl Patch {
         let (x, y) = crate::terrain::mercator_px(p, ZOOM)?;
         let (i, j) = ((x - self.origin.0).floor(), (y - self.origin.1).floor());
         let inside = |v: f64| v >= 0.0 && (v as usize) < self.n;
-        (inside(i) && inside(j)).then(|| self.heights[j as usize * self.n + i as usize] as f32)
+        (inside(i) && inside(j)).then(|| self.heights[j as usize * self.n + i as usize])
     }
 
     /// The grid as points for the 3-D view: metres east, north and up of
@@ -98,12 +98,9 @@ impl Patch {
         // Ground metres per pixel at the centre's latitude.
         let m_px = 40_075_016.686 * center.lat.to_radians().cos() / ((1u64 << ZOOM) as f64 * TILE as f64);
         let base = self.height_at(center).unwrap_or(0.0);
-        let (lo, hi) = self
-            .heights
-            .iter()
-            .fold((i16::MAX, i16::MIN), |(lo, hi), h| (lo.min(*h), hi.max(*h)));
-        let span = ((hi - lo) as f32).max(20.0);
-        let at = |i: usize, j: usize| self.heights[j.min(n - 1) * n + i.min(n - 1)] as f32;
+        let (lo, hi) = self.range();
+        let span = (hi - lo).max(20.0);
+        let at = |i: usize, j: usize| self.heights[j.min(n - 1) * n + i.min(n - 1)];
         let mut data = Vec::with_capacity(n * n * crate::cloud3d::VERTEX_BYTES);
         for j in 0..n {
             for i in 0..n {
@@ -117,7 +114,7 @@ impl Patch {
                 let dx = (at(i + 1, j) - at(i.saturating_sub(1), j)) / (2.0 * m_px as f32);
                 let dy = (at(i, j.saturating_sub(1)) - at(i, j + 1)) / (2.0 * m_px as f32);
                 let shade = (0.75 + 0.9 * (-dx + dy) / (1.0 + dx * dx + dy * dy).sqrt()).clamp(0.35, 1.25);
-                let c = crate::terrain::elevation_color((h - lo as f32) / span);
+                let c = crate::terrain::elevation_color((h - lo) / span);
                 data.extend_from_slice(&[
                     (c[0] * shade).clamp(0.0, 255.0) as u8,
                     (c[1] * shade).clamp(0.0, 255.0) as u8,
@@ -130,10 +127,12 @@ impl Patch {
     }
 
     /// Lowest and highest ground in the patch, metres above sea level.
-    pub fn range(&self) -> (i16, i16) {
+    pub fn range(&self) -> (f32, f32) {
         self.heights
             .iter()
-            .fold((i16::MAX, i16::MIN), |(lo, hi), h| (lo.min(*h), hi.max(*h)))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &h| {
+                (lo.min(h), hi.max(h))
+            })
     }
 }
 
@@ -213,11 +212,10 @@ mod tests {
         let keys = tiles_for(center).unwrap();
         assert_eq!(keys.len(), 9);
         assert!(!saved(&dir, center));
-        // Each tile a flat plain at its own height: 100 m for the first,
-        // 110 m for the next, and so on.
+        // Each tile is a flat plain, starting at 100.25 m and rising in 10 m steps.
         for (k, key) in keys.iter().enumerate() {
             let h = 100 + 10 * k as u32 + 32768;
-            let img = image::RgbImage::from_pixel(256, 256, image::Rgb([(h >> 8) as u8, (h & 255) as u8, 0]));
+            let img = image::RgbImage::from_pixel(256, 256, image::Rgb([(h >> 8) as u8, (h & 255) as u8, 64]));
             let path = tile_path(&dir, *key);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             img.save(&path).unwrap();
@@ -226,8 +224,8 @@ mod tests {
         let patch = Patch::load(&dir, center).unwrap();
         assert_eq!(patch.n, 768);
         // The location is in the middle tile.
-        assert_eq!(patch.height_at(center), Some(140.0));
-        assert_eq!(patch.range(), (100, 180));
+        assert_eq!(patch.height_at(center), Some(140.25));
+        assert_eq!(patch.range(), (100.25, 180.25));
         let points = patch.points(center);
         assert_eq!(points.count, 768 * 768);
         // A pixel of the middle tile lies on the location's ground level,

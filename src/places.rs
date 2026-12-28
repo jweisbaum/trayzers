@@ -415,10 +415,17 @@ fn fold(s: &str) -> String {
 /// Cities and countries matching `query`, best first: names that start with
 /// it, then names that contain it. At most `limit` results.
 pub fn search_places(query: &str, limit: usize) -> Vec<Found> {
-    let q = fold(query.trim());
-    if q.is_empty() {
+    if query.trim().is_empty() {
         return Vec::new();
     }
+    let mut hits = place_candidates(query);
+    hits.truncate(limit);
+    hits
+}
+
+/// The picker can browse all places with a blank field or reopen a selected label.
+pub fn place_candidates(query: &str) -> Vec<Found> {
+    let q = fold(query.trim());
     let mut hits: Vec<(u8, Found)> = Vec::new();
     let mut consider = |name: &str,
                         label: String,
@@ -428,7 +435,7 @@ pub fn search_places(query: &str, limit: usize) -> Vec<Found> {
         let n = fold(name);
         let rank = if n == q {
             0
-        } else if n.starts_with(&q) {
+        } else if n.starts_with(&q) || (q.starts_with(&n) && fold(&label).starts_with(&q)) {
             1
         } else if n.contains(&q) {
             2
@@ -452,7 +459,7 @@ pub fn search_places(query: &str, limit: usize) -> Vec<Found> {
         consider(name, format!("{name}, {country}"), lat, lon, None);
     }
     hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.label.cmp(&b.1.label)));
-    hits.into_iter().take(limit).map(|h| h.1).collect()
+    hits.into_iter().map(|h| h.1).collect()
 }
 
 /// Read `text` as a position in `mode` (not `Mode::Place`).
@@ -545,6 +552,22 @@ mod tests {
         assert_eq!(hits[0].label, "Japan (country)");
         assert!(search_places("", 5).is_empty());
         assert!(search_places("zzzz", 5).is_empty());
+    }
+
+    #[test]
+    fn picker_browses_all_places_and_recognizes_selected_labels() {
+        let all = place_candidates("");
+        assert_eq!(all.len(), COUNTRIES.len() + CITIES.len());
+        assert!(all.windows(2).all(|w| w[0].label <= w[1].label));
+        for (query, label, country) in [
+            ("sao paulo", "São Paulo, Brazil", None),
+            ("japan", "Japan (country)", Some("Japan")),
+        ] {
+            let hit = &place_candidates(query)[0];
+            assert_eq!(hit.label, label);
+            assert_eq!(hit.country, country);
+            assert_eq!(place_candidates(label).first(), Some(hit));
+        }
     }
 
     #[test]

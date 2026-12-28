@@ -5,7 +5,7 @@ use crate::wmm::DipoleFrame;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, Vec2};
 
 /// Maps geographic coordinates to screen points for the current view.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct MapView {
     pub proj: AzEq,
     pub center_px: Pos2,
@@ -725,8 +725,19 @@ pub fn draw_hop_rings_alt(
 /// Raw segments that cannot touch the disc are skipped before densification,
 /// so a world-spanning line costs almost nothing when the map is zoomed in.
 pub fn draw_path(painter: &Painter, view: &MapView, pts: &[LatLon], stroke: Stroke, step_deg: f64) {
+    painter.extend(path_shapes(view, pts, stroke, step_deg));
+}
+
+/// Project the path once so repeated frames can reuse the clipped lines.
+pub fn path_shapes(
+    view: &MapView,
+    pts: &[LatLon],
+    stroke: Stroke,
+    step_deg: f64,
+) -> impl Iterator<Item = Shape> {
+    let to_shape = move |line| Shape::line(line, stroke);
     if pts.len() < 2 {
-        return;
+        return Vec::new().into_iter().map(to_shape);
     }
     let mut pb = PathBuilder {
         view,
@@ -753,9 +764,7 @@ pub fn draw_path(painter: &Painter, view: &MapView, pts: &[LatLon], stroke: Stro
         prev = v;
     }
     pb.flush();
-    for line in pb.strokes {
-        painter.add(Shape::line(line, stroke));
-    }
+    pb.strokes.into_iter().map(to_shape)
 }
 
 /// Pick a round spacing (degrees) giving a readable graticule for the current zoom.
@@ -1959,14 +1968,6 @@ pub fn draw_horizon_ring(
         center_px,
         r0,
         Stroke::new(1.4, Color32::from_rgb(120, 220, 255)),
-    );
-    label(
-        painter,
-        center_px + dir_of(1420) * (r0 + HORIZON_RING_HEIGHT + 2.0),
-        Align2::RIGHT_BOTTOM,
-        &format!("horizon 0° … +{top}° (antenna {:.0} m AGL)", t.height_agl_m),
-        &style.small_font,
-        Color32::from_gray(210),
     );
 }
 

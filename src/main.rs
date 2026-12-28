@@ -314,10 +314,10 @@ fn parse_args() -> Result<StartupOptions, String> {
                     "landsea" => models2::GroundSource::LandSea,
                     "average" => models2::GroundSource::Average,
                     "soil" => models2::GroundSource::SoilGrids,
-                    "ecmwf" => models2::GroundSource::Ecmwf,
+                    "soil+ecmwf" => models2::GroundSource::SoilGridsEcmwf,
                     _ => {
                         return Err(
-                            "--models2-ground expects fixed, landsea, average or soil".into()
+                            "--models2-ground expects fixed, landsea, average, soil or soil+ecmwf".into()
                         )
                     }
                 });
@@ -386,7 +386,7 @@ fn parse_args() -> Result<StartupOptions, String> {
                      \t[--location NAME[/PLACEMENT]] [--second NAME[/PLACEMENT]] [--rx] [--import-antenna FILE]...\n\
                      \t[--library locations|antennas|ionosphere|benchmark] [--antenna NAME] [--iono-config NAME] [--iono-new iri-2026|nequick-2|e-chaim|nedm|sami3|wam-ipe-nowcast-capture] [--model-layer \"CONFIG/output\"] [--slice-model \"CONFIG/output\"]... [--slice-layer D|E|F=glotec|glotec-height|wamipe|wamipe-height|CONFIG|CONFIG@height]... [--slice-layer density=wamipe|CONFIG] [--pattern-3d] [--pick-map] [--noise-map] [--edit-location] [--point-cloud FILE] [--point-cloud-3d]\n\
                      \t[--chart-window 6h|24h|3d|7d|30d]\n\
-                     \t[--models2 MODEL,MODEL,...] [--models2-all] [--models2-map QUANTITY] [--models2-ground fixed|landsea|average|soil] [--models2-height secant|p533|glotec|wamipe|ionosondes]\n\
+                     \t[--models2 MODEL,MODEL,...] [--models2-all] [--models2-map QUANTITY] [--models2-ground fixed|landsea|average|soil|soil+ecmwf] [--models2-height secant|p533|glotec|wamipe|ionosondes]\n\
                      \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\
                      layers: {}\n\
                      charts: {}\n\

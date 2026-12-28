@@ -74,6 +74,29 @@ impl Pattern {
         self.interp(&self.total, el_deg, az_deg)
     }
 
+    /// A constant total gain has no directional information to colour terrain by.
+    pub fn is_isotropic(&self) -> bool {
+        self.total.windows(2).all(|pair| pair[0] == pair[1])
+    }
+
+    /// Highest gain from the local horizon up to the zenith at one model azimuth.
+    pub fn peak_gain_above(&self, horizon_deg: f64, az_deg: f64) -> f32 {
+        // Between elevation rows gain is linear, so check the interpolated
+        // horizon itself and each whole-degree row above it. Reuse the same
+        // azimuth weights for the entire column.
+        let horizon = horizon_deg.clamp(self.el_min_deg as f64, 90.0);
+        let first = (horizon.floor() as i32 + 1 - self.el_min_deg) as usize;
+        let az = az_deg.rem_euclid(360.0);
+        let left = az.floor() as usize % N_AZ;
+        let right = (left + 1) % N_AZ;
+        let weight = az.fract() as f32;
+        self.total
+            .chunks_exact(N_AZ)
+            .skip(first)
+            .map(|row| row[left] * (1.0 - weight) + row[right] * weight)
+            .fold(self.gain(horizon, az), f32::max)
+    }
+
     fn interp(&self, grid: &[f32], el_deg: f64, az_deg: f64) -> f32 {
         let el = el_deg.clamp(self.el_min_deg as f64, 90.0);
         let e0 = el.floor();
@@ -251,6 +274,23 @@ mod tests {
         let back = Pattern::read_from(&file).unwrap();
         assert_eq!(back, p);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peak_above_horizon_interpolates_the_cutoff_and_wraps_azimuth() {
+        let mut p = Pattern::empty(14.0, -90);
+        p.total.fill(0.0);
+        assert!(p.is_isotropic());
+        for (el, az, dbi) in [(-1, 0, 20.), (5, 0, 10.), (5, 359, 6.), (90, 0, 4.)] {
+            let i = p.index(el, az);
+            p.total[i] = dbi;
+        }
+        assert!(!p.is_isotropic());
+        assert_eq!(p.peak_gain_above(-1., 0.), 20.);
+        assert_eq!(p.peak_gain_above(0., -0.5), 8.);
+        assert_eq!(p.peak_gain_above(5.5, 359.5), 4.);
+        assert_eq!(p.peak_gain_above(6., 359.5), 2.);
+        assert_eq!(p.peak_gain_above(90., 0.), 4.);
     }
 
     #[test]

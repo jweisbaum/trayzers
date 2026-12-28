@@ -723,10 +723,20 @@ impl LocationStore {
         }
     }
 
+    fn terrain_path(&self, idx: usize) -> Option<PathBuf> {
+        let file = self.items.get(idx)?.terrain_file.as_ref()?;
+        Some(self.profile_dir()?.join(file))
+    }
+
+    /// Legacy profiles stay usable offline until their replacement is ready.
+    pub fn has_current_terrain(&self, idx: usize) -> bool {
+        self.terrain_path(idx)
+            .is_some_and(|path| TerrainResult::has_fractional_tiles(&path))
+    }
+
     /// Read the saved profile for entry `idx`, if it has one and the file is intact.
     pub fn load_terrain(&self, idx: usize) -> Option<TerrainResult> {
-        let file = self.items.get(idx)?.terrain_file.as_ref()?;
-        let path = self.profile_dir()?.join(file);
+        let path = self.terrain_path(idx)?;
         match TerrainResult::read_from(&path) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -1051,8 +1061,15 @@ mod tests {
         let dir = temp_dir("terrain");
         let mut s = LocationStore::open(Some(dir.clone()));
         let t = TerrainResult::synthetic(LatLon::new(39.3984, -76.6803), 5.0);
-        let i = s.upsert("Home", t.center, 5.0, Some(&t)).unwrap();
-        assert!(s.items()[i].terrain_file.is_some());
+        let mut legacy = t.clone();
+        legacy.fractional_tiles = false;
+        let i = s.upsert("Home", t.center, 5.0, Some(&legacy)).unwrap();
+        assert!(!s.has_current_terrain(i));
+        let old = s.load_terrain(i).expect("legacy profile still loads");
+        assert!(!old.at_height(12.0).fractional_tiles);
+
+        s.attach_terrain(i, &t).unwrap();
+        assert!(s.has_current_terrain(i));
         let back = s.load_terrain(i).expect("profile loads");
         assert_eq!(back.elev, t.elev);
         assert_eq!(back.horizon_angle_deg, t.horizon_angle_deg);
@@ -1062,6 +1079,7 @@ mod tests {
         s.upsert("Home", LatLon::new(40.0, -75.0), 5.0, None)
             .unwrap();
         assert!(s.items()[0].terrain_file.is_none());
+        assert!(!s.has_current_terrain(0));
         assert!(fs::read_dir(dir.join(PROFILE_DIR))
             .map(|d| d.count() == 0)
             .unwrap_or(true));

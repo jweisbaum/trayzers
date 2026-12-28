@@ -7,6 +7,8 @@ mod display;
 mod engine;
 mod failure;
 mod metrics;
+mod outputs;
+pub use outputs::Output;
 mod radio;
 #[cfg(test)]
 mod tests;
@@ -219,7 +221,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum Metric {
     Blocked,
     Reliability,
@@ -324,6 +326,7 @@ struct Progress {
 }
 
 struct Job {
+    valid: chrono::DateTime<chrono::Utc>,
     ctl: Control,
     started: Instant,
     progress: Arc<Mutex<Progress>>,
@@ -347,7 +350,9 @@ pub struct State {
     job: Option<Job>,
     error: Option<String>,
     current: Option<(u64, usize, usize)>,
-    hidden: bool,
+    entries: Vec<outputs::Entry>,
+    revision: u64,
+    threshold: Option<crate::raster::ValueRange>,
     opacity: Option<f32>,
     texture: Option<display::Display>,
 }
@@ -361,6 +366,7 @@ impl State {
         if self.job.is_some() {
             return;
         }
+        let valid = resources.drivers.time;
         let id = request.replace.unwrap_or(self.next_id + 1);
         let ctl = Control::default();
         let progress = Arc::new(Mutex::new(Progress {
@@ -376,6 +382,7 @@ impl State {
         {
             Ok(worker) => {
                 self.job = Some(Job {
+                    valid,
                     ctl,
                     progress,
                     worker,
@@ -403,19 +410,7 @@ impl State {
             return;
         }
         match result {
-            Ok(maps) => {
-                let id = maps.id;
-                if let Some(old) = self.runs.iter_mut().find(|r| r.id == id) {
-                    *old = maps;
-                } else {
-                    self.next_id = id;
-                    self.runs.push(maps);
-                }
-                self.current = Some((id, 0, 0));
-                self.hidden = false;
-                self.texture = None;
-                self.editor = None;
-            }
+            Ok(maps) => self.install(maps, job.valid),
             Err(e) => self.error = Some(e),
         }
     }
@@ -428,7 +423,7 @@ impl State {
 
     fn visible(&self, center: LatLon, tx_is_a: bool) -> Option<(&Maps, &Raster)> {
         self.selected()
-            .filter(|(run, _)| tx_is_a && !self.hidden && run.center == center)
+            .filter(|(run, _)| tx_is_a && self.opacity != Some(0.) && run.center == center)
     }
 
     pub fn showing(&self, center: LatLon, tx_is_a: bool) -> bool {
@@ -455,6 +450,7 @@ impl State {
                 maps.settings.columns,
                 maps.settings.ranges,
                 self.opacity.unwrap_or(0.78),
+                self.threshold,
             ));
         }
         let display = self.texture.as_mut().unwrap();
@@ -485,6 +481,9 @@ impl State {
         let Some(idx) = maps.index(p) else {
             return;
         };
+        if self.threshold.is_some_and(|t| !(t.low..=t.high).contains(&raster.values[idx])) {
+            return;
+        }
         let value = display::value_text(raster, idx);
         response.clone().on_hover_ui_at_pointer(|ui| {
             ui.strong(format!("{} · {value}", raster.metric.label()));

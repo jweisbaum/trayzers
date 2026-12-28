@@ -77,7 +77,7 @@ impl Reason {
             Self::Beyond => "All sampled returns on this arc in this bearing sector landed beyond the cell. This can indicate a skip zone. Try a lower frequency or finer elevation steps.",
             Self::OtherArc => "A path reached this receiver on the opposite arc. Switch between Short path and Long path to see it.",
             Self::Route => "An arrival at this cell was excluded by the great-circle filter. Choose Either under Paths to each cell.",
-            Self::Limited => "The search or trace reached a limit before it could establish coverage. Check Run notes and search settings.",
+            Self::Limited => "The search or trace reached a limit before it could establish coverage. Check the search settings.",
             Self::NoGround => "No sampled ray returned to ground on either arc. Try a lower frequency or a wider elevation range.",
             Self::EmptySector => "No sampled ray landed in this bearing sector on the selected arc. Try more launch bearings or adaptive sampling.",
             Self::Elevation => "The receiver search found paths only outside the selected launch elevations. Widen the elevation range.",

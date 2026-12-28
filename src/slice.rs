@@ -72,18 +72,23 @@ impl HeightRange {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SoilSource {
     Combined,
-    Ecmwf,
     LandSea,
 }
 
 impl SoilSource {
-    pub const ALL: [Self; 3] = [Self::Combined, Self::Ecmwf, Self::LandSea];
+    pub const ALL: [Self; 2] = [Self::Combined, Self::LandSea];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Combined => "SoilGrids 250 m + ECMWF",
-            Self::Ecmwf => "ECMWF moisture",
             Self::LandSea => "Average land / sea",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Combined => "SoilGrids supplies the conductivity estimate. ECMWF moisture updates only the permittivity at sampled sites. Land without a sample within 30 km uses average ground.",
+            Self::LandSea => "Use fixed ground constants for average land and seawater.",
         }
     }
 
@@ -93,29 +98,11 @@ impl SoilSource {
         p: LatLon,
         mask: &LandMask,
         points: &crate::predict::GroundPoints,
-        moisture: Option<&realtime::LatLonGrid>,
+        moisture: Option<&crate::ecmwf::SoilMoisture>,
     ) -> ((f64, f64), &'static str) {
-        use crate::predict::{ground_from_moisture, GroundPoints};
-        let (lat, lon) = (p.lat as f32, p.lon as f32);
-        if !mask.is_land(lat, lon) {
-            return (GroundPoints::SEA, "Sea water");
-        }
-        if self == Self::Combined {
-            if let Some((eps, sigma)) = points.near(p) {
-                if eps.is_finite() && eps >= 1. && sigma.is_finite() && sigma >= 0. {
-                    return ((eps, sigma), "SoilGrids 250 m (nearby sample)");
-                }
-            }
-        }
-        if self != Self::LandSea {
-            if let Some(w) = moisture
-                .map(|g| g.sample(lat, lon))
-                .filter(|v| v.is_finite())
-            {
-                return (ground_from_moisture(w as f64), "ECMWF moisture");
-            }
-        }
-        (GroundPoints::LAND, "Average land")
+        let samples = (self == Self::Combined).then_some(points);
+        let ground = crate::predict::Ground::sample(p, mask, samples, moisture);
+        ((ground.eps_r, ground.sigma), ground.source())
     }
 }
 
@@ -166,7 +153,7 @@ pub struct SliceInputs<'a> {
     pub terrain_b: Option<(&'a TerrainResult, f64)>,
     pub soil: Option<SoilSource>,
     pub soil_points: &'a crate::predict::GroundPoints,
-    pub moisture: Option<&'a realtime::LatLonGrid>,
+    pub moisture: Option<&'a crate::ecmwf::SoilMoisture>,
     /// Soil moisture as a ground strip.
     pub soil_moisture: Option<&'a realtime::LatLonGrid>,
     /// Further maps, each a line above the F layer: name with its colour
@@ -843,7 +830,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
         let (colors, values) = points
             .iter()
             .map(|&p| {
-                let ((_, sigma), origin) =
+                let ((eps_r, sigma), origin) =
                     source.ground_at(p, inp.land_mask, inp.soil_points, inp.moisture);
                 let t = ((sigma.max(1e-4).log10() + 4.0) / 4.7).clamp(0.0, 1.0) as f32;
                 let color = c32(
@@ -856,7 +843,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
                 );
                 (
                     color,
-                    format!("{} · {origin}", crate::modelview::format_sigma(sigma)),
+                    format!("{} · εr {eps_r:.1} · {origin}", crate::modelview::format_sigma(sigma)),
                 )
             })
             .unzip();
@@ -2365,40 +2352,53 @@ mod tests {
     }
 
     #[test]
-    fn conductivity_uses_selected_source_and_falls_back() {
-        use crate::predict::{ground_from_moisture, GroundPoints};
+    fn moisture_can_only_update_permittivity_at_valid_soilgrids_samples() {
+        use crate::predict::{Ground, GroundPoints};
         use SoilSource::*;
         let mask = LandMask::embedded();
         let land = LatLon::new(40., -100.);
         let far = LatLon::new(41., -100.);
         let sea = LatLon::new(0., -150.);
         let points = GroundPoints(vec![(land, 22., 0.02), (sea, 30., 0.04)]);
-        let mut moisture = realtime::LatLonGrid {
-            nlat: 3,
-            nlon: 4,
-            lat0: -90.,
-            lon0: 0.,
-            dlat: 90.,
-            dlon: 90.,
-            values: vec![0.25; 12],
+        let moisture = |value| crate::ecmwf::SoilMoisture {
+            init: chrono::DateTime::UNIX_EPOCH,
+            step_h: 0,
+            grid: std::sync::Arc::new(realtime::LatLonGrid {
+                nlat: 3,
+                nlon: 4,
+                lat0: -90.,
+                lon0: 0.,
+                dlat: 90.,
+                dlon: 90.,
+                values: vec![value; 12],
+            }),
         };
-        let at = |source: SoilSource, p| source.ground_at(p, &mask, &points, Some(&moisture)).0;
-        assert_eq!(at(Combined, land), (22., 0.02));
-        assert_eq!(at(Ecmwf, land), ground_from_moisture(0.25));
-        assert_eq!(at(LandSea, land), GroundPoints::LAND);
-        assert_eq!(at(Combined, far), ground_from_moisture(0.25));
-        for source in SoilSource::ALL {
-            assert_eq!(at(source, sea), GroundPoints::SEA);
+        for water in [0.125, 0.375] {
+            let live = moisture(water);
+            let at = |source: SoilSource, p| source.ground_at(p, &mask, &points, Some(&live));
+            let live_eps = crate::soil::topp_permittivity(water as f64);
+            assert_eq!(at(Combined, land), ((live_eps, 0.02), Ground::COMBINED));
+            assert_eq!(at(Combined, far), (GroundPoints::LAND, "Average land"));
+            assert_eq!(at(LandSea, land), (GroundPoints::LAND, "Average land"));
+            for source in SoilSource::ALL {
+                assert_eq!(at(source, sea), (GroundPoints::SEA, "Sea water"));
+            }
+            let invalid = GroundPoints(vec![(land, 22., f64::NAN)]);
+            assert_eq!(
+                Combined.ground_at(land, &mask, &invalid, Some(&live)).0,
+                GroundPoints::LAND
+            );
         }
-        moisture.values.fill(f32::NAN);
-        assert_eq!(
-            Combined.ground_at(far, &mask, &points, Some(&moisture)).0,
-            GroundPoints::LAND
-        );
-        assert_eq!(
-            Ecmwf.ground_at(land, &mask, &points, None).0,
-            GroundPoints::LAND
-        );
+        for missing in [None, Some(moisture(f32::NAN))] {
+            assert_eq!(
+                Combined.ground_at(land, &mask, &points, missing.as_ref()),
+                ((22., 0.02), Ground::SOILGRIDS)
+            );
+            assert_eq!(
+                Combined.ground_at(far, &mask, &points, missing.as_ref()).0,
+                GroundPoints::LAND
+            );
+        }
     }
 
     #[test]

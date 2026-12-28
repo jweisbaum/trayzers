@@ -19,8 +19,8 @@ network downloads.
   - UTC and/or local time clock
   - the two stations (a saved location, or a latitude / longitude or
     Maidenhead locator typed in)
-  - layer toggles, grouped as Grids, Map, Sun, Geomagnetic and Propagation
-    (see the table below)
+  - view and layer toggles, grouped as Grids, Views, Map, Sun, Geomagnetic
+    and Propagation (see the table below)
 - Zoom with the scroll wheel or a trackpad pinch. The map
   never pans: the centre is always your station.
 - Natural Earth I basemap, reprojected per pixel in parallel on the CPU, so
@@ -66,22 +66,22 @@ fields are recomputed about once a week from the secular variation.
 OSM tiles are subject to the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
 The app identifies itself with a User-Agent, caps requests per view and caches tiles on disk.
 
-## Interactive Mode (split view)
+## Views
 
-*Interactive Mode*, under **Map** in the side panel, puts a second map beside
-the azimuthal map, with the same layers: a Web-Mercator map or a globe,
-chosen by the two buttons centred above it. Changing between them keeps the
-place and the scale in the middle of the picture. *Go to A*, *Go to B* and
+Open **Map Layers → Views** in the side panel to toggle *Interactive view*
+and *Location view* independently.
+
+*Interactive view* puts a second map beside the azimuthal map with the same
+layers. Use the two buttons above it to select a Web-Mercator map or a globe.
+Switching between them preserves the centre and scale. *Go to A*, *Go to B* and
 *Midpoint* (the last two when there is a station B) centre it on a station or
 on the middle of the short path.
 
-*Location view*, below it, adds a third view: the surroundings of station A
-or B in 2D or 3D, as on a location's page in the Library, with tick boxes for
-the map, the elevation (DEM), the LiDAR scan, the terrain horizon, the noise
-sources, the azimuth ring and each antenna placement's pattern. The views
-that are on share the window equally and are the same size; the `<` and `>`
-buttons under the two toggles change their left-to-right order (location
-view, azimuthal map, interactive map to begin with).
+*Location view* shows the surroundings of station A or B in 2D or 3D, as on
+a location's page in the Library. You can toggle the map, elevation (DEM),
+LiDAR scan, terrain horizon, noise sources, azimuth ring and each antenna
+placement's pattern. The visible views share the window equally. Drag the
+tab at the bottom of a view onto another view to reorder them.
 
 - **Moving it.** Drag pans the Mercator map and turns the globe; scroll or
   pinch zooms (on the Mercator map about the pointer). The Mercator map never
@@ -99,7 +99,8 @@ view, azimuthal map, interactive map to begin with).
   belong to the rim of the azimuthal disc), the terrain gating of the hop
   rings, and the model layer's legend (it is on the left).
 
-`--interactive` and `--interactive-globe` start in this mode.
+`--interactive` and `--interactive-globe` open *Interactive view* at launch.
+`--location-view` opens *Location view*.
 
 ## Geomagnetic maps
 
@@ -225,7 +226,7 @@ without rerunning the solver. Earlier recordings have no saved plots.
 
 ## Raytracer maps
 
-With **station A transmitting**, open **Raytracer** below **Raster layers**
+With **station A transmitting**, open **3D Raytracing** below **Map Layers**
 in the Trayzers side panel. Choose **+ Add raytrace map…**.
 Pick A–P or **Ensemble**, choose the density and ground conductivity sources,
 then click **Run map**. New maps start in **3D** with **Either** selected
@@ -241,8 +242,8 @@ WAM-IPE Nowcast Capture or an archived grid.
   sideways departure from the great-circle plane. With **Either** enabled,
   the strongest eligible arrival supplies the link budget.
 - **Short path** and **Long path** refer to each cell's two arcs from A.
-  Most long paths need many hops. Increase **Max hops** and check **Run notes**
-  for search limits. A long-path receiver stays at its geographic position.
+  Most long paths require a higher **Max hops** setting.
+  A long-path receiver stays at its geographic position.
 - The map runs a fan for each tested frequency, projecting arrivals between
   neighboring launches. F and J automatically search for paths to each
   receiver. This also applies in Ensemble. J needs a paired arrival and uses
@@ -267,9 +268,9 @@ WAM-IPE Nowcast Capture or an archived grid.
 - **Advanced options → Adaptive launch sampling** adds rays near changes in
   arrival type, landing distance or gain. It uses up to three rounds and
   adds at most 1,024 launches per fan, capped at the size of the original
-  fan. It keeps the receiver grid fixed. The editor shows the budget and
-  **Run notes** reports extra launches across all passes. This option is off
-  by default because extra samples can change coverage and bounce counts.
+  fan. It keeps the receiver grid fixed. The editor shows the launch budget.
+  This option is off by default because extra samples can change coverage
+  and bounce counts.
 - **Advanced options → Refine coverage gaps** adds one round of endpoint
   searches in empty cells next to returns or containing a sampled landing.
   It preserves existing arrivals and fan bounce counts. The extra searches
@@ -283,14 +284,19 @@ with **Either** selected. HF and custom sweeps add eight more
 for up to 31 layers. These include MUF, FOT, Best band by location, Usable
 window width, SPROB and the three failure percentages.
 
-Select a completed run and choose a raster. The picker marks empty layers.
-The panel shows how many cells contain data and reports the value when
-all populated cells agree. Ensemble keeps a separate set for each method.
-Hover for the cell value, frequency and link details. Use the
-checkbox to hide the layer, **Edit** to rerun it or **×** to remove the run.
-The layer follows zoom and projection changes. Moving A hides the old grid.
-Switching A to receive hides the section and its maps. Runs last for this
-session.
+When a run finishes, the first reliability map appears automatically.
+Open **Map Layers → Raster layers** and search for `raytrace` to see all
+completed outputs for the current station A. Each entry includes its run
+number and method. For example, `parameter:snr dataset:raytrace #2`
+finds SNR for each method in run 2. Empty outputs are marked in the list.
+
+The selected layer's valid time appears below the picker. Adjust transparency
+and thresholds in **Layer options**. Hover over the map for the cell value,
+frequency and link details. Choose **None** or a different layer to hide it.
+
+In **3D Raytracing**, use **Edit** to rerun a map or **×** to remove its
+outputs. Moving A or switching A to receive hides the affected maps. Runs
+last for this session.
 
 ### GPU acceleration
 
@@ -341,9 +347,8 @@ SIMD accelerates launch directions, section and geographic interpolation,
 and plasma calculations where samples are independent. Each ray still
 advances in order. See the [per-method CPU details](https://github.com/jweisbaum/trayzerses_raytracers/blob/main/ACCELERATION.md#cpu-work-sharing).
 
-**Run notes** lists the GPU backends used by each map method across all
-passes. A slice reports its backend in the layer details. A run can use
-both GPU backends if only some kernels work through CubeCL.
+A slice reports its GPU backend in the layer details. A run can use both
+GPU backends if only some kernels work through CubeCL.
 
 - **Fan tracing** supports plotted and compact A–E, G–I and K–P rays in
   2D, 2.5D and 3D. Launch grids include the horizon and zenith when selected.
@@ -371,10 +376,10 @@ both GPU backends if only some kernels work through CubeCL.
   [original full-sky survey](docs/sky-bench.md).
 - **Numerical limits** apply to individual rays. The device uses single
   precision, refines steps and resumes long paths from checkpoints.
-  Difficult legs get up to two GPU restarts. Run notes count unresolved
-  legs, including search probes. Such legs produce no arrival and never
-  trigger a CPU replay. Near penetration, small differences in launch
-  angle can move a landing by many kilometres.
+  Difficult legs get up to two GPU restarts. Unresolved legs, including
+  search probes, produce no arrival and never trigger a CPU replay.
+  Near penetration, small differences in launch angle can move a landing
+  by many kilometres.
 - **Signal calculations** can use the GPU for every method, including
   the reverse link and delayed paths at the operating frequency.
   Each receiver keeps its local noise figure.
@@ -491,19 +496,23 @@ The horizontal axis measures great-circle distance from A. Heights use
 station A’s ground as the reference. Choose *Curved* or *Flat* under *Earth*
 and use *Height range* to switch between automatic and fixed scaling.
 
-Search **Slice layers** by name or source. The enabled list below the search
-results stays visible when you filter. Use × to remove any selection.
-The slice selections are independent of the map layers.
+Under **Slice → Slice layers**, below **2D Raytracing**, open **Select layers…**.
+Type a name or combine fields, for example `dataset:WAM-IPE units:km` or
+`parameter:foF2 dataset:GloTEC`. Click a suggestion or press Tab to complete it.
+The dropdown stays open while you check layers. Press Escape or click outside
+to close it. Use × in **Enabled** to hide a layer. Slice selections are
+independent of the map layers.
 
 - *Terrain at A* and *Terrain at B* each show the local ground profile and
   horizon angle along the selected path. Where profiles overlap, the nearer
   endpoint takes precedence. The tooltip identifies the sea level reference
   outside profile coverage. Use *Download data* for an unsaved point.
-- *Path soil conductivity* offers ECMWF moisture, SoilGrids 250 m + ECMWF,
-  or average land and sea. The combined option reuses the nearest saved
-  location or cached reflection sample within 30 km, then falls back to
-  ECMWF. Missing land data use 5 mS/m. Sea water uses 5 S/m. Hover over the
-  strip to check the source. The picker controls the display only.
+- *Path soil conductivity* offers **SoilGrids 250 m + ECMWF** (the default)
+  and **Average land / sea**. The combined option takes conductivity from
+  the nearest valid SoilGrids sample within 30 km. At those sites, ECMWF
+  moisture can update relative permittivity. Unsampled land uses 5 mS/m
+  and seawater uses 5 S/m. Hover over the strip to see both properties and
+  their source. The picker controls the display only.
 - Choose a model for each D, E and F band. Search for *height only* to
   overlay multiple models’ peak heights. Hover over a band or line to
   compare heights and frequencies at the same distance. Hovering over
@@ -569,7 +578,7 @@ absent) and `--slice-long` selects the long path.
 
 ### Electron density in the slice
 
-In **Slice layers**, enable **Electron density** and choose a source.
+In **Slice layers**, search for **Electron density** and check a source.
 The picker offers the shared WAM-IPE nowcast, WAM-IPE captures, saved
 IRI-2026 configurations with electron density enabled, NeQuick 2, E-CHAIM
 and generated SAMI3 snapshots. Selecting a source opens the slice. One density background
@@ -587,7 +596,7 @@ At launch, use `--slice-layer density=wamipe` or
 
 ### Slice raytraces
 
-Under **Slice layers**, choose **+ Add raytrace…**. Pick A–P or **Ensemble**,
+Under **Slice → 2D Raytracing**, choose **+ Add raytrace…**. Pick A–P or **Ensemble**,
 choose a mode, path type and electron density source, then click
 **Run raytrace**. Each successful run opens the slice and adds a checked,
 colour-coded layer. Repeat to compare methods, frequencies or profiles.
@@ -662,8 +671,8 @@ and dense frequency scans can take longer, especially in Ensemble.
   16 methods. **Compare ranges** shows each method's best frequency and
   power range. Choose **View ranges** for the individual scan.
 
-  Toggle the ensemble as a group or use the individual layer switches to
-  compare methods. Hover over a missing method's warning for details.
+  Toggle the ensemble as a group in **2D Raytracing** or check individual
+  methods in **Slice layers**. Hover over a missing method's warning for details.
   **Edit** and **×** apply to the whole ensemble. A cancelled run or one
   with no usable paths leaves the previous results intact.
 - **Ray fan** launches rays from A across a range of elevations. Reduce
@@ -740,11 +749,12 @@ and dense frequency scans can take longer, especially in Ensemble.
   and ground reflections. It remains available at zero transmit power.
 - **Ground conductivity source** controls loss at intermediate ground
   reflections. **SoilGrids 250 m + ECMWF** (the default) uses the closest
-  saved station or cached reflection sample within 30 km on land, then
-  ECMWF soil moisture. **ECMWF moisture** skips the SoilGrids samples.
-  Both use average land if moisture is missing. **Average land / sea**
-  uses fixed values. All three use seawater over the ocean. Each run
-  takes its own snapshot of the same ground data used by the slice strip.
+  saved station or cached SoilGrids reflection sample within 30 km on land.
+  Conductivity stays at the SoilGrids estimate. The solver uses ECMWF
+  moisture for relative permittivity when available and keeps the sample's
+  permittivity otherwise. Land without a sample uses average ground.
+  **Average land / sea** uses fixed values. Both use seawater over the ocean.
+  Each run takes its own snapshot of the ground data used by the slice strip.
 - **Use terrain horizons** checks available launch and endpoint profiles.
   The solver reflects rays on a sphere. D, I, 3D K and L–P launch both
   ordinary and extraordinary waves. The latter use dashed lines. The
@@ -798,14 +808,94 @@ See the [method guide](https://github.com/jweisbaum/trayzerses_raytracers/blob/m
 
 ## Realtime space weather
 
-All of the maps described here are picked from one drop-down, in the
-**Raster layers** section of the side panel: one raster layer is drawn at a
-time. The list is grouped, and each entry is marked, by category (*Realtime
-ionosphere*, *Realtime ground*, *Climatology*, *Anomaly*), and under the
-picker *Layer options* shows the chosen layer's product time, fetch age,
-colour scale and settings (the noise frequency and man-made environment of
-the CCIR noise layers, for instance). The ionosonde markers are not a raster:
-their checkbox is in **Realtime propagation**.
+Open the drop-down in **Raster layers** to choose a map or a calculation.
+Each raster lists the parameter, the model or dataset in parentheses, and
+the units, as in **foF2 (GloTEC) MHz**. A saved model also includes the
+configuration name inside the parentheses.
+Type any words to search layer names, descriptions and categories, or choose a field
+such as `dataset:`, `units:` or `parameter:`. Click a suggestion or press
+Tab to complete it. You can combine filters and text, for example
+`dataset:GloTEC units:MHz parameter:foF2` or `units:km "slab thickness"`.
+Use the arrow keys and Enter to choose a result, or Escape to cancel.
+Choose **None** to remove the raster.
+
+When the grid has a valid time, it appears in UTC directly below the
+drop-down. Hover over the selected layer for details such as fetch age
+and colour scale. The ionosonde markers have a separate checkbox in
+**Realtime propagation**.
+
+In **Layer options**, **Transparency** controls how much of the underlying
+map shows through. At 0% the layer keeps its original colours and shading.
+At 100% it disappears from both maps. Each raster and algebra operation
+remembers its own setting during the session.
+
+For an individual raster or **X-Y**, enable **Threshold** to select a
+range. Drag either handle or edit the numbers underneath. Drag the blue
+section between the handles to move both limits together while keeping
+the same interval. Values at either limit stay in range. Values outside it are completely transparent.
+The limits use the displayed units and apply after interpolation. Changing
+a layer's display settings leaves its values available for raster algebra.
+Statistics and H3 histograms have no threshold filter.
+
+### Electron density by height
+
+In **Raster layers**, search `wamipe` and choose **Electron density (WAM-IPE live) el/m³ / TECU**
+under **Realtime ionosphere**. Search `parameter:"Electron density"` for
+all sources, including the built-in IRI-2026, NeQuick 2 and E-CHAIM models and
+saved configurations with a usable 3D density field. This includes ready
+SAMI3 runs, WAM-IPE captures and archived density grids.
+
+Under **Layer options**, drag either end of **Height (km)** or edit the
+numbers beside the slider. Drag between the handles to move both heights
+together while keeping the same interval in kilometres. The initial range
+is 100–500 km, limited to the available heights. With the handles apart, each map cell shows vertical
+electron content integrated between those heights in TECU. Set the two
+ends to the same height to see electron density in electrons per cubic
+metre (m⁻³).
+
+The integral uses trapezoids on the source's altitude levels, interpolating
+at the two selected heights. For analytic models the app samples the
+profile more closely at lower altitudes. Gaps in the selected interval
+stay transparent. In **Raster Algebra**, X and Y can use different heights
+from the same source.
+
+### Raster Algebra
+
+The **Raster Algebra** group follows **None** in the picker. Choose **X-Y**
+and pick X and Y to subtract Y from X. For the other operations, open
+**Select layers…** and check one or more rasters. The list stays open while
+you choose. Uncheck a layer or use the × beside its name to remove it.
+Changing the operation updates both map views.
+
+**Sum**, **Arithmetic Mean**, **Geometric Mean**, **Max**, **Min** and
+**Median** combine the values at each position. **Spread** is maximum
+minus minimum. **Std Dev** is the population standard deviation. For an
+even number of values, **Median** averages the two middle values.
+
+For latitude and longitude grids, these calculations use the finest
+selected spacing along each axis. With a raytrace input, they use receiver
+positions on the polar grid of station A. They sample the other grids at
+those coordinates before applying the operation. For categorical raytrace
+layers the values are category indices, which can vary between runs. Gaps in any input stay transparent. The geometric mean also
+leaves gaps for negative inputs. Each layer keeps its own valid time.
+Choose comparable units and times for a meaningful comparison. Trayzers
+does no unit conversion or time alignment.
+
+**H3 Index Histogram** groups samples from all checked rasters by H3 cell.
+Set **H3 level** in **Layer options** from 0 (coarsest) to 6 (finest).
+Each finite value on a layer's original grid counts once, so finer rasters
+contribute more samples over the same area. The sidebar chart combines all
+cells.
+
+Each map circle shows one cell's distribution across eight equal ranges
+from the overall minimum to the maximum. Values increase clockwise from
+the top. The area of each sector shows its count relative to that cell's
+largest count. Constant data fills a single circle. Hover for the H3 index,
+value ranges and exact counts. When a chart is too small, a dot shows its
+most frequent range. Dense views show a subset of these dots. Zoom in for
+more detail.
+
+### Live feeds
 
 Every live feed is downloaded when the app starts and refreshed in the
 background whether or not its layer is shown, so a layer appears as soon as
@@ -996,7 +1086,7 @@ Hovering a line names its two stations with the band, frequency, SNR,
 distance and age. On the azimuthal map, right-clicking a line adds two
 entries to the map menu that load its stations as A and B, either way
 round: the map centres on the one and the other becomes an unsaved station
-B. (The second map of Interactive Mode has the hover but no menu.)
+B. (The second map in *Interactive view* has the hover but no menu.)
 
 ## Soil moisture (ECMWF)
 
@@ -1010,14 +1100,12 @@ half hour. Brown is dry, yellow 0.15, green 0.3, blue 0.5 and above; the sea
 is left clear. The model also gives values on ice sheets, which are drawn
 as they come.
 
-Each Propagation models configuration can use it for the ground reflection
-loss: under *Ground reflection loss* choose **Conductivity: ECMWF soil
-moisture (live)** in place of **SoilGrids 250 m (static average
-moisture)**. The water content becomes a permittivity with Topp's equation
-and the conductivity ITU-R P.368 pairs with it, the same way as for
-SoilGrids, but everywhere on land (slice path and map layers alike) and
-for the current state of the soil. `--models2-ground ecmwf` sets it at
-launch; `--layers soilmoisture` shows the layer.
+**SoilGrids 250 m + ECMWF** uses Topp's equation to estimate relative
+permittivity from ECMWF water content only where a valid SoilGrids
+sample supplies the conductivity estimate. ECMWF moisture alone has no
+effect on ground properties. Use `--models2-ground soil+ecmwf` for this
+combination in propagation models. Use `--layers soilmoisture` to display
+the moisture raster independently.
 
 ## WSPR, Reverse Beacon Network and PSK Reporter spots
 
@@ -1032,7 +1120,7 @@ reported transmitter keeps its TX role in either order. A selected
 antenna placement stays with its location if it matches an endpoint.
 Other endpoints are unsaved points with isotropic antennas.
 
-Under **Slice layers**, **+ Add raytrace…** opens in homing mode for the
+Under **2D Raytracing**, **+ Add raytrace…** opens in homing mode for the
 loaded link. The frequency and reported transmit power are editable.
 WSPR uses the latest report's frequency and power, converted from dBm
 to watts. RBN and PSK Reporter supply SNR but no transmit power.
@@ -1044,7 +1132,7 @@ bounds and power limit. Switching back restores the fixed-frequency draft.
 
 The **Realtime propagation** section of the side panel, below
 **Propagation**, has filters at the top and three checkboxes that draw paths that were actually heard on the air, on the azimuthal
-map and on the second map of Interactive Mode. Each line is a station heard
+map and on the second map in *Interactive view*. Each line is a station heard
 by another, along the great circle, in the colour of its band (the band
 colours are listed under the settings). A dot marks the station heard, a
 ring the one that heard it; hover a station for its paths (band, frequency,
@@ -1131,7 +1219,7 @@ prediction models side by side and runs them together.
   | Flare absorption | none, D-RAP |
   | Auroral loss | none, latitude term, P.533 table Lh, OVATION oval by Kp (live or manual Kp) |
   | Atmospheric noise | CCIR 322 maps, none |
-  | Ground reflection loss | fixed value, sea 0.5 / land 2 dB, conductivity with average land, conductivity with SoilGrids 250 m |
+  | Ground reflection loss | fixed value, sea 0.5 / land 2 dB, conductivity with average land, SoilGrids 250 m, or SoilGrids 250 m + ECMWF |
   | Operational MUF ratio | none (basic MUF), P.1240 Table 1 |
   | Terrain horizon | none, available TX and RX profiles |
 
@@ -1238,9 +1326,9 @@ the slice path's modes is looked up in SoilGrids: the soil's water content
 gives the permittivity (Topp) and that gives the conductivity (ITU-R P.368),
 exactly as the Library's soil mode does for a location. The lookups run during
 a calculation, one request per new point, and are kept for the session. The map
-layers cover thousands of reflection points, far too many to look up: they use
-a looked-up point where one lies within 30 km and average ground (εr 13,
-σ 0.005 S/m) elsewhere.
+layers cover thousands of reflection points. They use a cached point where
+one lies within 30 km. Both SoilGrids options use average ground
+(εr 13, σ 0.005 S/m) wherever no valid land sample is available.
 
 **Distant circuits.** With the P.533 § 5.3 formula chosen, circuits longer
 than the start length get it: an empirical field strength for the whole signal from
@@ -1273,7 +1361,7 @@ show (MUF without it); `--models2-all` instead shows the spread across the
 configurations and opens the prediction panel on their mean SNR (with one
 configuration: its own layer and its reliability table). Quantities:
 (muf, fot, luf, signal, snr, reliability, hops, echo, reach, power, arrival);
-`--models2-ground fixed|landsea|average|soil` sets their ground reflection
+`--models2-ground fixed|landsea|average|soil|soil+ecmwf` sets their ground reflection
 loss source and `--models2-height secant|p533|glotec|wamipe|ionosondes` their
 F2 mirror height source.
 
@@ -1294,8 +1382,8 @@ background like the others:
   current) and one file per hour of the current UTC day, downloads only what
   it does not have yet (four connections at a time) and decodes it with the
   pure-Rust NetCDF reader. NASA CCMC's iSWA data tree, which mirrors hourly
-  real-time files an hour to half a day behind, is the fallback. The *WAM-IPE TEC*
-  and *WAM-IPE foF2* layers show the nowcast on the map and in the slice
+  real-time files an hour to half a day behind, is the fallback. The *TEC (WAM-IPE) TECU*
+  and *foF2 (WAM-IPE) MHz* layers show the nowcast on the map and in the slice
   (TEC as a line above the F layer, foF2 as the hmF2 curve coloured by foF2); the nowcast's foF2 and hmF2 join
   GloTEC and the ionosondes in the propagation models' F2 correction, and the hourly
   grids give the day table a correction built for each
@@ -1375,16 +1463,20 @@ Terrain belongs to antenna placements. Saving a placement at a location
 downloads and saves the terrain around that location on a background thread
 (progress shows in the bar at the bottom of the window), and the horizon is
 analysed for the placement's height. Changing the height re-analyses the
-saved terrain at once, without a new download; moving the location discards
+saved terrain at once, without a new download. Moving the location discards
 it and downloads the terrain again. The *Terrain analysis* section of the
-panel shows the result for station A. The download works like this:
+panel shows the result for station A. Selecting a station with an older
+profile based on whole-metre elevations starts a background refresh.
+The saved profile remains available until the refresh succeeds.
 
 1. Elevation tiles covering a 400 km disc around the map centre are fetched
    from `s3.amazonaws.com/elevation-tiles-prod/terrarium` and cached under the
    OS cache directory. The zoom follows the ray geometry: zoom 15 (Mapzen's
    highest, about 4 m per pixel) within a few km of the station, stepping
    down one level each time the distance doubles, to zoom 9 at the far edge.
-   A run is about 650 tiles, 45 MB, cached after the first time.
+   A run is about 650 tiles, 45 MB, cached after the first time. Trayzers
+   preserves the fractional elevations encoded in each tile (1/256 m steps)
+   so rounding does not introduce artificial slopes close to the antenna.
 2. 1440 rays, one every 0.25° of azimuth, are traced out to 400 km with a
    range step of 10 m near the station growing to 0.4 % of the distance and
    capped at 500 m (about 1800 samples per ray). Each sample takes the bilinear
@@ -1438,12 +1530,18 @@ has no profile yet (one location at a time; the side panel and the Library
 show *downloading*, *queued* or *saved*), and the horizon used for the map ring,
 the slice and the model is re-traced at the selected placement's height
 without another download. *Terrain analysis*, between **Map** and **Sun**
-in the side panel, always uses station A's terrain and antenna height. Its
-*Take-off/RX angle threshold* drives *Show blocks on map* and the
-*Accessible* colouring (green where the threshold angle clears the terrain
-at that azimuth, red where it does not); *Antenna gain* colours the terrain
-by the gain of station A's placement towards each azimuth at the threshold
-angle.
+in the side panel, always uses station A's terrain and antenna height.
+*Show blocked azimuths for angle threshold* and *Above the angle threshold*
+use the *Take-off/RX angle threshold* slider. Green means the selected angle
+clears the terrain at that azimuth. Red means the terrain reaches or exceeds it.
+
+When station A has a placement with a non-isotropic antenna pattern,
+*Colour by* also offers three gain measurements in dBi for each azimuth.
+
+- *Antenna gain (dBi)* uses the angle set by the slider.
+- *Gain at the terrain threshold* uses the local terrain horizon angle.
+- *Highest gain above the terrain threshold* uses the strongest gain from
+  that horizon up to the zenith (90°).
 
 A thin utility bar along the bottom of the window shows a progress bar for
 every background download (map tiles, terrain, space-weather feeds) and
@@ -1745,8 +1843,8 @@ one at launch and `--slice-model "CONFIG/output"` adds one to the slice
 (outputs by key: `fof2`, `nmf2`, `hmf2`, `m3000`, `foe`, `fof1`, `hmf1`,
 `b2bot`, `h0`, `k`, `modip`, `tec`, `hme`, `ne300`, `ymf2`).
 
-**Slice layers.** The D, E and F pickers offer bands only. Each source’s
-*height only* entry is independently selectable in the searchable list.
+**Slice layers.** Choose one source for each D, E and F band. Each source’s
+*height only* entry is independently selectable in the same dropdown.
 A daytime F1 appears below F2 when the source resolves it. Its peak is
 outlined to distinguish touching bands. A single F band means the model
 did not resolve a separate daytime F1 there.
@@ -1893,10 +1991,11 @@ Everything downloaded for a place goes into one cache directory (the OS
 cache directory's `Trayzers`, or `$TRAYZERS_CACHE_DIR`): map tiles,
 terrain tiles, the high-resolution elevation tiles of the location view, and,
 by H3 cell (resolution 9, about 0.1 km²), the terrain profile, SoilGrids
-estimate and Census housing density of each point looked up. A later lookup
-anywhere in the same cell (another location, an unsaved station) reuses
-them without a download; *Fetch again* on a location's page asks the server
-anew. The cache is limited to 1 GB at most: it is counted at start, every
+estimate and Census housing density of each point looked up. Stations in
+the same cell share soil and housing estimates. Terrain profiles require
+matching station coordinates because the first sample is only 10 m away.
+*Fetch again* on a location's page asks the server anew. The cache holds
+up to 1 GB. Trayzers counts its contents at startup, every
 few minutes and after each terrain download, and the files changed longest
 ago are deleted until it fits. Saved locations (with their own terrain
 profile and scans) and antennas are not in the cache.

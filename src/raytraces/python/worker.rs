@@ -272,8 +272,8 @@ impl Worker {
                         let index = match source {
                             "Average land" => 0.,
                             "Sea water" => 1.,
-                            "ECMWF moisture" => 2.,
-                            "SoilGrids 250 m (nearby sample)" => 3.,
+                            // Both variants use SoilGrids conductivity.
+                            crate::predict::Ground::SOILGRIDS | crate::predict::Ground::COMBINED => 3.,
                             _ => 4.,
                         };
                         Vec3(soil.epsilon, soil.sigma, index)

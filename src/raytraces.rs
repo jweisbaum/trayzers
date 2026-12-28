@@ -346,6 +346,12 @@ pub struct LayerId {
     method: Method,
 }
 
+impl LayerId {
+    pub fn method_name(self) -> String {
+        ui::method_name(self.method)
+    }
+}
+
 pub struct Layer {
     pub id: LayerId,
     pub name: String,
@@ -356,8 +362,8 @@ pub struct Layer {
     /// when an Either search happens to stay in the A–B plane.
     pub peak_cross_km: Option<f64>,
     pub from_b: bool,
-    enabled: bool,
-    details: String,
+    pub enabled: bool,
+    pub details: String,
     report: Option<ranges::Report>,
 }
 
@@ -583,23 +589,26 @@ impl State {
         self.error = None;
     }
 
-    pub fn visible(&self, section: Section) -> Vec<&Layer> {
+    /// Include unchecked traces in the slice picker so they can be restored.
+    pub fn layers(&self, section: Section) -> impl Iterator<Item = (&Layer, bool)> {
         self.runs
             .iter()
-            .filter(|run| run.section == section)
-            .flat_map(|run| &run.layers)
-            .filter(|l| l.enabled)
-            .collect()
+            .filter(move |run| run.section == section)
+            .flat_map(|run| run.layers.iter().map(|layer| (layer, run.options.ensemble)))
     }
 
-    pub fn hide(&mut self, id: LayerId) {
+    pub fn visible(&self, section: Section) -> Vec<&Layer> {
+        self.layers(section).filter_map(|(l, _)| l.enabled.then_some(l)).collect()
+    }
+
+    pub fn set_enabled(&mut self, id: LayerId, enabled: bool) {
         if let Some(layer) = self
             .runs
             .iter_mut()
             .flat_map(|run| &mut run.layers)
             .find(|l| l.id == id)
         {
-            layer.enabled = false;
+            layer.enabled = enabled;
         }
     }
 
@@ -740,7 +749,7 @@ mod tests {
                 if let Some(r) = state.editor_ui(ui, section, from_b, !from_b, configs, wam) {
                     request = Some(r);
                 }
-                state.rows_ui(ui, section, |_| true);
+                state.runs_ui(ui, section);
             })
         };
         let mut out = frame(vec![]);
@@ -958,7 +967,7 @@ mod tests {
         assert_eq!(count + run.failures.len(), Method::ALL.len());
         assert_eq!(state.open_report, Some(1));
         let first = run.layers[0].id;
-        state.hide(first);
+        state.set_enabled(first, false);
         assert_eq!(state.visible(section).len(), count - 1);
         press(&mut state, "Ensemble #1");
         assert_eq!(state.visible(section).len(), count);
@@ -1218,7 +1227,7 @@ mod tests {
         let edited = press(&mut state, "Run again").unwrap();
         assert_eq!(edited.options.off_gc.policy, PathPolicy::Automatic);
         let id = state.visible(PATH)[0].id;
-        state.hide(id);
+        state.set_enabled(id, false);
         assert!(crate::slice::cross_track_extent(&state.visible(PATH)).is_none());
     }
 
@@ -1270,9 +1279,11 @@ mod tests {
                 ..PATH
             })
             .is_empty());
-        click(&ctx, &mut state, &name);
+        let id = state.layers(PATH).next().unwrap().0.id;
+        state.set_enabled(id, false);
         assert!(state.visible(PATH).is_empty());
-        click(&ctx, &mut state, &name);
+        assert!(!state.layers(PATH).next().unwrap().0.enabled);
+        state.set_enabled(id, true);
         assert_eq!(state.visible(PATH).len(), 1);
 
         click(&ctx, &mut state, "Edit");

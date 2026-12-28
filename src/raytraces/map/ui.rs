@@ -41,7 +41,6 @@ impl State {
         has_terrain: bool,
     ) -> Option<Request> {
         let submit = std::mem::take(&mut self.queued_submit);
-        ui.small("Station A transmits to receivers across the map.");
         if let Some(job) = &self.job {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -183,21 +182,8 @@ impl State {
             };
             ui.push_id(("map_run", run.id), |ui| {
                 ui.horizontal(|ui| {
-                    let mut on = selected && !self.hidden && enabled;
-                    if ui
-                        .add_enabled(
-                            enabled,
-                            egui::Checkbox::new(&mut on, format!("{name} · Map #{}", run.id)),
-                        )
-                        .on_hover_text(&run.caption)
-                        .changed()
-                    {
-                        self.hidden = !on;
-                        if !selected {
-                            self.current = Some((run.id, 0, 0));
-                            self.texture = None;
-                        }
-                    }
+                    ui.label(egui::RichText::new(format!("{name} · Map #{}", run.id)).strong())
+                        .on_hover_text(&run.caption);
                     if ui
                         .add_enabled(self.editor.is_none(), egui::Button::new("Edit").small())
                         .clicked()
@@ -229,46 +215,8 @@ impl State {
                     return;
                 }
                 ui.small(&run.caption);
-                let (_, mut m, mut r) = self.current.unwrap();
-                if run.settings.options.ensemble {
-                    ComboBox::from_id_salt("map_method")
-                        .width(ui.available_width())
-                        .truncate()
-                        .selected_text(super::super::ui::method_name(run.methods[m].0))
-                        .show_ui(ui, |ui| {
-                            for (i, (method, _)) in run.methods.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut m,
-                                    i,
-                                    super::super::ui::method_name(*method),
-                                );
-                            }
-                        });
-                }
+                let (_, m, r) = self.current.unwrap();
                 let rasters = &run.methods[m].1;
-                ComboBox::from_id_salt("map_quantity")
-                    .width(ui.available_width())
-                    .truncate()
-                    .height(440.)
-                    .selected_text(rasters[r].metric.label())
-                    .show_ui(ui, |ui| {
-                        for (i, raster) in rasters.iter().enumerate() {
-                            let label = raster.metric.label();
-                            let text = if raster.has_data() {
-                                egui::RichText::new(label)
-                            } else {
-                                egui::RichText::new(format!("{label} · empty")).weak()
-                            };
-                            ui.selectable_value(&mut r, i, text)
-                                .on_hover_text(&raster.note);
-                        }
-                    });
-                let choice = Some((run.id, m, r));
-                if choice != self.current {
-                    self.current = choice;
-                    self.texture = None;
-                    self.hidden = false;
-                }
                 let raster = &rasters[r];
                 let coverage = raster.coverage_summary();
                 if let Some(summary) = &coverage {
@@ -288,7 +236,7 @@ impl State {
                 if !rasters.iter().any(|r| r.metric == Metric::Snr && r.has_data()) {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "No unblocked ray reached a receiver at the operating frequency. Check the path, frequency, hop limit and Run notes.",
+                        "No unblocked ray reached a receiver at the operating frequency. Check the path, frequency and hop limit.",
                     );
                 }
                 if coverage.is_none() {
@@ -317,30 +265,10 @@ impl State {
                         }
                     }
                 }
-                if ui
-                    .add(
-                        egui::Slider::new(self.opacity.get_or_insert(0.78), 0.05..=1.0)
-                            .text("Opacity"),
-                    )
-                    .changed()
-                {
-                    self.texture = None;
-                }
-                if !run.warnings.is_empty() {
-                    ui.collapsing("Run notes", |ui| {
-                        for msg in &run.warnings {
-                            ui.small(msg);
-                        }
-                    });
-                }
             });
         }
         if let Some(id) = remove {
-            self.runs.retain(|r| r.id != id);
-            if self.current.is_some_and(|(selected, _, _)| selected == id) {
-                self.current = None;
-                self.texture = None;
-            }
+            self.remove(id);
         }
     }
 }

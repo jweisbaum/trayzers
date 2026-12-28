@@ -15,29 +15,16 @@ use std::sync::{
 use std::time::Duration;
 
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
-enum Source {
+pub(super) enum Source {
     #[default]
     WamIpe,
     Config(String),
 }
 
-impl Source {
-    fn label(&self, configs: &[IonoConfig]) -> String {
-        match self {
-            Self::WamIpe => "WAM-IPE".into(),
-            Self::Config(id) => configs
-                .iter()
-                .find(|c| c.id == *id)
-                .map(config_label)
-                .unwrap_or_else(|| "Unavailable".into()),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct State {
     pub enabled: bool,
-    source: Source,
+    pub source: Source,
     current: Option<Current>,
 }
 
@@ -106,6 +93,30 @@ impl Current {
     }
 }
 
+pub(super) fn choices(
+    configs: &[IonoConfig],
+) -> impl Iterator<Item = (Source, String, Option<&'static str>)> + '_ {
+    let live = (Source::WamIpe, "WAM-IPE".to_owned(), None);
+    std::iter::once(live).chain(
+        configs
+            .iter()
+            .filter(|c| c.model != ModelType::Nedm)
+            .map(|c| {
+                let problem = (!slice_density::supports(c)).then(|| match c.model {
+                    ModelType::Sami3 => "Generate this SAMI3 model in the Library first.",
+                    ModelType::Archive(_) => "The saved archive grid is missing or unreadable.",
+                    ModelType::WamCapture => "This capture file is missing or unreadable.",
+                    _ => "Enable electron density in this IRI configuration first.",
+                });
+                (
+                    Source::Config(c.id.clone()),
+                    format!("{}, {}", c.name, c.model.label()),
+                    problem,
+                )
+            }),
+    )
+}
+
 impl State {
     pub(super) fn select(&mut self, name: &str, configs: &[IonoConfig]) -> bool {
         self.source = if name.eq_ignore_ascii_case("wamipe") || name.eq_ignore_ascii_case("wam-ipe")
@@ -145,67 +156,7 @@ impl State {
         }
     }
 
-    pub(super) fn active_label(&self, configs: &[IonoConfig]) -> Option<String> {
-        self.enabled
-            .then(|| format!("Electron density · {}", self.source.label(configs)))
-    }
-
-    /// The checkbox follows the other slice bands. Selecting a source also
-    /// turns it on. A single colour scale represents one model at a time.
-    pub(super) fn row(
-        &mut self,
-        ui: &mut Ui,
-        configs: &[IonoConfig],
-        matches: impl Fn(&str) -> bool,
-        open: &mut bool,
-    ) -> bool {
-        let choices = configs.iter().filter(|c| c.model != ModelType::Nedm);
-        let search = |name: &str| matches(&format!("Electron density Ne {name}"));
-        if !search("WAM-IPE wamipe") && !choices.clone().any(|c| search(&config_label(c))) {
-            return false;
-        }
-        if ui.checkbox(&mut self.enabled, "Electron density")
-            .on_hover_text("Show electron density by distance and altitude. Hover over the slice to read electrons per cubic metre.")
-            .changed() && self.enabled {
-            *open = true;
-        }
-        let width = (ui.available_width() - 4.).max(120.);
-        egui::ComboBox::from_id_salt("slice_density_source")
-            .width(width)
-            .truncate()
-            .selected_text(self.source.label(configs))
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_value(&mut self.source, Source::WamIpe, "WAM-IPE")
-                    .on_hover_text("Use the app’s shared WAM-IPE nowcast.")
-                    .clicked()
-                {
-                    self.enabled = true;
-                    *open = true;
-                }
-                for c in choices {
-                    let ready = slice_density::supports(c);
-                    let source = Source::Config(c.id.clone());
-                    let row = egui::Button::selectable(self.source == source, config_label(c));
-                    if ui
-                        .add_enabled(ready, row)
-                        .on_disabled_hover_text(if c.model == ModelType::Sami3 {
-                            "Generate this SAMI3 model in the Library first."
-                        } else if matches!(c.model, ModelType::Archive(_)) {
-                            "The saved archive grid is missing or unreadable."
-                        } else if c.model == ModelType::WamCapture {
-                            "This capture file is missing or unreadable."
-                        } else {
-                            "Enable electron density in this IRI configuration first."
-                        })
-                        .clicked()
-                    {
-                        self.source = source;
-                        self.enabled = true;
-                        *open = true;
-                    }
-                }
-            });
+    pub(super) fn status(&self, ui: &mut Ui, open: bool) {
         if self.enabled {
             match self.current.as_ref().map(|c| &c.work) {
                 Some(Work::Error(e)) => {
@@ -214,13 +165,12 @@ impl State {
                 Some(Work::Sampling(..)) => {
                     ui.small("Sampling electron density…");
                 }
-                None if self.uses_wam() && *open => {
+                None if self.uses_wam() && open => {
                     ui.small("Waiting for the shared WAM-IPE profile.");
                 }
                 _ => {}
             }
         }
-        true
     }
 
     fn update_wam(&mut self, section: Section, density: Option<&Arc<wamipe::Density>>) {
@@ -315,10 +265,16 @@ mod tests {
         assert!(state.select("Quiet", store.items()));
         assert!(!state.select("Pending", store.items()));
         assert!(!state.select("Peak only", store.items()));
-        assert!(state
-            .active_label(store.items())
-            .unwrap()
-            .contains("Quiet (NeQuick 2)"));
+        let entries: Vec<_> = choices(store.items()).collect();
+        assert!(entries.iter().any(|(source, name, disabled)| {
+            *source == state.source && name == "Quiet, NeQuick 2" && disabled.is_none()
+        }));
+        assert!(entries
+            .iter()
+            .any(|(_, name, disabled)| { name.starts_with("Pending") && disabled.is_some() }));
+        assert!(!entries
+            .iter()
+            .any(|(_, name, _)| name.starts_with("Peak only")));
     }
 
     #[test]

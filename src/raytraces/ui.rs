@@ -1,5 +1,5 @@
 use super::{
-    medium, ranges, ColorBy, Editor, Input, Layer, Method, Options, Request, Run, RunMode, Section,
+    medium, ranges, ColorBy, Editor, Input, Method, Options, Request, Run, RunMode, Section,
     SoilSource, State,
 };
 use crate::ionoconfig::{IonoConfig, ModelType};
@@ -288,30 +288,13 @@ impl State {
         request
     }
 
-    /// Share the search, scroll area and Enabled list with the other slice layers.
-    pub fn rows_ui(
-        &mut self,
-        ui: &mut Ui,
-        section: Section,
-        matches: impl Fn(&str) -> bool,
-    ) -> usize {
-        let mut shown = 0;
+    /// Keep run management available even when its path no longer matches.
+    pub fn runs_ui(&mut self, ui: &mut Ui, section: Section) {
         let mut remove = None;
         for run in &mut self.runs {
             let current = run.section == section;
             let ensemble = run.options.ensemble;
             let id = run.id;
-            let include = |layer: &Layer| {
-                let method = method_name(layer.id.method);
-                let group = if ensemble { ENSEMBLE } else { "" };
-                matches(&format!(
-                    "raytrace {group} {} {method} {}",
-                    layer.name, layer.details
-                ))
-            };
-            if !run.layers.iter().any(&include) {
-                continue;
-            }
             ui.push_id(("section_run", id), |ui| {
                 ui.horizontal(|ui| {
                     if ensemble {
@@ -330,8 +313,9 @@ impl State {
                             }
                         }
                     } else {
-                        layer_toggle(ui, &mut run.layers[0], self.color_by, current);
-                        shown += 1;
+                        let layer = &run.layers[0];
+                        swatch(ui, layer.color, self.color_by);
+                        ui.label(&layer.name).on_hover_text(&layer.details);
                     }
                     if ui
                         .add_enabled(self.editor.is_none(), egui::Button::new("Edit").small())
@@ -361,7 +345,7 @@ impl State {
                         .on_hover_text(if ensemble {
                             "Delete this ensemble and all its layers."
                         } else {
-                            "Delete this raytrace and its settings. Uncheck to hide it instead."
+                            "Delete this raytrace and its settings. Uncheck it in Slice layers to hide it."
                         })
                         .clicked()
                     {
@@ -406,34 +390,11 @@ impl State {
                         }
                     });
                 }
-                if ensemble {
-                    ui.indent("ensemble_members", |ui| {
-                        for layer in run.layers.iter_mut().filter(|layer| include(layer)) {
-                            ui.horizontal(|ui| layer_toggle(ui, layer, self.color_by, current));
-                            shown += 1;
-                        }
-                    });
-                }
             });
         }
         if let Some(id) = remove {
             self.runs.retain(|r| r.id != id);
         }
-        shown
-    }
-}
-
-fn layer_toggle(ui: &mut Ui, layer: &mut Layer, by: ColorBy, current: bool) {
-    swatch(ui, layer.color, by);
-    let mut on = current && layer.enabled;
-    let method = method_name(layer.id.method);
-    if ui
-        .add_enabled(current, egui::Checkbox::new(&mut on, &layer.name))
-        .on_hover_text(format!("{method}\n{}", layer.details))
-        .on_disabled_hover_text(&layer.details)
-        .changed()
-    {
-        layer.enabled = on;
     }
 }
 
@@ -650,13 +611,14 @@ impl Options {
         }
         ui.label("Ground conductivity source");
         ComboBox::from_id_salt("raytrace_soil")
-                .width(width).truncate()
-                .selected_text(o.soil.label())
-                .show_ui(ui, |ui| {
-                    for source in SoilSource::ALL {
-                        ui.selectable_value(&mut o.soil, source, source.label());
-                    }
-                }).response.on_hover_text("Controls loss at intermediate ground reflections. SoilGrids uses the nearest saved or cached sample within 30 km, then ECMWF moisture. Missing land data use average ground. Water always uses sea constants.");
+            .width(width).truncate()
+            .selected_text(o.soil.label())
+            .show_ui(ui, |ui| {
+                for source in SoilSource::ALL {
+                    ui.selectable_value(&mut o.soil, source, source.label())
+                        .on_hover_text(source.hint());
+                }
+            }).response.on_hover_text(o.soil.hint());
         config
     }
 

@@ -416,7 +416,7 @@ pub struct ModelData {
     pub terrain_b: Option<Arc<TerrainResult>>,
     /// Ground constants looked up for reflection points (Propagation models).
     pub ground_points: Option<Arc<predict::GroundPoints>>,
-    /// Live soil moisture for the ground constants of land (Propagation models).
+    /// Live soil moisture for permittivity at SoilGrids samples.
     pub soil_moisture: Option<Arc<crate::ecmwf::SoilMoisture>>,
 }
 
@@ -1822,15 +1822,7 @@ impl MirrorHops {
     /// What the ground is at a reflection point, and whether the method's
     /// ground loss uses it.
     fn ground_text(&self, g: &predict::Ground) -> String {
-        let source = if !g.land {
-            "sea"
-        } else if g.looked_up {
-            "SoilGrids"
-        } else if g.moisture.is_some() {
-            "ECMWF moisture"
-        } else {
-            "avg. land"
-        };
+        let source = g.source();
         format!("σ {} εr {:.0} {source}", format_sigma(g.sigma), g.eps_r)
     }
 

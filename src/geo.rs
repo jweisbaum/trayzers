@@ -62,7 +62,7 @@ pub fn destination(start: LatLon, bearing_deg: f64, dist_rad: f64) -> LatLon {
 ///
 /// Projected coordinates are in radians of arc: `x` east, `y` north, with the
 /// distance from the origin equal to the great-circle angular distance.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AzEq {
     center: LatLon,
     sin_lat0: f64,

@@ -1074,7 +1074,7 @@ impl CloudForm {
         let mut corner = Vec::new();
         if let Some((d, _)) = dem {
             let (lo, hi) = d.patch.range();
-            corner.push(format!("elevation {lo} to {hi} m, Mapzen terrain tiles"));
+            corner.push(format!("elevation {lo:.1} to {hi:.1} m, Mapzen terrain tiles"));
         }
         if let Some(points) = &points {
             corner.push(format!("{} of the scan's points shown", count_text(points.count as u64)));
@@ -1525,10 +1525,8 @@ pub fn drain_solves(antennas: &mut AntennaStore, solver: &SolveQueue) -> Vec<Str
     notices
 }
 
-/// Text field with a drop-down of matching candidates: type to filter,
-/// click a row (or press Enter for the first match) to pick. `candidates`
-/// are (id, label, detail). Returns the picked id.
-pub fn picker(
+/// Search saved locations by name or detail and return the selected id.
+pub fn location_picker(
     ui: &mut egui::Ui,
     id: egui::Id,
     query: &mut String,
@@ -1536,108 +1534,193 @@ pub fn picker(
     candidates: &[(String, String, String)],
     current: Option<&str>,
 ) -> Option<String> {
-    let open_id = id.with("open");
-    let hovered_id = id.with("hovered");
-    let mut open: bool = ui.memory(|m| m.data.get_temp(open_id)).unwrap_or(false);
-    let list_hovered: bool = ui.memory(|m| m.data.get_temp(hovered_id)).unwrap_or(false);
-    let mut picked: Option<String> = None;
-    let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let matches: Vec<usize> = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, label, detail))| {
-            tokens.is_empty() || {
-                let hay = format!("{} {}", label.to_lowercase(), detail.to_lowercase());
-                tokens.iter().all(|t| hay.contains(t.as_str()))
-            }
-        })
-        .map(|(i, _)| i)
-        .collect();
-    let mut toggle = false;
-    ui.horizontal(|ui| {
+    picker(
+        ui,
+        id,
+        query,
+        hint,
+        |query| {
+            let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+            candidates
+                .iter()
+                .filter(|(_, label, detail)| {
+                    tokens.is_empty() || {
+                        let hay = format!("{label} {detail}").to_lowercase();
+                        tokens.iter().all(|t| hay.contains(t.as_str()))
+                    }
+                })
+                .take(200)
+                .collect()
+        },
+        |(cid, label, detail)| (label, detail, current == Some(cid.as_str())),
+    )
+    .map(|(cid, _, _)| cid.clone())
+}
+
+/// Search the gazetteer and keep the full result for map highlighting.
+pub fn place_picker(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    query: &mut String,
+    current: Option<&crate::places::Found>,
+) -> Option<crate::places::Found> {
+    picker(
+        ui,
+        id,
+        query,
+        crate::places::Mode::Place.hint(),
+        crate::places::place_candidates,
+        |hit| (&hit.label, "", current == Some(hit)),
+    )
+}
+
+/// Search only while the popup is open. Each row supplies its label, tooltip
+/// and selection state. Click a row or press Enter to pick the first match.
+fn picker<T>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    query: &mut String,
+    hint: &str,
+    search: impl FnOnce(&str) -> Vec<T>,
+    row_info: impl Fn(&T) -> (&str, &str, bool),
+) -> Option<T> {
+    let row = ui.horizontal(|ui| {
         // Leave room for the button and the spacing around it, or the panel
         // grows a little every frame to fit the field.
         let spacing = ui.spacing().item_spacing.x;
         let width = (ui.available_width() - 32.0 - 3.0 * spacing).clamp(60.0, 320.0);
-        let resp = ui.add(
+        let field = ui.add(
             egui::TextEdit::singleline(query)
                 .id(id)
                 .hint_text(hint)
                 .desired_width(width),
         );
-        if resp.gained_focus() || (resp.changed() && resp.has_focus()) {
-            open = true;
-        }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if let Some(&m) = matches.first() {
-                picked = Some(candidates[m].0.clone());
-            }
-        }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
-            ui.memory_mut(|m| m.surrender_focus(id));
-        }
-        if resp.lost_focus() && !list_hovered {
-            open = false;
-        }
         // A painted triangle: the bundled fonts have no arrow glyphs.
         let (rect, arrow) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
         if arrow.hovered() {
             ui.painter()
                 .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
         }
-        egui::collapsing_header::paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &arrow);
-        if arrow.on_hover_text("Show the list").clicked() {
-            toggle = true;
-        }
+        (field, arrow.on_hover_text("Show the list"))
     });
-    if toggle {
-        open = !open;
-        if open {
-            ui.memory_mut(|m| m.request_focus(id));
-        }
+    let (field, arrow) = row.inner;
+    let popup_id = egui::Popup::default_response_id(&field);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    egui::collapsing_header::paint_default_icon(ui, if open { 1.0 } else { 0.0 }, &arrow);
+    if !ui.is_rect_visible(row.response.rect) {
+        return None;
     }
-    let mut hovered_now = false;
-    if open {
-        egui::Frame::popup(ui.style())
-            .inner_margin(4.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if matches.is_empty() {
-                    ui.small("No match.");
+
+    let command = if arrow.clicked() {
+        if !open {
+            field.request_focus();
+        }
+        Some(egui::SetOpenCommand::Toggle)
+    } else if field.gained_focus() || field.clicked() || field.changed() {
+        Some(true.into())
+    } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+        Some(false.into())
+    } else {
+        None
+    };
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut picked = None;
+    egui::Popup::from_response(&field)
+        .anchor(&row.response)
+        .width(row.response.rect.width())
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .open_memory(command)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(egui::Frame::popup(ui.style()).inner_margin(4.0))
+        .show(|ui| {
+            ui.set_min_width(ui.available_width());
+            let matches = search(query);
+            if matches.is_empty() {
+                ui.small("No match.");
+                if enter {
+                    ui.close();
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt(id.with("list"))
-                    .max_height(170.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for &m in matches.iter().take(200) {
-                            let (cid, label, detail) = &candidates[m];
-                            let is_current = current == Some(cid.as_str());
-                            let resp = ui.selectable_label(is_current, label);
-                            if !detail.is_empty() {
-                                resp.clone().on_hover_text(detail);
-                            }
-                            if resp.clicked() {
-                                picked = Some(cid.clone());
-                            }
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("list"))
+                .max_height(170.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for item in matches {
+                        let (label, detail, selected) = row_info(&item);
+                        let resp = ui.selectable_label(selected, label);
+                        if enter || resp.clicked() {
+                            label.clone_into(query);
+                            picked = Some(item);
+                            field.surrender_focus();
+                            ui.close();
+                            break;
                         }
-                    });
-                hovered_now = ui.rect_contains_pointer(ui.min_rect());
-            });
-    }
-    if let Some(p) = &picked {
-        if let Some((_, label, _)) = candidates.iter().find(|c| &c.0 == p) {
-            *query = label.clone();
-        }
-        open = false;
-        ui.memory_mut(|m| m.surrender_focus(id));
-    }
-    ui.memory_mut(|m| {
-        m.data.insert_temp(open_id, open);
-        m.data.insert_temp(hovered_id, hovered_now);
-    });
+                        if !detail.is_empty() {
+                            resp.on_hover_text(detail);
+                        }
+                    }
+                });
+        });
     picked
+}
+
+#[test]
+fn station_picker_overlays_the_control_below_it() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("station_picker");
+    let candidates = [("home".into(), "Home".into(), String::new())];
+    let mut query = String::new();
+    let mut frame = |events| {
+        let mut below = Rect::NOTHING;
+        let mut picked = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(290.);
+                picked = location_picker(ui, id, &mut query, "Search", &candidates, None);
+                let button = ui.add_sized([240., 40.], egui::Button::new("Set"));
+                assert!(!button.clicked());
+                below = button.rect;
+            },
+        );
+        output.textures_delta.clear();
+        let result = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Home" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (below, result, picked)
+    };
+    let click = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+
+    let (before, _, _) = frame(vec![]);
+    let field = ctx.read_response(id).unwrap().rect.center();
+    frame(click(field, true));
+    frame(click(field, false));
+    let (after, result, _) = frame(vec![]);
+    assert_eq!(before, after);
+    let result = result.expect("saved location in the popup");
+    assert!(before.contains(result));
+    frame(click(result, true));
+    let (_, _, picked) = frame(click(result, false));
+    assert_eq!(picked.as_deref(), Some("home"));
+    assert_eq!(query, "Home");
 }
 
 fn notice(ui: &mut egui::Ui, text: &Option<String>) {

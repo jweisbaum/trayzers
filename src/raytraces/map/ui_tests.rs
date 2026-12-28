@@ -209,26 +209,46 @@ fn maps() -> Maps {
     }
 }
 
+impl State {
+    pub(crate) fn test_ensemble(center: LatLon) -> Self {
+        let mut state = Self::default();
+        let mut run = maps();
+        run.center = center;
+        state.install(run, chrono::DateTime::UNIX_EPOCH);
+        state
+    }
+}
+
 #[test]
 fn map_outputs_follow_transmitter_and_station_and_can_be_edited() {
     let ctx = Context::default();
-    let mut state = State::default();
-    state.runs.push(maps());
-    state.current = Some((7, 0, 0));
+    let mut state = State::test_ensemble(A);
+    let outputs = state.outputs(A, true).collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 4);
+    assert_eq!(state.current_output(A, true), Some(outputs[0]));
+    assert!(state.outputs(A, false).next().is_none());
+    assert!(state.outputs(LatLon::new(1., 179.), true).next().is_none());
     assert!(state.showing(A, true));
     assert!(!state.showing(A, false));
     assert!(!state.showing(LatLon::new(1., 179.), true));
     let press = |state: &mut State, label: &str| click(&ctx, state, label);
-    press(&mut state, "Ensemble · Map #7");
+    state.select(None);
     assert!(!state.showing(A, true));
-    for label in [
-        "Reliability",
-        "SNR",
-        "C · Scalar Hamiltonian",
-        "G · Spherical Snell",
-    ] {
-        press(&mut state, label);
-    }
+    state.select(Some(outputs[3]));
+    assert_eq!(state.valid(outputs[3]), Some(chrono::DateTime::UNIX_EPOCH));
+    assert_eq!(state.grid(outputs[3]).unwrap().values(), &[1.; 8]);
+    state.set_appearance(0., None);
+    assert!(!state.showing(A, true));
+    assert_eq!(state.current_output(A, true), Some(outputs[3]));
+    state.set_appearance(1., None);
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
+        ui.set_width(300.);
+        state.ui(ui, A, 10., &[], None, true);
+    });
+    output.textures_delta.clear();
+    assert!(!output.shapes.iter().any(|s| {
+        matches!(&s.shape, Shape::Text(t) if matches!(t.galley.text(), "Opacity" | "SNR" | "G · Spherical Snell"))
+    }));
     assert!(state.showing(A, true));
     assert_eq!(state.current, Some((7, 1, 1)));
     assert_eq!(state.selected().unwrap().1.metric, Metric::Snr);
@@ -242,6 +262,8 @@ fn map_outputs_follow_transmitter_and_station_and_can_be_edited() {
     assert!(!state.runs[0].settings.long_path);
     press(&mut state, "×");
     assert!(state.runs.is_empty() && !state.showing(A, true));
+    assert!(state.outputs(A, true).next().is_none());
+    assert!(state.grid(outputs[3]).is_none());
 }
 
 #[test]
@@ -258,8 +280,9 @@ fn hover_uses_the_same_cell_on_either_route_and_clips_at_the_rim() {
 }
 
 #[test]
-fn result_picker_marks_empty_layers_and_reports_fixed_carrier_coverage() {
+fn catalogue_marks_empty_layers_and_reports_fixed_carrier_coverage() {
     let mut run = maps();
+    run.warnings.push("Extra launches".into());
     let layers = &mut run.methods[0].1;
     layers[1].values.fill(f32::NAN);
     let mut values = vec![f32::NAN; 8];
@@ -271,19 +294,47 @@ fn result_picker_marks_empty_layers_and_reports_fixed_carrier_coverage() {
         note: String::new(),
     });
     let mut state = State::default();
-    state.runs.push(run);
-    state.current = Some((7, 0, 0));
+    state.install(run, chrono::DateTime::UNIX_EPOCH);
     let ctx = Context::default();
-    // Empty maps remain selectable so the user can read the explanation.
-    for label in ["Reliability", "SNR · empty", "SNR", "Operating frequency"] {
-        click(&ctx, &mut state, label);
-    }
+    let outputs = state.outputs(A, true).collect::<Vec<_>>();
+    assert!(outputs[1].empty);
+    assert!(state.bounds(outputs[1]).is_none());
+    state.select(Some(outputs[1]));
+    assert_eq!(state.selected().unwrap().1.metric, Metric::Snr);
+    state.select(Some(outputs[2]));
     assert_eq!(state.current, Some((7, 0, 2)));
-    let output = ctx.run_ui(RawInput::default(), |ui| {
+    let mut output = ctx.run_ui(RawInput::default(), |ui| {
         ui.set_width(300.);
         state.ui(ui, A, 10., &[], None, true);
     });
+    output.textures_delta.clear();
     assert!(output.shapes.iter().any(|s| {
         matches!(&s.shape, Shape::Text(t) if t.galley.text() == "3 of 8 cells · 14 MHz")
     }));
+    for shape in &output.shapes {
+        if let Shape::Text(t) = &shape.shape {
+            assert!(!t.galley.text().contains("Run notes"));
+            assert!(!t.galley.text().contains("Extra launches"));
+        }
+    }
+}
+
+#[test]
+fn reruns_replace_old_outputs_and_keep_other_runs_available() {
+    let mut state = State::test_ensemble(A);
+    let mut another = maps();
+    another.id = 8;
+    state.install(another, chrono::DateTime::UNIX_EPOCH);
+    assert_eq!(state.outputs(A, true).count(), 8);
+    let mut updated = maps();
+    updated.methods.truncate(1);
+    updated.methods[0].1.truncate(1);
+    updated.methods[0].1[0].values.fill(9.);
+    state.install(updated, chrono::DateTime::UNIX_EPOCH);
+    assert_eq!(state.outputs(A, true).count(), 5);
+    let layer = state.current_output(A, true).unwrap();
+    assert_eq!(state.bounds(layer).unwrap().high, 9.);
+    state.remove(8);
+    assert_eq!(state.outputs(A, true).count(), 1);
+    assert_eq!(state.current_output(A, true), Some(layer));
 }

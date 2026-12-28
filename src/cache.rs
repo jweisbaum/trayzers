@@ -1,8 +1,7 @@
-//! The download cache: map tiles, terrain tiles, elevation tiles, and what
-//! was worked out or looked up for a place (its terrain profile, soil and
-//! noise estimates), kept by H3 cell so another point in the same cell
-//! reuses it. Everything lives under one directory with a size limit; when
-//! it is over, the files changed longest ago are deleted.
+//! The download cache holds map and elevation tiles and per-place data.
+//! Soil and noise estimates can be shared across an H3 cell. Terrain profiles
+//! are specific to the station coordinates. When the cache is over its size
+//! limit, the files changed longest ago are deleted.
 
 use crate::geo::LatLon;
 use std::path::{Path, PathBuf};
@@ -126,12 +125,15 @@ pub fn put_place_json(p: LatLon, name: &str, v: &serde_json::Value) {
     }
 }
 
-/// The terrain profile kept for the cell `center` is in, as one for
-/// `center` itself: the two are at most a few hundred metres apart.
+/// Look up the profile by H3 cell, but only reuse it at the actual station.
+/// The first terrain sample is just 10 m away, much smaller than a cell.
 pub fn terrain(center: LatLon) -> Option<crate::terrain::TerrainResult> {
-    let mut t = crate::terrain::TerrainResult::read_from(&place_file(center, "terrain.aztr")?).ok()?;
-    t.center = center;
-    Some(t)
+    read_terrain(&place_file(center, "terrain.aztr")?, center)
+}
+
+fn read_terrain(path: &Path, center: LatLon) -> Option<crate::terrain::TerrainResult> {
+    let t = crate::terrain::TerrainResult::read_from(path).ok()?;
+    (t.fractional_tiles && t.center == center && t.tiles_missing == 0).then_some(t)
 }
 
 pub fn put_terrain(t: &crate::terrain::TerrainResult) {
@@ -146,6 +148,24 @@ pub fn put_terrain(t: &crate::terrain::TerrainResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_terrain_needs_the_correct_origin_and_full_precision() {
+        let path = std::env::temp_dir().join(format!("trayzers_cache_{}.aztr", std::process::id()));
+        let center = LatLon::new(45.0, -63.0);
+        let mut t = crate::terrain::TerrainResult::synthetic(center, 0.0);
+        t.write_to(&path).unwrap();
+        assert!(read_terrain(&path, center).is_none()); // incomplete tile coverage
+        t.tiles_missing = 0;
+        t.fractional_tiles = false;
+        t.write_to(&path).unwrap();
+        assert!(read_terrain(&path, center).is_none());
+        t.fractional_tiles = true;
+        t.write_to(&path).unwrap();
+        assert!(read_terrain(&path, center).is_some());
+        assert!(read_terrain(&path, LatLon::new(45.0001, -63.0)).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn the_oldest_files_go_first_when_the_cache_is_over_its_limit() {

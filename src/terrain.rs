@@ -47,27 +47,44 @@ pub enum RingColor {
     AngularElevation,
     /// Distance to the terrain forming the horizon.
     Distance,
-    /// Gain of station A's antenna towards each azimuth at the threshold
-    /// angle. Offered when station A has an antenna placement.
-    Gain,
+    /// Directional gain of station A's selected antenna placement.
+    Gain(GainMode),
     /// Green where the threshold angle clears the terrain, red where it
     /// does not.
     Accessible,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GainMode {
+    AtAngle,
+    AtHorizon,
+    PeakAboveHorizon,
+}
+
 impl RingColor {
-    pub const ALL: [RingColor; 3] = [
+    pub const ALL: [RingColor; 7] = [
         RingColor::AbsoluteElevation,
         RingColor::AngularElevation,
         RingColor::Distance,
+        RingColor::Gain(GainMode::AtAngle),
+        RingColor::Gain(GainMode::AtHorizon),
+        RingColor::Gain(GainMode::PeakAboveHorizon),
+        RingColor::Accessible,
     ];
+
+    pub fn available(self, has_directional_antenna: bool) -> bool {
+        !matches!(self, Self::Gain(_)) || has_directional_antenna
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             RingColor::AbsoluteElevation => "Absolute elevation (m ASL)",
             RingColor::AngularElevation => "Angular elevation (°)",
             RingColor::Distance => "Distance (km)",
-            RingColor::Gain => "Antenna gain (dBi)",
-            RingColor::Accessible => "Accessible at the threshold",
+            RingColor::Gain(GainMode::AtAngle) => "Antenna gain (dBi)",
+            RingColor::Gain(GainMode::AtHorizon) => "Gain at the terrain threshold",
+            RingColor::Gain(GainMode::PeakAboveHorizon) => "Highest gain above the terrain threshold",
+            RingColor::Accessible => "Above the angle threshold",
         }
     }
 }
@@ -131,13 +148,11 @@ pub struct TerrainResult {
     pub hit_elev_m: Vec<f32>,
     pub tiles_missing: usize,
     pub tiles_total: usize,
+    /// False for profiles computed from the old, whole-metre tile decoder.
+    pub fractional_tiles: bool,
 }
 
 impl TerrainResult {
-    pub fn antenna_asl_m(&self) -> f64 {
-        self.ground_m as f64 + self.height_agl_m
-    }
-
     pub fn n_rng(&self) -> usize {
         self.ranges.len()
     }
@@ -180,8 +195,22 @@ impl TerrainResult {
 /// Magic and version of the on-disk profile format written by [`TerrainResult::write_to`].
 const PROFILE_MAGIC: &[u8; 4] = b"AZTR";
 const PROFILE_VERSION: u32 = 1;
+// The arrays were already f32. An optional source-precision tag lets old
+// builds keep reading new profiles and distinguishes them from rounded ones.
+const FRACTIONAL_TILES: &[u8; 8] = b"AZTR/256";
 
 impl TerrainResult {
+    /// Check a saved profile without loading all its rays into memory.
+    pub fn has_fractional_tiles(path: &std::path::Path) -> bool {
+        use std::io::{Seek, SeekFrom};
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        file.seek(SeekFrom::End(-(FRACTIONAL_TILES.len() as i64)))
+            .is_ok()
+            && read_arr(&mut file).as_ref().ok() == Some(FRACTIONAL_TILES)
+    }
+
     /// Write the whole result as a compact little-endian binary file.
     pub fn write_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
@@ -211,6 +240,9 @@ impl TerrainResult {
             &self.hit_elev_m,
         ] {
             write_f32s(&mut w, v)?;
+        }
+        if self.fractional_tiles {
+            w.write_all(FRACTIONAL_TILES)?;
         }
         w.flush()
     }
@@ -256,6 +288,7 @@ impl TerrainResult {
         let horizon_elev_m = read_f32s(&mut r, n_az)?;
         let hit_km = read_f32s(&mut r, n_az)?;
         let hit_elev_m = read_f32s(&mut r, n_az)?;
+        let fractional_tiles = read_arr(&mut r).as_ref().ok() == Some(FRACTIONAL_TILES);
         Ok(Self {
             center,
             height_agl_m,
@@ -271,6 +304,7 @@ impl TerrainResult {
             hit_elev_m,
             tiles_missing,
             tiles_total,
+            fractional_tiles,
         })
     }
 
@@ -299,6 +333,7 @@ impl TerrainResult {
             hit_elev_m: per_az(0.5),
             tiles_missing: 2,
             tiles_total: 650,
+            fractional_tiles: true,
         }
     }
 }
@@ -444,7 +479,7 @@ pub(crate) fn tile_key(p: LatLon, z: u8) -> Option<(u8, u32, u32)> {
 
 /// Multi-zoom digital elevation model.
 struct Dem {
-    tiles: HashMap<(u8, u32, u32), Arc<Vec<i16>>>,
+    tiles: HashMap<(u8, u32, u32), Vec<f32>>,
     zooms_desc: Vec<u8>,
 }
 
@@ -458,7 +493,7 @@ impl Dem {
         let gx = gx.rem_euclid(n);
         let key = (z, (gx / TILE as i64) as u32, (gy / TILE as i64) as u32);
         let t = self.tiles.get(&key)?;
-        Some(t[(gy % TILE as i64) as usize * TILE + (gx % TILE as i64) as usize] as f32)
+        Some(t[(gy % TILE as i64) as usize * TILE + (gx % TILE as i64) as usize])
     }
 
     fn elevation_at_zoom(&self, p: LatLon, z: u8) -> Option<f32> {
@@ -569,6 +604,7 @@ impl TerrainResult {
             hit_elev_m: Vec::with_capacity(N_AZ),
             tiles_missing: self.tiles_missing,
             tiles_total: self.tiles_total,
+            fractional_tiles: self.fractional_tiles,
         };
         for r in rays {
             out.visible.extend_from_slice(&r.visible);
@@ -633,14 +669,14 @@ fn run(
     let cache = cache_dir();
     let done = AtomicUsize::new(0);
     let missing = AtomicUsize::new(0);
-    type Fetched = ((u8, u32, u32), Option<Arc<Vec<i16>>>);
+    type Fetched = ((u8, u32, u32), Option<Vec<f32>>);
     let fetched: Vec<Fetched> = keys
         .par_iter()
         .map(|&key| {
             if job.cancel.load(Ordering::Relaxed) {
                 return (key, None);
             }
-            let tile = fetch_tile(key, cache.as_deref()).ok().map(Arc::new);
+            let tile = fetch_tile(key, cache.as_deref()).ok();
             if tile.is_none() {
                 missing.fetch_add(1, Ordering::Relaxed);
             }
@@ -750,6 +786,7 @@ fn run(
         hit_elev_m,
         tiles_missing,
         tiles_total: total,
+        fractional_tiles: true,
     })
 }
 
@@ -760,7 +797,7 @@ fn cache_dir() -> Option<PathBuf> {
 pub(crate) fn fetch_tile(
     (z, x, y): (u8, u32, u32),
     cache: Option<&std::path::Path>,
-) -> Result<Vec<i16>, String> {
+) -> Result<Vec<f32>, String> {
     let path = cache.map(|c| {
         c.join(format!("{z}"))
             .join(format!("{x}"))
@@ -796,8 +833,9 @@ pub(crate) fn fetch_tile(
     Ok(t)
 }
 
-/// Decode a terrarium PNG into whole metres (i16).
-pub fn decode_terrarium(bytes: &[u8]) -> Result<Vec<i16>, String> {
+/// Preserve Terrarium's 1/256 m steps. Rounding before interpolation can
+/// turn nearby slopes into steps that dominate the horizon at low heights.
+pub fn decode_terrarium(bytes: &[u8]) -> Result<Vec<f32>, String> {
     let img = image::load_from_memory(bytes)
         .map_err(|e| e.to_string())?
         .into_rgb8();
@@ -810,10 +848,7 @@ pub fn decode_terrarium(bytes: &[u8]) -> Result<Vec<i16>, String> {
     }
     Ok(img
         .pixels()
-        .map(|p| {
-            let m = (p[0] as f64 * 256.0 + p[1] as f64 + p[2] as f64 / 256.0) - 32768.0;
-            m.round().clamp(-32768.0, 32767.0) as i16
-        })
+        .map(|p| (p[0] as f32 - 128.0) * 256.0 + p[1] as f32 + p[2] as f32 / 256.0)
         .collect())
 }
 
@@ -869,7 +904,7 @@ pub struct RingScale {
     /// Take-off / arrival angle threshold, degrees ([`RingColor::Accessible`]).
     pub threshold: f32,
     /// Antenna gain per azimuth step, dBi ([`RingColor::Gain`]).
-    pub gain: Option<Arc<Vec<f32>>>,
+    gain: Option<Vec<f32>>,
 }
 
 const ACCESSIBLE: [f32; 3] = [70.0, 200.0, 90.0];
@@ -883,12 +918,13 @@ impl RingScale {
         t: &TerrainResult,
         mode: RingColor,
         threshold: f32,
-        gain: Option<Arc<Vec<f32>>>,
+        gain: Option<Vec<f32>>,
     ) -> Self {
         let gain = gain.filter(|g| g.len() == N_AZ);
-        let mode = match mode {
-            RingColor::Gain if gain.is_none() => RingColor::AngularElevation,
-            m => m,
+        let mode = if mode.available(gain.is_some()) {
+            mode
+        } else {
+            RingColor::AngularElevation
         };
         let mut s = Self {
             mode,
@@ -918,7 +954,7 @@ impl RingScale {
                 lo = lo.max(0.25);
                 hi = hi.max(lo * 2.0);
             }
-            RingColor::Gain => {
+            RingColor::Gain(_) => {
                 // The top 30 dB of the pattern.
                 hi = hi.ceil();
                 lo = hi - 30.0;
@@ -933,7 +969,7 @@ impl RingScale {
         match (self.mode, &self.gain) {
             (RingColor::AbsoluteElevation, _) => &t.horizon_elev_m,
             (RingColor::Distance, _) => &t.horizon_dist_km,
-            (RingColor::Gain, Some(g)) => g,
+            (RingColor::Gain(_), Some(g)) => g,
             _ => &t.horizon_angle_deg,
         }
     }
@@ -979,7 +1015,7 @@ impl RingScale {
         match self.mode {
             RingColor::AbsoluteElevation => format!("{v:.0} m"),
             RingColor::AngularElevation | RingColor::Accessible => format!("{v:+.2}°"),
-            RingColor::Gain => format!("{v:+.0} dBi"),
+            RingColor::Gain(_) => format!("{v:+.0} dBi"),
             RingColor::Distance => {
                 if v < 10.0 {
                     format!("{v:.1} km")
@@ -1024,8 +1060,10 @@ mod tests {
         let t = TerrainResult::synthetic(LatLon::new(39.3984, -76.6803), 7.5);
         let path = std::env::temp_dir().join(format!("trayzers_profile_{}.terrain", std::process::id()));
         t.write_to(&path).unwrap();
+        assert!(TerrainResult::has_fractional_tiles(&path));
         let back = TerrainResult::read_from(&path).unwrap();
         let _ = std::fs::remove_file(&path);
+        assert!(back.fractional_tiles);
         assert_eq!(back.center, t.center);
         assert_eq!(back.height_agl_m, 7.5);
         assert_eq!(back.ground_m, 123.5);
@@ -1084,10 +1122,9 @@ mod tests {
     #[test]
     fn terrarium_decoding() {
         // 1234.5 m -> 32768 + 1234.5 = 34002.5 = R 132, G 210, B 128.
-        let mut img = image::RgbImage::new(256, 256);
-        for p in img.pixels_mut() {
-            *p = image::Rgb([132, 210, 128]);
-        }
+        let mut img = image::RgbImage::from_pixel(256, 256, image::Rgb([132, 210, 128]));
+        img.put_pixel(1, 0, image::Rgb([127, 255, 255]));
+        img.put_pixel(2, 0, image::Rgb([128, 0, 1]));
         let mut bytes = Vec::new();
         img.write_to(
             &mut std::io::Cursor::new(&mut bytes),
@@ -1096,7 +1133,37 @@ mod tests {
         .unwrap();
         let t = decode_terrarium(&bytes).unwrap();
         assert_eq!(t.len(), 256 * 256);
-        assert!((t[0] as f64 - 1234.5).abs() <= 0.5);
+        assert_eq!(&t[..3], &[1234.5, -1.0 / 256.0, 1.0 / 256.0]);
+    }
+
+    #[test]
+    fn nearby_submetre_slopes_produce_distinct_horizons() {
+        // At zoom 15 near the equator, a 10 m ray travels just over two pixels.
+        // The ground and both slopes would all round to 142 m.
+        let center = LatLon::new(-0.005, 180.0 / 32768.0);
+        let img = image::RgbImage::from_fn(256, 256, |x, _| {
+            let fraction = match x {
+                0..=126 => 32,
+                127..=128 => 0,
+                _ => 64,
+            };
+            image::Rgb([128, 142, fraction])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let tile = decode_terrarium(bytes.get_ref()).unwrap();
+        let dem = Dem {
+            tiles: HashMap::from([(tile_key(center, 15).unwrap(), tile)]),
+            zooms_desc: vec![15],
+        };
+        let ground = dem.elevation(center, 15).unwrap();
+        let horizon = |az| {
+            let p = destination(center, az, 0.01 / EARTH_RADIUS_KM);
+            let height = dem.elevation(p, 15).unwrap();
+            trace_ray(vec![height], &[0.01], ground as f64).horizon_angle
+        };
+        assert!((horizon(90.0) - 1.432).abs() < 0.001);
+        assert!((horizon(270.0) - 0.716).abs() < 0.001);
     }
 
     #[test]
@@ -1105,7 +1172,7 @@ mod tests {
         let n = 1u32 << 3;
         for x in 0..n {
             for y in 0..n {
-                tiles.insert((3u8, x, y), Arc::new(vec![500i16; TILE * TILE]));
+                tiles.insert((3u8, x, y), vec![500.25; TILE * TILE]);
             }
         }
         let dem = Dem {
@@ -1114,7 +1181,7 @@ mod tests {
         };
         let p = LatLon::new(10.0, 20.0);
         assert!(dem.elevation_at_zoom(p, 5).is_none());
-        assert!((dem.elevation(p, 5).unwrap() - 500.0).abs() < 1e-3);
+        assert_eq!(dem.elevation(p, 5), Some(500.25));
         let re_m = K_FACTOR * EARTH_RADIUS_KM * 1000.0;
         let d_m = 100_000.0;
         let drop = d_m * d_m / (2.0 * re_m);
@@ -1143,6 +1210,7 @@ mod tests {
             hit_elev_m: vec![],
             tiles_missing: 0,
             tiles_total: 0,
+            fractional_tiles: true,
         };
         assert_eq!(t.range_index(0.0), Some(0));
         let i = t.range_index(100.0).unwrap();

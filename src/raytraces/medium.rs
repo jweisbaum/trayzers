@@ -569,7 +569,7 @@ impl Medium for Atmosphere {
             LatLon::new(at.lat, at.lon),
             &self.ground.land,
             &self.ground.points,
-            self.ground.moisture.as_ref().map(|m| m.grid.as_ref()),
+            self.ground.moisture.as_deref(),
         );
         (Soil { epsilon, sigma }, source)
     }
@@ -586,16 +586,14 @@ impl Medium for Atmosphere {
                 " · {} cached soil samples (30 km radius)",
                 self.ground.points.0.len()
             ));
-        }
-        if self.soil != SoilSource::LandSea {
             match &self.ground.moisture {
                 Some(m) => text.push_str(&format!(
-                    " · ECMWF {} UTC",
+                    " · ECMWF {} UTC for permittivity at SoilGrids samples",
                     m.valid().format("%Y-%m-%d %H:%M")
                 )),
                 None => text.push_str(" · ECMWF unavailable"),
             }
-            text.push_str(" · average land where data are missing");
+            text.push_str(" · average land outside SoilGrids coverage");
         }
         text
     }
@@ -1042,7 +1040,7 @@ mod tests {
     #[test]
     fn conductivity_changes_power_only_after_the_intermediate_reflection() {
         use hf_raytracers::{Chapman, Engine, Launch, Settings, Station};
-        use SoilSource::{Combined, Ecmwf, LandSea};
+        use SoilSource::{Combined, LandSea};
 
         let (_, drivers, env, mut ground) = inputs();
         ground.moisture = Some(Arc::new(crate::ecmwf::SoilMoisture {
@@ -1085,17 +1083,19 @@ mod tests {
         };
         let (at, first, average) = power(&ground, LandSea);
         assert!(ground.land.is_land(at.lat as f32, at.lon as f32));
+        // Moisture alone must have no effect on either hop.
+        assert_eq!(power(&ground, Combined), (at, first, average));
         ground
             .points
             .0
             .push((LatLon::new(at.lat, at.lon), 38., 0.025));
-        let (_, first_dry, dry) = power(&ground, Ecmwf);
-        let (_, first_wet, wet) = power(&ground, Combined);
-        assert_eq!(first, first_dry);
-        assert_eq!(first, first_wet);
-        assert!((wet - dry).abs() > 0.1);
-        assert!((average - dry).abs() > 0.1);
-        assert!((average - wet).abs() > 0.1);
+        let (_, first_live, live) = power(&ground, Combined);
+        ground.moisture = None;
+        let (_, first_static, soil) = power(&ground, Combined);
+        assert_eq!(first, first_live);
+        assert_eq!(first, first_static);
+        assert!((average - soil).abs() > 0.1);
+        assert!((live - soil).abs() > 1e-6);
     }
 
     fn wam_fixture(drivers: &Drivers) -> wamipe::Density {

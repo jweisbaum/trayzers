@@ -1,6 +1,16 @@
 //! The eframe application: side panel, zoomable azimuthal map, layer toggles.
 
 mod density;
+mod range_slider;
+mod layer_picker;
+mod slice_picker;
+mod raster_picker;
+mod raster_algebra;
+mod raster_density;
+mod raster_histogram;
+mod map_rasters;
+
+use raster_density::Source as DensitySource;
 
 use crate::antenna::store::{AntennaStore, SolveQueue};
 use crate::borders;
@@ -25,7 +35,7 @@ use crate::raytraces;
 use crate::realtime::{self, Colormap, Feeds};
 use crate::slice::{self, HeightRange, SliceData, SliceInputs};
 use crate::sun;
-use crate::terrain::{self, RingColor, RingScale, TerrainJob, TerrainResult};
+use crate::terrain::{self, GainMode, RingColor, RingScale, TerrainJob, TerrainResult};
 use crate::voacap::Voacap;
 use crate::wmm::{DipoleFrame, Wmm};
 use chrono::{Datelike, Local, Timelike, Utc};
@@ -110,6 +120,7 @@ pub struct Layers {
     pub magnetic: Option<crate::geomag::MagLayer>,
     /// One map of a Library ionosphere model config.
     pub model: Option<crate::ionomodel::ModelLayer>,
+    density: Option<DensitySource>,
     // Climatology: long-term median maps, computed here.
     /// foF2 from the CCIR (Oslo 1966) coefficients.
     pub clim_ccir: bool,
@@ -146,6 +157,7 @@ impl Layers {
             wamipe_profile: None,
             magnetic: None,
             model: None,
+            density: None,
             radials: true,
             rings: true,
             latitude: true,
@@ -228,6 +240,7 @@ impl Layers {
             wamipe_profile: None,
             magnetic: None,
             model: None,
+            density: None,
             clim_ccir: false,
             clim_ursi: false,
             clim_foes: false,
@@ -260,6 +273,7 @@ impl Layers {
             || self.wamipe_fof2
             || self.wamipe_extra.is_some()
             || self.wamipe_profile.is_some()
+            || self.density == Some(DensitySource::WamIpe)
             || self.anom_wamipe_ccir
             || self.anom_wamipe_ursi
     }
@@ -577,8 +591,8 @@ struct ComposeKey {
     osm: Option<(u8, u64)>,
     night_bucket: Option<i64>,
     land_sea: bool,
-    /// Enabled real-time overlays and the feed generation each was drawn from.
-    overlays: Vec<(Colormap, u64)>,
+    /// Shared by the main and secondary map, including algebra results.
+    overlays: u64,
 }
 
 /// Iso-lines of WMM-derived fields for one epoch.
@@ -734,6 +748,71 @@ fn elevation_gain(
         *v = pat.gain(el as f64, az);
     }
     predict::ElevGain(g)
+}
+
+/// Sample station A's oriented pattern along the terrain profile, in true bearing order.
+fn terrain_gain_ring(
+    mode: GainMode,
+    pattern: &crate::antenna::Pattern,
+    placement: &crate::locations::Placement,
+    horizon: &[f32],
+    angle_deg: f32,
+) -> Vec<f32> {
+    horizon
+        .iter()
+        .enumerate()
+        .map(|(i, &elevation)| {
+            let az = placement.model_azimuth_of(i as f64 * terrain::AZ_STEP_DEG);
+            let el = if elevation.is_finite() {
+                elevation as f64
+            } else {
+                0.0
+            };
+            match mode {
+                // Preserve the fixed-angle cut's nearest-degree azimuth sampling.
+                GainMode::AtAngle => pattern.gain(angle_deg as f64, az.round()),
+                GainMode::AtHorizon => pattern.gain(el, az),
+                GainMode::PeakAboveHorizon => pattern.peak_gain_above(el, az),
+            }
+        })
+        .collect()
+}
+
+fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna: bool) {
+    if !selected.available(has_antenna) {
+        *selected = RingColor::AngularElevation;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Colour by");
+        egui::ComboBox::from_id_salt("ring_color")
+            .width(ui.available_width())
+            .wrap()
+            .selected_text(selected.label())
+            .show_ui(ui, |ui| {
+                for mode in RingColor::ALL {
+                    if !mode.available(has_antenna) {
+                        continue;
+                    }
+                    let response = ui.selectable_value(selected, mode, mode.label());
+                    let hint = match mode {
+                        RingColor::Gain(GainMode::AtAngle) => {
+                            "Station A’s antenna gain at the selected take-off/RX angle in each direction"
+                        }
+                        RingColor::Gain(GainMode::AtHorizon) => {
+                            "Station A’s antenna gain at the terrain horizon in each direction"
+                        }
+                        RingColor::Gain(GainMode::PeakAboveHorizon) => {
+                            "Station A’s highest antenna gain from the terrain horizon to the zenith in each direction"
+                        }
+                        RingColor::Accessible => {
+                            "Green where the selected angle clears the terrain, red where the terrain reaches or exceeds it"
+                        }
+                        _ => continue,
+                    };
+                    response.on_hover_text(hint);
+                }
+            });
+    });
 }
 
 impl RoleCircuits {
@@ -906,6 +985,10 @@ pub struct TrayzersApp {
     radius_deg: f64,
     panel_open: bool,
     layers: Layers,
+    raster_picker: raster_picker::Picker,
+    algebra: raster_algebra::Algebra,
+    map_rasters: map_rasters::Cache,
+    raster_density: raster_density::State,
     clock: ClockMode,
     /// Show the UTC clock in the Time section.
     show_utc: bool,
@@ -956,9 +1039,6 @@ pub struct TrayzersApp {
     slice_bands: HashMap<String, (SliceBandKey, SliceBands)>,
     /// foF2 anomaly maps for the layers that are on, likewise.
     anom: Option<(AnomKey, u64, Arc<Anomalies>)>,
-    /// The further GloTEC map drawn: the feed generation and layer it is of.
-    glotec_extra: Option<(u64, realtime::GlotecLayer, Arc<realtime::LatLonGrid>)>,
-    wamipe_extra: Option<(u64, realtime::GlotecLayer, Arc<realtime::LatLonGrid>)>,
     models2: crate::models2::State,
     ray_maps: raytraces::map::State,
     slice_curved: bool,
@@ -979,7 +1059,7 @@ pub struct TrayzersApp {
     slice_terrain_a: bool,
     slice_terrain_b: bool,
     slice_borders: bool,
-    slice_search: String,
+    slice_search: layer_picker::Search,
     /// Station B's terrain profile, by what it was loaded for.
     slice_b_terrain: Option<(String, Option<Arc<TerrainResult>>)>,
     /// User zoom, pan and rotation of the slice drawing.
@@ -1151,6 +1231,10 @@ impl TrayzersApp {
                 .clamp(MIN_RADIUS_DEG, MAX_RADIUS_DEG),
             panel_open: startup.panel_open.unwrap_or(true),
             layers: startup.layers.unwrap_or_default(),
+            raster_picker: Default::default(),
+            algebra: Default::default(),
+            map_rasters: Default::default(),
+            raster_density: Default::default(),
             clock: startup.clock.unwrap_or(ClockMode::Both),
             show_utc: !matches!(startup.clock, Some(ClockMode::Local)),
             station_clocks: {
@@ -1207,8 +1291,6 @@ impl TrayzersApp {
             iono_maps_generation: 0,
             slice_bands: HashMap::new(),
             anom: None,
-            glotec_extra: None,
-            wamipe_extra: None,
             models2: {
                 let mut m = crate::models2::State::default();
                 m.pending = !startup.models2.is_empty();
@@ -1257,14 +1339,14 @@ impl TrayzersApp {
             slice_extra: Vec::new(),
             slice_heights: Vec::new(),
             slice_soil: false,
-            slice_soil_source: slice::SoilSource::Ecmwf,
+            slice_soil_source: slice::SoilSource::Combined,
             slice_mirror_hops: true,
             raytraces: raytraces::State::default(),
             slice_density: density::State::default(),
             slice_terrain_a: true,
             slice_terrain_b: true,
             slice_borders: false,
-            slice_search: String::new(),
+            slice_search: Default::default(),
             slice_b_terrain: None,
             slice_view: slice::SliceTransform::default(),
             slice_surface: None,
@@ -1656,9 +1738,8 @@ impl TrayzersApp {
             self.slice_open = true;
             self.location_notice = Some(format!("Station B: {}.", entry.name));
         }
-        if entry.terrain_file.is_none() {
-            self.request_terrain(&entry.id);
-        }
+        // Refresh old whole-metre profiles in the background on selection.
+        self.request_terrain(&entry.id);
     }
 
     /// Centre of the location picked for station `slot`.
@@ -1714,32 +1795,33 @@ impl TrayzersApp {
             .unwrap_or(self.unsaved_height_m)
     }
 
-    /// Station A's antenna gain towards each terrain azimuth step at
-    /// elevation `el_deg`, when a placement is selected and solved.
-    fn station_a_gain_ring(&self, el_deg: f64) -> Option<Arc<Vec<f32>>> {
-        let pl = self.station_placement(0)?;
-        let pat = library::placement_pattern(&pl, &self.antennas, self.station_ground(0))?;
-        let cut = pat.azimuth_cut(el_deg.max(pat.el_min_deg as f64));
-        let n = cut.len();
-        if n == 0 {
-            return None;
-        }
-        Some(Arc::new(
-            (0..terrain::N_AZ)
-                .map(|i| {
-                    let az = i as f64 * terrain::AZ_STEP_DEG;
-                    let phi = (pl.azimuth_deg - az).rem_euclid(360.0);
-                    cut[(phi / 360.0 * n as f64).round() as usize % n]
-                })
-                .collect(),
-        ))
+    fn station_a_ring_antenna(
+        &self,
+    ) -> Option<(Arc<crate::antenna::Pattern>, crate::locations::Placement)> {
+        let placement = self.station_placement(0)?;
+        // Checking menu availability alone should not start a ground solve.
+        let ground = match self.ring_color {
+            RingColor::Gain(_) => self.station_ground(0),
+            _ => None,
+        };
+        let pattern = library::placement_pattern(&placement, &self.antennas, ground)?;
+        (!pattern.is_isotropic()).then_some((pattern, placement))
     }
 
     /// The scale the terrain ring is coloured by.
     fn ring_scale(&self, t: &TerrainResult) -> RingScale {
-        let gain = (self.ring_color == RingColor::Gain)
-            .then(|| self.station_a_gain_ring(self.takeoff_min_deg as f64))
-            .flatten();
+        let gain = match self.ring_color {
+            RingColor::Gain(mode) => self.station_a_ring_antenna().map(|(pattern, placement)| {
+                terrain_gain_ring(
+                    mode,
+                    &pattern,
+                    &placement,
+                    &t.horizon_angle_deg,
+                    self.takeoff_min_deg,
+                )
+            }),
+            _ => None,
+        };
         RingScale::with(t, self.ring_color, self.takeoff_min_deg, gain)
     }
 
@@ -1946,7 +2028,7 @@ impl TrayzersApp {
         let Some(i) = self.locations.find_id(location_id) else {
             return;
         };
-        if self.locations.items()[i].terrain_file.is_some()
+        if self.locations.has_current_terrain(i)
             || self.terrain_job_for.as_deref() == Some(location_id)
             || self.terrain_queue.iter().any(|q| q == location_id)
         {
@@ -1965,13 +2047,13 @@ impl TrayzersApp {
                 continue;
             };
             let entry = &self.locations.items()[i];
-            if entry.terrain_file.is_some() {
+            if self.locations.has_current_terrain(i) {
                 continue;
             }
             // A profile kept for this place is used instead of a download.
             if let Some(t) = crate::cache::terrain(entry.center) {
                 let t = Arc::new(t.at_height(entry.antenna_height_m));
-                self.accept_terrain(t, None);
+                self.accept_terrain(t, Some(&id));
                 continue;
             }
             let ctx = self.ctx.clone();
@@ -1985,7 +2067,7 @@ impl TrayzersApp {
         while let Some((id, center, height)) = self.terrain_points.pop_front() {
             if let Some(t) = crate::cache::terrain(center) {
                 let t = Arc::new(t.at_height(height));
-                self.accept_terrain(t, Some(&id));
+                self.accept_terrain(t, Some(&format!("draft:{id}")));
                 continue;
             }
             let ctx = self.ctx.clone();
@@ -1995,22 +2077,33 @@ impl TrayzersApp {
         }
     }
 
-    /// Take a terrain profile, downloaded or from the cache: `staged_for`
-    /// names the moved location or the unsaved station it is kept aside
-    /// for; a saved location at its centre gets it; and it becomes the
-    /// map's when it is for the centre.
-    fn accept_terrain(&mut self, t: Arc<TerrainResult>, staged_for: Option<&str>) {
+    /// Save a finished profile with its requested station, or stage it for
+    /// a draft position. The map uses the profile at its centre.
+    fn accept_terrain(&mut self, t: Arc<TerrainResult>, job_for: Option<&str>) {
         if self
             .slice_target
             .is_some_and(|p| angular_distance(t.center, p) * EARTH_RADIUS_KM < 0.001)
         {
             self.slice_b_terrain = None;
         }
-        if let Some(id) = staged_for {
+        if let Some(id) = job_for.and_then(|key| key.strip_prefix("draft:")) {
             self.terrain_staged.insert(id.to_string(), Arc::clone(&t));
         }
-        if let Some(i) = self.locations.find_at(t.center) {
+        let saved = job_for
+            .and_then(|id| self.locations.find_id(id))
+            .filter(|&i| self.locations.items()[i].center == t.center)
+            .or_else(|| self.locations.find_at(t.center));
+        if let Some(i) = saved {
             let name = self.locations.items()[i].name.clone();
+            // An interrupted upgrade must not replace a more complete profile.
+            if t.tiles_missing > 0
+                && self.locations.load_terrain(i).is_some_and(|old| old.tiles_missing < t.tiles_missing)
+            {
+                self.location_notice = Some(format!(
+                    "Kept the saved terrain for {name} because the update was missing tiles."
+                ));
+                return;
+            }
             self.location_notice = Some(match self.locations.attach_terrain(i, &t) {
                 Ok(()) => format!("Terrain profile saved with {name}."),
                 Err(e) => format!("Could not save terrain profile for {name}: {e}"),
@@ -2102,6 +2195,7 @@ impl TrayzersApp {
             || self.library.point_cloud_importing()
             || !self.feeds_settled()
             || self.slice_density.sampling()
+            || self.raster_density.sampling()
             || self.models2.pending
             || self.models2.running.is_some()
             || [
@@ -2193,7 +2287,7 @@ impl TrayzersApp {
         ui.add_space(8.);
         ui.separator();
         ui.label(egui::RichText::new("Download cache").strong());
-        ui.small("Map tiles, terrain and elevation tiles, and the terrain profiles, soil and noise lookups of the places you have used, kept by H3 cell so that another point in the same cell needs no download. When the cache is over its limit, the files changed longest ago are deleted.");
+        ui.small("The cache holds map and elevation tiles, terrain profiles for individual stations, and soil and noise estimates shared within each H3 cell. When the cache exceeds its limit, the oldest files are deleted first.");
         if let Some(root) = crate::cache::root() {
             ui.small(format!("In {}", root.display()));
         }
@@ -2259,7 +2353,19 @@ impl TrayzersApp {
         egui::CollapsingHeader::new("Location search")
             .default_open(true)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.layers.search, "Highlight on the map");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.layers.search, "Highlight on the map");
+                    if ui
+                        .add_enabled(
+                            !self.search_text.is_empty() || self.search_found.is_some(),
+                            egui::Button::new("Clear").small(),
+                        )
+                        .clicked()
+                    {
+                        self.search_text.clear();
+                        self.search_found = None;
+                    }
+                });
                 let mut changed = false;
                 ui.horizontal(|ui| {
                     ui.label("Search by");
@@ -2277,40 +2383,24 @@ impl TrayzersApp {
                     self.search_text.clear();
                     self.search_found = None;
                 }
-                ui.horizontal(|ui| {
-                    changed |= ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.search_text)
-                                .hint_text(self.search_mode.hint())
-                                .desired_width(190.0),
-                        )
-                        .changed();
-                    if ui
-                        .add_enabled(
-                            !self.search_text.is_empty() || self.search_found.is_some(),
-                            egui::Button::new("Clear").small(),
-                        )
-                        .clicked()
-                    {
-                        self.search_text.clear();
-                        self.search_found = None;
-                    }
-                });
                 if self.search_mode == Mode::Place {
-                    // Matching cities and countries; a click highlights one.
-                    for hit in places::search_places(&self.search_text, 8) {
-                        let selected = self.search_found.as_ref() == Some(&hit);
-                        if ui.selectable_label(selected, &hit.label).clicked() {
-                            self.search_found = Some(hit);
-                            self.layers.search = true;
-                        }
+                    if let Some(hit) = library::place_picker(
+                        ui,
+                        ui.scope_id().with("place_picker"),
+                        &mut self.search_text,
+                        self.search_found.as_ref(),
+                    ) {
+                        self.search_found = Some(hit);
+                        self.layers.search = true;
                     }
-                    if !self.search_text.trim().is_empty()
-                        && places::search_places(&self.search_text, 1).is_empty()
-                    {
-                        ui.small("No city or country matches.");
-                    }
-                } else if changed {
+                } else if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search_text)
+                            .hint_text(self.search_mode.hint())
+                            .desired_width(190.0),
+                    )
+                    .changed()
+                {
                     self.search_found = places::parse(self.search_mode, &self.search_text);
                     if self.search_found.is_some() {
                         self.layers.search = true;
@@ -2582,7 +2672,7 @@ impl TrayzersApp {
                 }
             });
             let current = self.stations[slot].as_ref().map(|p| p.location.clone());
-            if let Some(id) = library::picker(
+            if let Some(id) = library::location_picker(
                 ui,
                 ui.scope_id().with(("station_picker", slot)),
                 &mut self.station_query[slot],
@@ -2748,9 +2838,6 @@ impl TrayzersApp {
                         entered = parsed.map(|p| (slot, p));
                     }
                 });
-                if slot == 0 {
-                    ui.small("Or pick a saved location above, or right-click the map.");
-                }
             }
         }
         ui.horizontal(|ui| {
@@ -2847,7 +2934,7 @@ impl TrayzersApp {
     /// One line per enabled live layer whose feed has no data yet (fetching,
     /// failed or not started), for the map's corner.
     fn feed_notices(&self) -> Vec<String> {
-        let l = &self.layers;
+        let l = self.raster_dependencies();
         let mut v = Vec::new();
         let mut add =
             |on: bool, name: &str, st: (Option<Duration>, Option<String>, bool), has_data: bool| {
@@ -3072,7 +3159,7 @@ impl TrayzersApp {
         }
     }
 
-    /// The clocks that are switched on, always shown above the sections.
+    /// Show the selected UTC and station clocks.
     fn time_readouts(&mut self, ui: &mut egui::Ui) {
         use crate::clocks::{self, Zone};
         let now = Utc::now();
@@ -3119,8 +3206,7 @@ impl TrayzersApp {
         }
     }
 
-    /// The Time section: which clocks to show.
-    fn time_section(&mut self, ui: &mut egui::Ui) {
+    fn time_switches(&mut self, ui: &mut egui::Ui) {
         use crate::clocks::Kind;
         ui.checkbox(&mut self.show_utc, "UTC");
         let has_b = self.slice_target.is_some();
@@ -3157,14 +3243,14 @@ impl TrayzersApp {
                 }
             });
         });
-        self.time_readouts(ui);
         ui.separator();
 
         let open = PANEL_GROUPS_OPEN;
         let top = |name: &str| egui::CollapsingHeader::new(egui::RichText::new(name).strong().size(15.0));
-        top("Time")
-            .default_open(true)
-            .show(ui, |ui| self.time_section(ui));
+        top("Time").default_open(true).show(ui, |ui| {
+            self.time_readouts(ui);
+            ui.collapsing("Clocks to show", |ui| self.time_switches(ui));
+        });
 
         top("Stations")
             .default_open(true)
@@ -3191,18 +3277,9 @@ impl TrayzersApp {
         top("Timeseries")
             .default_open(open)
             .show(ui, |ui| self.space_weather_section(ui));
-
-        ui.add_space(6.0);
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.small("Basemap: Natural Earth I (public domain)");
-            ui.small("Boundaries and land mask: Natural Earth 1:50m");
-            ui.small("Field: WMM2025, NOAA NCEI");
-            ui.small("Terrain: Mapzen / AWS Open Data terrain tiles");
-            ui.small("Time zones: tzf-rs / timezone-boundary-builder");
-        });
     }
 
-    /// Everything drawn on the map: search, grids, base layers, terrain, sun,
+    /// Map views and layers: search, grids, base layers, terrain, sun,
     /// geomagnetic, propagation, realtime spots and the raster layers.
     fn map_layers_section(&mut self, ui: &mut egui::Ui, open: bool) {
         self.search_section(ui);
@@ -3217,11 +3294,10 @@ impl TrayzersApp {
                 ui.checkbox(&mut l.maidenhead, "Maidenhead grid");
             });
 
-        let tiles = &self.tiles;
-        egui::CollapsingHeader::new("Map")
+        egui::CollapsingHeader::new("Views")
             .default_open(open)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.interactive, "Interactive Mode").on_hover_text(
+                ui.checkbox(&mut self.interactive, "Interactive view").on_hover_text(
                     "Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom",
                 );
                 ui.checkbox(&mut self.location_view, "Location view").on_hover_text(
@@ -3230,6 +3306,12 @@ impl TrayzersApp {
                 if self.interactive || self.location_view {
                     ui.small("Drag the tab under a view to put the views in another order.");
                 }
+            });
+
+        let tiles = &self.tiles;
+        egui::CollapsingHeader::new("Map")
+            .default_open(open)
+            .show(ui, |ui| {
                 ui.checkbox(&mut l.land_sea, "Land / sea mask")
                     .on_hover_text(
                         "Salt water gives much lower reflection loss at intermediate hop points",
@@ -3306,7 +3388,7 @@ impl TrayzersApp {
         egui::CollapsingHeader::new("Realtime propagation")
             .default_open(open)
             .show(ui, |ui| {
-                Self::spots_ui(ui, &mut self.spot_cfg, &self.spots, &self.spot_paths);
+                Self::spots_ui(ui, &mut self.spot_cfg);
                 ui.separator();
                 self.ionosonde_ui(ui);
             });
@@ -3342,13 +3424,20 @@ impl TrayzersApp {
                     }
                 });
         });
-        self.slice_layers_ui(ui);
+        let (az_deg, max_km) = self.slice_path();
+        let section = raytraces::Section { center: self.center, az_deg, max_km };
+        ui.add_space(4.0);
+        ui.strong("2D Raytracing");
+        self.slice_raytracing_ui(ui, section);
+        ui.add_space(4.0);
+        ui.strong("Slice layers");
+        self.slice_layers_ui(ui, section);
     }
 
     /// True once every enabled feed has completed at least one fetch attempt.
     fn feeds_settled(&self) -> bool {
         self.sync_feeds();
-        let l = &self.layers;
+        let l = self.raster_dependencies();
         let model_on = self.model.active() || !self.slice_heights.is_empty();
         let done = |age: Option<Duration>, fetching: bool| age.is_some() && !fetching;
         let ok = |on: bool, st: (Option<Duration>, Option<String>, bool)| !on || done(st.0, st.2);
@@ -3362,7 +3451,7 @@ impl TrayzersApp {
         ) && ok(
             l.soil_moisture
                 || self.slice_l.soil_moisture
-                || self.slice_soil
+                || (self.slice_soil && self.slice_soil_source == slice::SoilSource::Combined)
                 || m2.wants(|i| i.soil_moisture()),
             self.feeds.soil_moisture.status(),
         ) && ok(
@@ -3409,14 +3498,7 @@ impl TrayzersApp {
         f.indices.set_enabled(true);
     }
 
-    /// What the slice shows. Its switches are its own: nothing here follows
-    /// the map's layers, and nothing on the map follows these.
-    fn slice_layers_ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ionomodel::{config_label, layer_source_hint, layer_support};
-        ui.add_space(4.0);
-        ui.strong("Slice layers");
-        let (az_deg, max_km) = self.slice_path();
-        let section = raytraces::Section { center: self.center, az_deg, max_km };
+    fn slice_raytracing_ui(&mut self, ui: &mut egui::Ui, section: raytraces::Section) {
         let profiles = self.wamipe_profiles();
         if let Some(request) = self.raytraces.editor_ui(
             ui,
@@ -3443,306 +3525,151 @@ impl TrayzersApp {
             let sites = request.sites([a, b.as_deref()], antennas, |slot| self.ray_noise(slot));
             self.raytraces.start(request, drivers, env, ground, sites);
             self.slice_open = true;
-            self.slice_search.clear();
             ui.ctx().request_repaint();
         }
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.slice_search)
-                    .desired_width(210.0)
-                    .hint_text("Search layers or sources"),
-            );
-            if !self.slice_search.is_empty() && ui.small_button("×").clicked() {
-                self.slice_search.clear();
-            }
-        });
-        let search = self.slice_search.to_lowercase();
-        let matches = |name: &str| {
-            let text = name.to_lowercase();
-            search.split_whitespace().all(|w| text.contains(w))
-        };
-        // Both lists use the same switches, including rows hidden by the search.
-        let initial_layers = self.slice_l;
-        let l = &mut self.slice_l;
-        let mut flags = [
-            ("Path midpoints", &mut self.slice_midpoints),
-            ("Distance tick marks", &mut l.rings),
-            ("Day / night terminator", &mut l.day_night),
-            ("Land / sea", &mut l.land_sea),
-            ("Hop ranges", &mut l.hops),
-            ("Hops cleared of terrain only", &mut l.hops_terrain),
-            ("Terminators at height", &mut l.alt_terminators),
-            ("Terrain at A", &mut self.slice_terrain_a),
-            ("Terrain at B", &mut self.slice_terrain_b),
-            ("Take-off/RX angle threshold", &mut l.takeoff),
-            ("Ionosondes", &mut l.ionosondes),
-            ("Border crossings", &mut self.slice_borders),
-            ("Latitude crossings", &mut l.latitude),
-            ("Longitude crossings", &mut l.longitude),
-            ("Maidenhead crossings", &mut l.maidenhead),
-            ("Solar zenith angle", &mut l.solar_zenith),
-            ("Geomagnetic latitude", &mut l.geomagnetic),
-            ("Magnetic local time", &mut l.mlt),
-            ("Conjugate point", &mut l.conjugate),
-            ("Magnetic dip", &mut l.dip),
-            ("Gyrofrequency", &mut l.gyro),
-            ("Propagation model hops", &mut self.slice_mirror_hops),
-        ];
-        let entries = crate::ionomodel::entries();
-        let sources = SliceLayer::ALL.map(|row| {
-            let layer = row.band();
-            let mut choices: Vec<_> = LayerSource::fixed_for(layer)
-                .into_iter()
-                .map(|(s, name, hint)| (s, name.to_owned(), hint))
-                .collect();
-            for e in &entries {
-                if layer_support(e.config.model, &e.config.values)[layer.index()] {
-                    for thickness in [true, false] {
-                        choices.push((
-                            LayerSource::Config {
-                                id: e.config.id.clone(),
-                                thickness,
-                            },
-                            config_label(&e.config),
-                            layer_source_hint(e.config.model),
-                        ));
-                    }
-                }
-            }
-            choices
-        });
-        let mut rasters: Vec<_> = Raster::all()
-            .into_iter()
-            .map(|r| {
-                let on = self.slice_extra.contains(&r) || r.is_on(&initial_layers);
-                (r, r.label(), on)
-            })
-            .collect();
-        let soil_label = "Path soil conductivity";
-        let mut active = Vec::new();
-        let mut shown = 0;
-        egui::ScrollArea::vertical().id_salt("slice_layers")
-            .min_scrolled_height(145.0).max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
-                shown += self.raytraces.rows_ui(ui, section, matches);
-                for layer in self.raytraces.visible(section) {
-                    active.push((layer.name.clone(), SliceRemove::Raytrace(layer.id, layer.color)));
-                }
-                if self.slice_density.row(ui, self.iono_configs.items(), matches, &mut self.slice_open) {
-                    shown += 1;
-                }
-                if let Some(name) = self.slice_density.active_label(self.iono_configs.items()) {
-                    active.push((name, SliceRemove::Density));
-                }
-                for row in SliceLayer::ALL {
-                    let i = row.index();
-                    let opts = &sources[i];
-                    let bands = || opts.iter().filter(|(s, _, _)| s.thickness());
-                    let src = &mut self.model.slice_layer_src[i];
-                    let on = &mut self.model.slice_layer_on[i];
-                    let name = format!("{} layer", row.label());
-                    let selected = |src: &Option<LayerSource>| bands()
-                        .find(|(s, _, _)| Some(s) == src.as_ref()).map(|(_, n, _)| n.as_str());
-                    if matches(&format!("{name} height and thickness")) ||
-                        bands().any(|(_, n, _)| matches(&format!("{name} {n} height and thickness"))) {
-                        shown += 1;
-                        ui.horizontal(|ui| {
-                            let available = bands().next().is_some();
-                            if ui.add_enabled(available, egui::Checkbox::new(on, &name))
-                                .on_disabled_hover_text("Save a compatible ionosphere model in the Library first.")
-                                .changed() && *on && src.is_none() {
-                                *src = bands().next().map(|(s, _, _)| s.clone());
-                            }
-                            egui::ComboBox::from_id_salt(("slice_layer_src", i))
-                                .width(177.0).truncate()
-                                .selected_text(selected(src).unwrap_or(if available { "Choose model…" } else { "No model" }))
-                                .show_ui(ui, |ui| {
-                                    for (s, n, hint) in bands() {
-                                        if ui.selectable_label(src.as_ref() == Some(s), n).on_hover_text(*hint).clicked() {
-                                            *src = Some(s.clone());
-                                            *on = true;
-                                        }
-                                    }
-                                });
-                        });
-                    }
-                    if *on {
-                        let status = match src {
-                            Some(LayerSource::Glotec { .. }) if self.feeds.glotec.data().is_none() => " (waiting for data)",
-                            Some(LayerSource::Wamipe { .. }) if profiles.as_ref().is_none_or(|p| p.now.is_none())
-                                || (row == SliceLayer::F && self.feeds.wamipe.data().is_none()) => " (waiting for data)",
-                            _ => "",
-                        };
-                        active.push((format!("{name} · {}{status}", selected(src).unwrap_or("Choose model")), SliceRemove::Band(i)));
-                    }
-                    for (s, n, hint) in opts.iter().filter(|(s, _, _)| !s.thickness()) {
-                        let label = format!("{name} height only · {n}");
-                        let key = (row, s.clone());
-                        let mut on = self.slice_heights.contains(&key);
-                        if matches(&label) {
-                            shown += 1;
-                            if ui.checkbox(&mut on, &label).on_hover_text(*hint).changed() {
-                                self.slice_heights.retain(|x| x != &key);
-                                if on { self.slice_heights.push(key.clone()); }
-                            }
-                        }
-                        if on { active.push((label, SliceRemove::Height(key))); }
-                    }
-                }
-                if matches(&format!("{soil_label} ECMWF SoilGrids 250 m land sea")) {
-                    shown += 1;
-                    ui.checkbox(&mut self.slice_soil, soil_label);
-                    egui::ComboBox::from_id_salt("slice_soil_source")
-                        .width(225.0).selected_text(self.slice_soil_source.label())
-                        .show_ui(ui, |ui| {
-                            for source in slice::SoilSource::ALL {
-                                if ui.selectable_value(&mut self.slice_soil_source, source, source.label()).clicked() {
-                                    self.slice_soil = true;
-                                }
-                            }
-                        }).response.on_hover_text("SoilGrids uses saved station and cached reflection samples within 30 km. Elsewhere it uses ECMWF, then average land. Hover over the strip to inspect the source.");
-                }
-                if self.slice_soil {
-                    active.push((format!("{soil_label} · {}", self.slice_soil_source.label()), SliceRemove::Soil));
-                }
-                for (i, (name, flag)) in flags.iter_mut().enumerate() {
-                    if matches(name) {
-                        shown += 1;
-                        let response = ui.checkbox(flag, *name);
-                        if name.starts_with("Terrain at") {
-                            response.on_hover_text("Ground profile and minimum clear angle when the station has terrain analysis.");
-                        } else if name.starts_with("Propagation") {
-                            response.on_hover_text("Show the estimated mirror hops for each propagation model on this path.");
-                        }
-                    }
-                    if **flag { active.push((name.to_string(), SliceRemove::Flag(i))); }
-                }
-                for (r, label, on) in &mut rasters {
-                    if matches(&format!("{} {}", label, r.category().label())) {
-                        shown += 1;
-                        ui.checkbox(on, label.as_str()).on_hover_text(r.hint());
-                    }
-                    if *on { active.push((label.clone(), SliceRemove::Raster(*r))); }
-                }
-                if shown == 0 { ui.small("No layer matches."); }
-            });
-        ui.small(format!("Enabled ({})", active.len()));
-        for (name, item) in active {
-            ui.horizontal(|ui| {
-                if ui
-                    .small_button("×")
-                    .on_hover_text(format!("Remove {name}"))
-                    .clicked()
-                {
-                    match item {
-                        SliceRemove::Raytrace(id, _) => self.raytraces.hide(id),
-                        SliceRemove::Density => self.slice_density.enabled = false,
-                        SliceRemove::Band(i) => self.model.slice_layer_on[i] = false,
-                        SliceRemove::Height(ref key) => self.slice_heights.retain(|x| x != key),
-                        SliceRemove::Soil => self.slice_soil = false,
-                        SliceRemove::Flag(i) => *flags[i].1 = false,
-                        SliceRemove::Raster(r) => {
-                            if let Some(x) = rasters.iter_mut().find(|x| x.0 == r) {
-                                x.2 = false;
-                            }
-                        }
-                    }
-                }
-                if let SliceRemove::Raytrace(_, color) = item {
-                    raytraces::swatch(ui, color, self.raytraces.color_by);
-                } else if let SliceRemove::Height(ref key) = item {
-                    if let Some(index) = self.slice_heights.iter().position(|x| x == key) {
-                        ui.colored_label(modelview::comparison_color(index), "━");
-                    }
-                }
-                ui.label(name);
-            });
-        }
-        for (r, _, on) in rasters {
-            if r.flag(&mut self.slice_l).is_none()
-                || matches!(r, Raster::AnomSwpcTec | Raster::AnomSwpcMuf)
-            {
-                if on != self.slice_extra.contains(&r) {
-                    if on {
-                        self.slice_extra.push(r);
-                    } else {
-                        self.slice_extra.retain(|x| *x != r);
-                    }
-                }
-            } else {
-                r.set(&mut self.slice_l, on);
-            }
+        self.raytraces.runs_ui(ui, section);
+    }
+
+    fn retry_raster(&self, r: Raster) {
+        match r {
+            Raster::Aurora => self.feeds.ovation.retry(),
+            Raster::Drap => self.feeds.drap.retry(),
+            Raster::SoilMoisture => self.feeds.soil_moisture.retry(),
+            Raster::Gim => self.feeds.gim.retry(),
+            Raster::Magnetic(k) => self.feeds.magnetic(k).retry(),
+            Raster::AnomSwpcTec | Raster::AnomSwpcMuf => self.feeds.wam_anomaly.retry(),
+            r if r.uses_glotec() => self.feeds.glotec.retry(),
+            r if r.uses_wamipe() => self.feeds.wamipe.retry(),
+            _ => {}
         }
     }
 
-    /// The one raster layer drawn, picked from every live, climatology and
-    /// anomaly map, with the options of the one picked below it.
-    fn raster_section(&mut self, ui: &mut egui::Ui) {
-        ui.small("One map at a time. The live maps are all kept up to date in the background, so a layer shows as soon as it is picked; the climatology is computed in the app from tables that ship with it.");
-        let all = Raster::all();
-        let current = all.iter().copied().find(|r| r.is_on(&self.layers));
-        let mut pick = current;
-        egui::ComboBox::from_id_salt("raster_layer")
-            .width(ui.available_width() - 8.0)
-            .height(520.0)
-            .selected_text(current.map_or("None".to_owned(), Raster::label))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut pick, None, "None");
-                let mut category = None;
-                for r in all.iter().copied() {
-                    if category != Some(r.category()) {
-                        category = Some(r.category());
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(r.category().label())
-                                .small()
-                                .strong()
-                                .color(r.category().color()),
-                        );
-                    }
-                    ui.selectable_value(&mut pick, Some(r), r.label())
-                        .on_hover_text(r.hint());
-                }
-            });
-        if pick != current {
-            for r in all.iter().copied() {
-                r.set(&mut self.layers, false);
-            }
-            if let Some(r) = pick {
+    fn select_raster(&mut self, choice: raster_picker::Choice) {
+        use raster_picker::Choice;
+        for r in Raster::all() {
+            r.set(&mut self.layers, false);
+        }
+        self.algebra.operation = None;
+        self.ray_maps.select(match choice {
+            Choice::Layer(Some(Raster::Raytrace(output))) => Some(output),
+            _ => None,
+        });
+        match choice {
+            Choice::Algebra(op) => self.algebra.operation = Some(op),
+            Choice::Layer(Some(r)) => {
                 r.set(&mut self.layers, true);
+                self.retry_raster(r);
             }
-            // A feed whose last request failed is asked again now.
-            match pick {
-                Some(Raster::Aurora) => self.feeds.ovation.retry(),
-                Some(Raster::Drap) => self.feeds.drap.retry(),
-                Some(Raster::SoilMoisture) => self.feeds.soil_moisture.retry(),
-                Some(Raster::Gim) => self.feeds.gim.retry(),
-                Some(Raster::Magnetic(k)) => self.feeds.magnetic(k).retry(),
-                Some(Raster::AnomSwpcTec | Raster::AnomSwpcMuf) => self.feeds.wam_anomaly.retry(),
-                Some(r) if r.uses_glotec() => self.feeds.glotec.retry(),
-                Some(r) if r.uses_wamipe() => self.feeds.wamipe.retry(),
-                _ => {}
-            }
+            Choice::Layer(None) => {}
         }
-        let Some(r) = pick else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.small("Category");
-            ui.label(
-                egui::RichText::new(r.category().label())
-                    .small()
-                    .strong()
-                    .color(r.category().color()),
-            );
-        });
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new("Layer options").strong());
-        ui.small(r.hint());
-        self.raster_options(ui, r);
     }
 
-    /// Status, legend and settings of the raster layer picked.
-    fn raster_options(&mut self, ui: &mut egui::Ui, r: Raster) {
+    /// Pick a single layer or an operation on several layers.
+    fn raster_section(&mut self, ui: &mut egui::Ui) {
+        use raster_picker::{Choice, Mode};
+        let mut all = Raster::all();
+        let active = self.ray_maps.current_output(self.center, self.tx_is_a).map(Raster::Raytrace);
+        let current = self.algebra.operation.map_or_else(
+            || Choice::Layer(active.or_else(|| all.iter().copied().find(|r| r.is_on(&self.layers)))),
+            Choice::Algebra,
+        );
+        all.extend(self.ray_maps.outputs(self.center, self.tx_is_a).map(Raster::Raytrace));
+        let picker = ui.scope(|ui| self.raster_picker.show(ui, &all, current, Mode::Main));
+        let pick = picker.inner;
+        if pick != current {
+            self.select_raster(pick);
+        }
+        let r = match pick {
+            Choice::Algebra(op) => return self.algebra_controls(ui, op, &all),
+            Choice::Layer(None) => return,
+            Choice::Layer(Some(r)) => r,
+        };
+        if let Some(valid) = self.raster_valid_time(r) {
+            ui.small(format!("Valid time  {valid}"));
+        }
+        picker.response.on_hover_ui(|ui| self.raster_details(ui, r));
+        ui.add_space(4.0);
+        ui.strong("Layer options");
+        let unit = match r {
+            Raster::Density(source) => self.density_options(ui, source, false),
+            Raster::ClimNoiseAtmos | Raster::ClimNoiseTotal => {
+                ui.horizontal(|ui| {
+                    ui.label("Noise frequency");
+                    ui.add(
+                        egui::DragValue::new(&mut self.model.f_mhz)
+                            .speed(0.05)
+                            .range(0.1..=60.0)
+                            .suffix(" MHz")
+                            .max_decimals(3),
+                    );
+                });
+                if r == Raster::ClimNoiseTotal {
+                    ui.horizontal(|ui| {
+                        ui.label("Man-made noise");
+                        egui::ComboBox::from_id_salt("clim_noise_env")
+                            .selected_text(self.model.noise.label())
+                            .show_ui(ui, |ui| {
+                                for n in NoiseEnv::ALL {
+                                    ui.selectable_value(&mut self.model.noise, n, n.label());
+                                }
+                            });
+                    });
+                }
+                "dB"
+            }
+            _ => raster_picker::units(r).unwrap_or(""),
+        };
+        if let Raster::Raytrace(output) = r {
+            self.map_rasters.ray_options(ui, output, unit, &mut self.ray_maps);
+            return;
+        }
+        self.map_rasters.options(ui, pick, unit);
+        if let Some(scale) = self.map_rasters.single_scale(r) {
+            scale.legend(ui, unit);
+        }
+    }
+
+    /// The epoch of the plotted grid, independent of the last fetch or model run time.
+    fn raster_valid_time(&self, r: Raster) -> Option<String> {
+        use chrono::DateTime;
+        use Raster::*;
+        let time = match r {
+            Aurora => DateTime::from_timestamp(self.feeds.ovation.data()?.valid?, 0)?,
+            Drap => {
+                let d = self.feeds.drap.data()?;
+                let stamp = d.valid.trim();
+                // D-RAP already supplies a UTC date and time in its product header.
+                return (!stamp.is_empty()).then(|| stamp.to_owned());
+            }
+            SoilMoisture => self.feeds.soil_moisture.data()?.valid(),
+            Tec | Fof2 | Glotec(_) | AnomGlotecCcir | AnomGlotecUrsi => {
+                let g = self.feeds.glotec.data()?;
+                let epoch = g.valid.or_else(|| realtime::parse_time_tag(&g.time))?;
+                DateTime::from_timestamp(epoch, 0)?
+            }
+            Gim => {
+                let maps = self.feeds.gim.data()?;
+                let i = maps.index_for_time_of_day(Utc::now().timestamp())?;
+                DateTime::from_timestamp(maps.epochs[i], 0)?
+            }
+            WamipeTec | WamipeFof2 | Wamipe(_) | AnomWamipeCcir | AnomWamipeUrsi => {
+                self.wamipe_now()?.valid?
+            }
+            WamProfile(_) => self.wamipe_profiles()?.now.as_ref()?.valid,
+            Density(source) => self.density_time(source)?,
+            Raytrace(output) => self.ray_maps.valid(output)?,
+            Magnetic(k) => self.feeds.magnetic(k).data()?.valid,
+            AnomSwpcTec | AnomSwpcMuf => self.feeds.wam_anomaly.data()?.valid,
+            Model(k) => self.config_drivers(&k.entry()?.config).time,
+            ClimCcir | ClimUrsi | ClimFoes | ClimNoiseAtmos | ClimNoiseTotal => return None,
+        };
+        Some(time.format("%Y-%m-%d %H:%M UTC").to_string())
+    }
+
+    /// Only show feed details and scale descriptions on hover over the picker.
+    fn raster_details(&self, ui: &mut egui::Ui, r: Raster) {
+        ui.strong(egui::RichText::new(r.category().label()).color(r.category().color()));
+        ui.small(r.hint());
         fn feed_line(ui: &mut egui::Ui, st: (Option<Duration>, Option<String>, bool), stamp: &str, every: Duration) {
             let pace = if every.as_secs() >= 3600 {
                 format!("refreshed every {} h", every.as_secs() / 3600)
@@ -3752,7 +3679,8 @@ impl TrayzersApp {
             let text = match st {
                 (_, Some(e), _) => format!("error: {e}"),
                 (Some(a), None, f) => format!(
-                    "{stamp} · fetched {} min ago{} · {pace}",
+                    "{stamp}{}fetched {} min ago{} · {pace}",
+                    if stamp.is_empty() { "" } else { " · " },
                     a.as_secs() / 60,
                     if f { ", refreshing" } else { "" }
                 ),
@@ -3761,13 +3689,7 @@ impl TrayzersApp {
             ui.small(text);
         }
         let glotec_line = |ui: &mut egui::Ui, s: &Self| {
-            let stamp = s
-                .feeds
-                .glotec
-                .data()
-                .map(|d| format!("valid {}", d.time))
-                .unwrap_or_default();
-            feed_line(ui, s.feeds.glotec.status(), &stamp, s.feeds.glotec.interval);
+            feed_line(ui, s.feeds.glotec.status(), "", s.feeds.glotec.interval);
         };
         let wamipe_line = |ui: &mut egui::Ui, s: &Self| {
             let too_old = |f: &IonoFile| {
@@ -3776,11 +3698,7 @@ impl TrayzersApp {
             };
             let stamp = match s.feeds.wamipe.data() {
                 Some(w) => format!(
-                    "{} · {} · {} · {} of 24 hours today{}{}",
-                    w.now
-                        .valid
-                        .map(|v| format!("valid {} UT", v.format("%d %b %H:%M")))
-                        .unwrap_or_default(),
+                    "{} · {} · {} of 24 hours today{}{}",
                     w.now_label,
                     w.source,
                     w.hours.len(),
@@ -3800,6 +3718,12 @@ impl TrayzersApp {
             feed_line(ui, s.feeds.wamipe.status(), &stamp, s.feeds.wamipe.interval);
         };
         match r {
+            Raster::Density(_) => {}
+            Raster::Raytrace(output) => {
+                if let Some(details) = self.ray_maps.details(output) {
+                    ui.small(details);
+                }
+            }
             Raster::Aurora => {
                 let stamp = self
                     .feeds
@@ -3815,7 +3739,7 @@ impl TrayzersApp {
                     .feeds
                     .drap
                     .data()
-                    .map(|d| format!("valid {} · {}", d.valid, d.xray_message))
+                    .map(|d| d.xray_message.clone())
                     .unwrap_or_default();
                 feed_line(ui, self.feeds.drap.status(), &stamp, self.feeds.drap.interval);
                 ui.small(Colormap::Absorption.legend());
@@ -3825,7 +3749,7 @@ impl TrayzersApp {
                     .feeds
                     .soil_moisture
                     .data()
-                    .map(|d| d.stamp())
+                    .map(|d| format!("run {} UTC +{} h", d.init.format("%-d %b %H"), d.step_h))
                     .unwrap_or_default();
                 feed_line(
                     ui,
@@ -3865,25 +3789,14 @@ impl TrayzersApp {
                 ui.small("Where GloTEC has few measurements (its quality flag is low, mostly over the oceans) the map is its background model.");
             }
             Raster::Gim => {
-                let now_ts = Utc::now().timestamp();
-                let stamp = self
-                    .feeds
-                    .gim
-                    .data()
-                    .and_then(|m| {
-                        m.index_for_time_of_day(now_ts).map(|i| {
-                            format!(
-                                "{} · shell {:.0} km · map {} UT · {}",
-                                m.description,
-                                m.height_km,
-                                chrono::DateTime::<Utc>::from_timestamp(m.epochs[i], 0)
-                                    .map(|d| d.format("%d %b %H:%M").to_string())
-                                    .unwrap_or_default(),
-                                m.source.rsplit('/').next().unwrap_or("")
-                            )
-                        })
-                    })
-                    .unwrap_or_default();
+                let stamp = self.feeds.gim.data().map(|m| {
+                    format!(
+                        "{} · shell {:.0} km · {}",
+                        m.description,
+                        m.height_km,
+                        m.source.rsplit('/').next().unwrap_or("")
+                    )
+                }).unwrap_or_default();
                 feed_line(ui, self.feeds.gim.status(), &stamp, self.feeds.gim.interval);
                 ui.small(Colormap::Tec.legend());
             }
@@ -3909,9 +3822,7 @@ impl TrayzersApp {
                     .and_then(|p| {
                         p.now
                             .as_ref()
-                            .map(|n| {
-                                format!("valid {} UT ({})", n.valid.format("%d %b %H:%M"), n.label)
-                            })
+                            .map(|n| n.label.clone())
                             .or_else(|| p.notes.first().cloned())
                     })
                     .unwrap_or_else(|| "no profile yet".into());
@@ -3924,16 +3835,14 @@ impl TrayzersApp {
                 ui.small(k.legend());
             }
             Raster::Model(k) => {
-                match (k.entry(), self.model_maps(k.slot)) {
-                    (Some(e), Some((_, m))) if (k.out as usize) < m.scales.len() => {
+                match (k.entry(), self.iono_maps.get(&k.slot)) {
+                    (Some(e), Some((_, _, _, m))) if (k.out as usize) < m.scales.len() => {
                         if e.config.snapshot_time().is_some() {
                             ui.small(&m.note);
                         } else {
-                            let d = self.model_drivers();
                             ui.small(format!(
-                                "Computed here by the Rust rewrite of {} for {} UT, with the options of the Library config \"{}\". {} Nothing is downloaded for it.",
+                                "Computed here by the Rust rewrite of {} with the options of the Library config \"{}\". {} Nothing is downloaded for it.",
                                 e.config.model.label(),
-                                d.time.format("%d %b %H:%M"),
                                 e.config.name,
                                 m.note
                             ));
@@ -3951,8 +3860,7 @@ impl TrayzersApp {
                     .data()
                     .map(|m| {
                         format!(
-                            "valid {} UT · {} · largest {:.0} {}",
-                            m.valid.format("%d %b %H:%M"),
+                            "{} · largest {:.0} {}",
                             m.source,
                             m.max,
                             k.unit()
@@ -4001,28 +3909,8 @@ impl TrayzersApp {
                 });
             }
             Raster::ClimNoiseAtmos | Raster::ClimNoiseTotal => {
-                ui.horizontal(|ui| {
-                    ui.label("Noise frequency");
-                    ui.add(
-                        egui::DragValue::new(&mut self.model.f_mhz)
-                            .speed(0.05)
-                            .range(0.1..=60.0)
-                            .suffix(" MHz")
-                            .max_decimals(3),
-                    );
-                });
                 let f = self.model.f_mhz;
                 if r == Raster::ClimNoiseTotal {
-                    ui.horizontal(|ui| {
-                        ui.label("Man-made noise");
-                        egui::ComboBox::from_id_salt("clim_noise_env")
-                            .selected_text(self.model.noise.label())
-                            .show_ui(ui, |ui| {
-                                for n in NoiseEnv::ALL {
-                                    ui.selectable_value(&mut self.model.noise, n, n.label());
-                                }
-                            });
-                    });
                     let env = self.model.noise;
                     ui.small(format!(
                         "ITU-R P.372 at {f:.1} MHz: man-made ({}) {:.0} dB, galactic {:.0} dB above kT₀. These two are formulas, the same at every point, added to the atmospheric noise as power.",
@@ -4074,8 +3962,7 @@ impl TrayzersApp {
                 let data = self.feeds.wam_anomaly.data();
                 let stamp = match &data {
                     Some(a) => format!(
-                        "valid {} UT · {}, started {} UT",
-                        a.valid.format("%d %b %H:%M"),
+                        "{}, started {} UT",
                         a.run,
                         a.init.format("%d %b %H:%M")
                     ),
@@ -4190,7 +4077,6 @@ impl TrayzersApp {
             ui.checkbox(&mut c.r5, "R5: 5-day mean sunspot number")
                 .on_hover_text("Mean of the SWPC daily sunspot number over the last 5 days, a day-to-day guide to conditions; drawn on the sunspot chart.");
         });
-        ui.small("Data: NOAA SWPC, GFZ, Kyoto WDC, SILSO");
     }
 
     fn station_b_terrain(&self) -> Option<Arc<TerrainResult>> {
@@ -4254,8 +4140,7 @@ impl TrayzersApp {
         if g != self.terrain_job_gen {
             self.terrain_job_gen = g;
             if let Some(t) = self.terrain_job.result() {
-                // Kept for any point in the same H3 cell, then the cache
-                // is brought back under its limit.
+                // Cache the profile for this position, then enforce the size limit.
                 {
                     let t = Arc::clone(&t);
                     let ctx = self.ctx.clone();
@@ -4264,12 +4149,8 @@ impl TrayzersApp {
                         crate::cache::check(move || ctx.request_repaint());
                     });
                 }
-                let staged = self
-                    .terrain_job_for
-                    .as_deref()
-                    .and_then(|k| k.strip_prefix("draft:"))
-                    .map(str::to_owned);
-                self.accept_terrain(t, staged.as_deref());
+                let job_for = self.terrain_job_for.clone();
+                self.accept_terrain(t, job_for.as_deref());
             }
         }
         // A failed or cancelled download bumps no generation: move on anyway.
@@ -4351,8 +4232,11 @@ impl TrayzersApp {
             .on_hover_text("Terrain silhouette around the outside of the map: the 0° horizon is a circle and the obstruction angle rises outward.");
         ui.checkbox(&mut self.layers.horizon, "Show horizon lines")
             .on_hover_text("Grey rings marking angular-elevation steps in the horizon band.");
-        ui.checkbox(&mut self.layers.takeoff, "Show blocks on map")
-            .on_hover_text("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does.");
+        ui.checkbox(
+            &mut self.layers.takeoff,
+            "Show blocked azimuths for angle threshold",
+        )
+        .on_hover_text("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does.");
         ui.label("Take-off/RX angle threshold");
         ui.add(
             egui::Slider::new(&mut self.takeoff_min_deg, 0.0..=90.0)
@@ -4360,26 +4244,8 @@ impl TrayzersApp {
                 .fixed_decimals(1),
         )
         .on_hover_text("The lowest elevation angle station A needs to send or receive at.");
-        let has_placement = self.station_placement(0).is_some();
-        if self.ring_color == RingColor::Gain && !has_placement {
-            self.ring_color = RingColor::AngularElevation;
-        }
-        ui.horizontal(|ui| {
-            ui.label("Colour by");
-            egui::ComboBox::from_id_salt("ring_color")
-                .selected_text(self.ring_color.label())
-                .show_ui(ui, |ui| {
-                    for m in RingColor::ALL {
-                        ui.selectable_value(&mut self.ring_color, m, m.label());
-                    }
-                    if has_placement {
-                        ui.selectable_value(&mut self.ring_color, RingColor::Gain, RingColor::Gain.label())
-                            .on_hover_text("Gain of station A's antenna towards each azimuth, at the threshold angle");
-                    }
-                    ui.selectable_value(&mut self.ring_color, RingColor::Accessible, RingColor::Accessible.label())
-                        .on_hover_text("Green where the threshold angle clears the terrain at that azimuth, red where the terrain is at or above it");
-                });
-        });
+        let has_antenna = self.station_a_ring_antenna().is_some();
+        terrain_color_picker(ui, &mut self.ring_color, has_antenna);
         // Colour legend for the selected mode.
         let scale = self.ring_scale(&t);
         let (bar, _) = ui.allocate_exact_size(
@@ -4410,37 +4276,6 @@ impl TrayzersApp {
                 scale.format(scale.hi)
             ));
         }
-
-        let zooms: Vec<String> = t.zooms.iter().map(|z| z.to_string()).collect();
-        ui.small(format!(
-            "Station A at {}°, {}°, ground {:.0} m, antenna {} m above it ({:.0} m ASL), tiles z{} ({} missing of {})",
-            layers::fmt_deg(t.center.lat),
-            layers::fmt_deg(t.center.lon),
-            t.ground_m,
-            layers::fmt_deg(t.height_agl_m),
-            t.antenna_asl_m(),
-            zooms.join("/"),
-            t.tiles_missing,
-            t.tiles_total
-        ));
-        let (mut hmin, mut hmax, mut sum) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32);
-        let mut hits = 0usize;
-        for i in 0..terrain::N_AZ {
-            let a = t.horizon_angle_deg[i];
-            hmin = hmin.min(a);
-            hmax = hmax.max(a);
-            sum += a;
-            if t.hit_km[i].is_finite() {
-                hits += 1;
-            }
-        }
-        ui.small(format!(
-            "Horizon angle: min {:+.2}°, mean {:+.2}°, max {:+.2}°. 0° ray hits land on {:.0}% of azimuths.",
-            hmin,
-            sum / terrain::N_AZ as f32,
-            hmax,
-            100.0 * hits as f32 / terrain::N_AZ as f32
-        ));
     }
 
     /// Ensure the pixel grid and composite texture match the current view.
@@ -4458,7 +4293,7 @@ impl TrayzersApp {
     /// climatology's R12. Recomputed when a live map or R12 changes.
     fn anomaly_grids(&mut self) -> Option<(u64, Arc<Anomalies>)> {
         // The maps of the map view and of the slice together.
-        let (m, sl) = (self.layers, self.slice_l);
+        let (m, sl) = (self.raster_dependencies(), self.slice_l);
         let l = &Layers {
             anom_glotec_ccir: m.anom_glotec_ccir || sl.anom_glotec_ccir,
             anom_glotec_ursi: m.anom_glotec_ursi || sl.anom_glotec_ursi,
@@ -4820,7 +4655,7 @@ impl TrayzersApp {
     /// that changes when they do.
     fn climatology_grids(&mut self) -> Option<(u64, Arc<crate::climatology::Grids>)> {
         // The maps of the map view and of the slice together.
-        let (m, sl) = (self.layers, self.slice_l);
+        let (m, sl) = (self.raster_dependencies(), self.slice_l);
         let l = &Layers {
             clim_ccir: m.clim_ccir || sl.clim_ccir,
             clim_ursi: m.clim_ursi || sl.clim_ursi,
@@ -4926,13 +4761,10 @@ impl TrayzersApp {
             self.grid_key[slot] = Some(grid_key.clone());
         }
         self.refresh_terrain_result();
-        let clim = self.climatology_grids();
-        let model_map = self.layers.model.and_then(|k| {
-            let (generation, maps) = self.model_maps(k.slot)?;
-            let scale = maps.scales.get(k.out as usize)?.0;
-            Some((k, generation, maps, scale))
-        });
-        let anom = self.anomaly_grids();
+        let now = Utc::now();
+        self.sync_feeds();
+        self.prepare_map_rasters(now);
+        self.map_rasters.histogram.update(ctx, self.algebra.h3_level);
         let grid = self.grid[slot].as_ref().expect("grid computed above");
 
         // OSM: decide a zoom and request what is missing.
@@ -4949,251 +4781,25 @@ impl TrayzersApp {
             None
         };
 
-        let now = Utc::now();
         let night_bucket = self.layers.day_night.then(|| now.timestamp() / 30);
-
-        // Real-time overlays: hold the grids while composing.
-        self.sync_feeds();
-        let l = &self.layers;
-        let ovation = l.aurora.then(|| self.feeds.ovation.data()).flatten();
-        let drap = l.drap.then(|| self.feeds.drap.data()).flatten();
-        let soil_moisture = l
-            .soil_moisture
-            .then(|| self.feeds.soil_moisture.data())
-            .flatten();
-        let glotec = l.wants_glotec().then(|| self.feeds.glotec.data()).flatten();
-        let gim = l.gim.then(|| self.feeds.gim.data()).flatten();
-        let gim_idx = gim
-            .as_deref()
-            .and_then(|m| m.index_for_time_of_day(now.timestamp()));
-        let wam = l.wants_wamipe().then(|| self.wamipe_now()).flatten();
-        let wam_gen = self.feeds.wamipe.generation();
-        let mut overlay_key = Vec::new();
-        let noise_map = {
-            let (lo, hi) = crate::climatology::noise_range(self.model.f_mhz);
-            Colormap::Noise { lo, hi }
-        };
-        // Climatology maps go under the live ones.
-        let clim_layers: Vec<(&realtime::LatLonGrid, Colormap)> = match &clim {
-            Some((_, g)) => [
-                (g.noise_total.as_ref().filter(|_| l.clim_noise_total), noise_map),
-                (g.noise_atmos.as_ref().filter(|_| l.clim_noise_atmos), noise_map),
-                (g.fof2_ccir.as_ref().filter(|_| l.clim_ccir), Colormap::Fof2),
-                (g.fof2_ursi.as_ref().filter(|_| l.clim_ursi), Colormap::Fof2),
-                (g.foes.as_ref().filter(|_| l.clim_foes), Colormap::FoEs),
-            ]
-            .into_iter()
-            .filter_map(|(g, m)| Some((g?, m)))
-            .collect(),
-            None => Vec::new(),
-        };
-        if let Some((generation, _)) = &clim {
-            for (i, (_, map)) in clim_layers.iter().enumerate() {
-                overlay_key.push((*map, generation ^ ((i as u64 + 1) << 44)));
-            }
-        }
-        let anom_layers = anom.as_ref().map(|a| a.1.present_for(l)).unwrap_or_default();
-        if let Some((generation, _)) = &anom {
-            for i in 0..anom_layers.len() {
-                overlay_key.push((Colormap::Anomaly, generation ^ ((i as u64 + 1) << 36)));
-            }
-        }
-        let wam_anom = l
-            .wants_wam_anomaly()
-            .then(|| self.feeds.wam_anomaly.data())
-            .flatten();
-        let swpc_layers: Vec<(&realtime::LatLonGrid, Colormap)> = match wam_anom.as_deref() {
-            Some(a) => [
-                (l.anom_swpc_tec, &a.tec, crate::swpcanom::TEC_FULL),
-                (l.anom_swpc_muf, &a.muf, crate::swpcanom::MUF_FULL),
-            ]
-            .into_iter()
-            .filter(|x| x.0)
-            .map(|(_, g, full)| (g, Colormap::Difference { full: full as i16 }))
-            .collect(),
-            None => Vec::new(),
-        };
-        for (_, map) in &swpc_layers {
-            overlay_key.push((*map, self.feeds.wam_anomaly.generation() ^ (1 << 54)));
-        }
-        if let Some(i) = gim_idx {
-            overlay_key.push((
-                Colormap::Tec,
-                self.feeds.gim.generation() ^ ((i as u64 + 1) << 40),
-            ));
-        }
-        if let Some(f) = &wam {
-            if l.wamipe_tec && f.tec.is_some() {
-                overlay_key.push((Colormap::Tec, wam_gen ^ (1 << 50)));
-            }
-            if l.wamipe_fof2 && f.fof2.is_some() {
-                overlay_key.push((Colormap::Fof2, wam_gen ^ (1 << 51)));
-            }
-        }
-        if glotec.is_some() && l.tec {
-            overlay_key.push((Colormap::Tec, self.feeds.glotec.generation()));
-        }
-        if glotec.is_some() && l.fof2 {
-            overlay_key.push((Colormap::Fof2, self.feeds.glotec.generation()));
-        }
-        // A further GloTEC map is worked out when it is picked or the feed
-        // has a new file.
-        let extra = match (l.glotec_extra, glotec.as_deref()) {
-            (Some(kind), Some(g)) => {
-                let generation = self.feeds.glotec.generation();
-                if !self
-                    .glotec_extra
-                    .as_ref()
-                    .is_some_and(|k| k.0 == generation && k.1 == kind)
-                {
-                    let wmm = self.wmm.at(Wmm::decimal_year(now));
-                    let fh = |lat: f64, lon: f64, h: f64| {
-                        wmm.field(LatLon::new(lat, lon), h).gyrofrequency_mhz()
-                    };
-                    self.glotec_extra = kind
-                        .grid(g, &fh)
-                        .map(|grid| (generation, kind, Arc::new(grid)));
-                }
-                self.glotec_extra.as_ref().map(|k| (Arc::clone(&k.2), kind.colormap()))
-            }
-            _ => None,
-        };
-        if let Some((_, map)) = &extra {
-            overlay_key.push((*map, self.feeds.glotec.generation() ^ (1 << 56)));
-        }
-        // The same maps from WAM-IPE's nowcast and the hourly grid before it.
-        let wam_extra = match (l.wamipe_extra, self.feeds.wamipe.data()) {
-            (Some(kind), Some(w)) => {
-                let generation = self.feeds.wamipe.generation();
-                if !self
-                    .wamipe_extra
-                    .as_ref()
-                    .is_some_and(|k| k.0 == generation && k.1 == kind)
-                {
-                    let wmm = self.wmm.at(Wmm::decimal_year(now));
-                    let fh = |lat: f64, lon: f64, h: f64| {
-                        wmm.field(LatLon::new(lat, lon), h).gyrofrequency_mhz()
-                    };
-                    self.wamipe_extra = wamipe_maps(&w)
-                        .and_then(|g| kind.grid(&g, &fh))
-                        .map(|grid| (generation, kind, Arc::new(grid)));
-                }
-                self.wamipe_extra.as_ref().map(|k| (Arc::clone(&k.2), kind.colormap()))
-            }
-            _ => None,
-        };
-        if let Some((_, map)) = &wam_extra {
-            overlay_key.push((*map, self.feeds.wamipe.generation() ^ (1 << 57)));
-        }
-        let wam_profile = l
-            .wamipe_profile
-            .and_then(|k| Some((k, self.wamipe_profiles()?.now.clone()?)));
-        if let Some((k, _)) = &wam_profile {
-            overlay_key.push((
-                k.colormap(),
-                self.feeds.wamipe.generation() ^ (1 << 58),
-            ));
-        }
-        if let Some((k, generation, _, scale)) = &model_map {
-            overlay_key.push((
-                *scale,
-                generation ^ ((k.out as u64 + 1) << 40) ^ ((k.slot as u64 + 1) << 48),
-            ));
-        }
-        let magnetic = l
-            .magnetic
-            .and_then(|k| Some((k, self.feeds.magnetic(k).data()?)));
-        if let Some((k, _)) = &magnetic {
-            overlay_key.push((
-                k.colormap(),
-                self.feeds.magnetic(*k).generation() ^ ((*k as u64 + 1) << 52),
-            ));
-        }
-        if soil_moisture.is_some() {
-            overlay_key.push((
-                Colormap::SoilMoisture,
-                self.feeds.soil_moisture.generation(),
-            ));
-        }
-        if drap.is_some() {
-            overlay_key.push((Colormap::Absorption, self.feeds.drap.generation()));
-        }
-        if ovation.is_some() {
-            overlay_key.push((Colormap::Aurora, self.feeds.ovation.generation()));
-        }
         let key = ComposeKey {
             grid: grid_key,
             osm,
             night_bucket,
             land_sea: self.layers.land_sea,
-            overlays: overlay_key,
+            overlays: self.map_rasters.revision,
         };
         if self.compose_key[slot].as_ref() == Some(&key) {
             return;
         }
         let t0 = std::time::Instant::now();
         let subsolar = self.layers.day_night.then(|| sun::subsolar_point(now));
-        let mut overlays = clim_layers;
-        overlays.extend(anom_layers.iter().map(|(_, g, _)| (*g, Colormap::Anomaly)));
-        overlays.extend(swpc_layers.iter().copied());
-        if let (Some(m), Some(i)) = (gim.as_deref(), gim_idx) {
-            overlays.push((&m.maps[i], Colormap::Tec));
-        }
-        if let Some(f) = wam.as_deref() {
-            if let (true, Some(g)) = (self.layers.wamipe_tec, f.tec.as_ref()) {
-                overlays.push((g, Colormap::Tec));
-            }
-            if let (true, Some(g)) = (self.layers.wamipe_fof2, f.fof2.as_ref()) {
-                overlays.push((g, Colormap::Fof2));
-            }
-        }
-        if let Some(g) = glotec.as_deref() {
-            if self.layers.tec {
-                overlays.push((&g.tec, Colormap::Tec));
-            }
-            if self.layers.fof2 {
-                overlays.push((&g.fof2, Colormap::Fof2));
-            }
-        }
-        if let Some((g, map)) = &extra {
-            overlays.push((g, *map));
-        }
-        if let Some((g, map)) = &wam_extra {
-            overlays.push((g, *map));
-        }
-        if let Some((k, m)) = &magnetic {
-            overlays.push((&m.grid, k.colormap()));
-        }
-        if let Some((k, _, m, scale)) = &model_map {
-            overlays.push((&m.grids[k.out as usize], *scale));
-        }
-        if let Some((k, p)) = &wam_profile {
-            use realtime::ProfileLayer as P;
-            let g = match k {
-                P::FoE => &p.fo_e,
-                P::HmE => &p.hm_e,
-                P::FoF1 => &p.fo_f1,
-                P::HmF1 => &p.hm_f1,
-                P::YmF2 => &p.ym_f2,
-            };
-            overlays.push((g, k.colormap()));
-        }
-        // Under the ionospheric layers: it is about the ground.
-        if let Some(m) = soil_moisture.as_deref() {
-            overlays.insert(0, (&*m.grid, Colormap::SoilMoisture));
-        }
-        if let Some(d) = drap.as_deref() {
-            overlays.push((&d.grid, Colormap::Absorption));
-        }
-        if let Some(o) = ovation.as_deref() {
-            overlays.push((&o.grid, Colormap::Aurora));
-        }
         let opts = ComposeOptions {
             basemap: &self.basemap,
             tiles: osm.map(|(z, _)| (self.tiles.as_ref(), z)),
             subsolar,
             land_mask: self.layers.land_sea.then_some(self.land_mask.as_ref()),
-            overlays,
+            overlays: self.map_rasters.overlays(),
         };
         let rgba = raster::compose(grid, &opts);
         let image = ColorImage::from_rgba_premultiplied([size_px, size_px], &rgba);
@@ -5335,6 +4941,7 @@ impl TrayzersApp {
             }
         }
         self.ray_maps.draw(ctx, &painter, &view, a, self.tx_is_a, true);
+        self.map_rasters.draw_histogram(&painter, &view, &response);
 
         let now = Utc::now();
         let year = Wmm::decimal_year(now);
@@ -5962,14 +5569,14 @@ impl TrayzersApp {
                     });
                     ui.separator();
                     if ui
-                        .button("Set as station A (not saved)")
+                        .button("Set as station A")
                         .on_hover_text("Centre the map on this point")
                         .clicked()
                     {
                         menu_action = Some(MapMenuAction::Centre(p));
                         ui.close();
                     }
-                    if ui.button("Set as station B (not saved)").clicked() {
+                    if ui.button("Set as station B").clicked() {
                         menu_action = Some(MapMenuAction::StationB(p));
                         ui.close();
                     }
@@ -6075,6 +5682,7 @@ impl TrayzersApp {
             }
         }
         self.ray_maps.draw(ctx, &painter, &view, self.center, self.tx_is_a, false);
+        self.map_rasters.draw_histogram(&ui.painter_at(disc), &view, &response);
         let style = &self.style;
         let subsolar = sun::subsolar_point(now);
         let frame = self.dipole_frame(year);
@@ -6604,8 +6212,7 @@ impl TrayzersApp {
             };
             ui.small(st);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.allocate_response(Vec2::splat(20.0), Sense::click());
-                if close_button_at(ui, r.rect, "Close space weather panel") {
+                if close_button(ui, "Close space weather panel") {
                     self.layers.indices = false;
                 }
             });
@@ -6870,16 +6477,20 @@ impl TrayzersApp {
     fn ray_map_section(&mut self, ui: &mut egui::Ui) {
         let profiles = self.wamipe_profiles();
         let terrain = self.terrain_result.as_ref().filter(|t| t.center == self.center);
-        let Some(request) = self.ray_maps.ui(
+        let revision = self.ray_maps.revision();
+        let request = self.ray_maps.ui(
             ui,
             self.center,
             self.radius_deg,
             self.iono_configs.items(),
             profiles.as_ref().and_then(|p| p.density.as_ref()),
             terrain.is_some(),
-        ) else {
-            return;
-        };
+        );
+        if revision != self.ray_maps.revision() {
+            self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
+            ui.ctx().request_repaint();
+        }
+        let Some(request) = request else { return };
         let drivers = self.ray_drivers(&request.input);
 
         // Use the active placement for the primary map and the other saved
@@ -6919,8 +6530,7 @@ impl TrayzersApp {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Prediction panel: calculating…").strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.allocate_response(Vec2::splat(20.0), Sense::click());
-                    close = close_button_at(ui, r.rect, "Close prediction panel");
+                    close = close_button(ui, "Close prediction panel");
                 });
             });
             if close {
@@ -6985,8 +6595,7 @@ impl TrayzersApp {
                 ui.small(format!("·  colours from 0 to {:.0} {unit}", (hi - lo) / 2.0));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let r = ui.allocate_response(Vec2::splat(20.0), Sense::click());
-                close = close_button_at(ui, r.rect, "Close prediction panel");
+                close = close_button(ui, "Close prediction panel");
             });
         });
         let avail = ui.available_size();
@@ -7106,8 +6715,8 @@ impl TrayzersApp {
         let drap = pick(i.drap(), self.feeds.drap.data(), "D-RAP", &mut notes);
         let soil_moisture = self.feeds.soil_moisture.data();
         let moisture_name = soil_moisture.as_ref().map_or_else(
-            || "ECMWF soil moisture (average ground until it loads)".to_owned(),
-            |m| format!("ECMWF soil moisture, {}", m.stamp()),
+            || "ECMWF moisture for permittivity at SoilGrids samples".to_owned(),
+            |m| format!("ECMWF moisture for permittivity at SoilGrids samples, {}", m.stamp()),
         );
         let soil_moisture = pick(i.soil_moisture(), soil_moisture, &moisture_name, &mut notes);
         let ovation = pick(
@@ -7346,7 +6955,7 @@ impl TrayzersApp {
                             "SoilGrids ground at {on_path} of {} land reflection points of the slice path ({fetched} looked up now{}{})",
                             wanted.len(),
                             if failed > 0 {
-                                format!(", {failed} failed: average ground there")
+                                format!(", {failed} failed")
                             } else {
                                 String::new()
                             },
@@ -7728,16 +7337,9 @@ impl TrayzersApp {
         }
     }
 
-    /// Histogram of the H3 cell under the pointer, as a tooltip.
-    /// The WSPR and RBN settings, under Propagation.
-    fn spots_ui(
-        ui: &mut egui::Ui,
-        c: &mut crate::spots::Config,
-        feed: &crate::spots::Spots,
-        cache: &SpotCache,
-    ) {
-        use crate::spots::{self, End, Near, Source};
-        ui.small("Paths heard on the air: each line is a station heard by another, along the great circle, in the colour of its band. A dot marks the station heard, a ring the one that heard it. Hover a station on the map for its paths.");
+    /// Spot filters, sources and band colours under Realtime propagation.
+    fn spots_ui(ui: &mut egui::Ui, c: &mut crate::spots::Config) {
+        use crate::spots::{self, End, Near};
         // The filters, applied in the app to everything fetched.
         egui::Grid::new("spots_filters").num_columns(2).show(ui, |ui| {
             ui.label("Band");
@@ -7761,7 +7363,7 @@ impl TrayzersApp {
                     c.call = spots::clean_call(&c.call);
                 }
                 r.on_hover_text("Only spots with this callsign at either end; empty for all. The callsign is not sent anywhere.");
-                if !c.call.is_empty() && ui.small_button("✕").on_hover_text("Clear").clicked() {
+                if !c.call.is_empty() && close_button(ui, "Clear") {
                     c.call.clear();
                 }
             });
@@ -7877,40 +7479,9 @@ impl TrayzersApp {
         ui.checkbox(&mut c.rbn, "Reverse Beacon Network")
             .on_hover_text("CW and digital spots by the RBN skimmers, from the feed behind the RBN website's spot list, asked every 15 seconds. That feed gives the newest 100 spots per request, so the window fills as the app runs and busy periods are not complete.");
         ui.checkbox(&mut c.psk, "PSK Reporter")
-            .on_hover_text("Every reception report sent to pskreporter.info (FT8, FT4, CW, WSPR and the rest), live over its MQTT feed: the whole feed is taken, a few hundred spots a second, one line is kept per pair of stations and band, and anything older than the time window is thrown away. So the window fills from the moment this is switched on. Without a filter that is a great many lines and slow to draw. The connection is not encrypted; it carries nothing about you.");
+            .on_hover_text("Every reception report sent to pskreporter.info (FT8, FT4, CW, WSPR and the rest), live over its MQTT feed: the whole feed is taken, a few hundred spots a second, one line is kept per pair of stations and band, and anything older than the time window is thrown away. So the window fills from the moment this is switched on. Without a filter that is a great many lines and slow to draw. The connection is not encrypted; it carries nothing about you.\n\nData from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.");
         if !c.wspr && !c.rbn && !c.psk {
             return;
-        }
-        let shown = Self::spot_paths_of(feed, c, cache).map_or(0, |p| p.len());
-        for (on, source) in [
-            (c.wspr, Source::Wspr),
-            (c.rbn, Source::Rbn),
-            (c.psk, Source::Psk),
-        ] {
-            if !on {
-                continue;
-            }
-            let (held, _, age, error) = feed.status(source);
-            let mut line = match (age, source) {
-                (None, _) => format!("{}: asking…", source.name()),
-                (Some(_), Source::Wspr) => format!("WSPR: {held} paths"),
-                (Some(_), Source::Rbn) => {
-                    format!("RBN: {held} spots held from the last 15 min")
-                }
-                (Some(_), Source::Psk) => format!("PSK Reporter: {held} paths in the window"),
-            };
-            if let Some(e) = error {
-                line.push_str(&format!(". Last request failed: {e}"));
-            }
-            ui.small(line);
-        }
-        ui.small(format!(
-            "{shown} path{} pass the filters, last {} min.",
-            if shown == 1 { "" } else { "s" },
-            c.window_min
-        ));
-        if c.psk {
-            ui.small("Data from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.");
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -7925,17 +7496,9 @@ impl TrayzersApp {
     /// The spot paths to draw, put together again when the spots, the
     /// settings or the ten-second slot change.
     fn spot_paths(&self) -> Option<Arc<Vec<crate::spots::Spot>>> {
-        Self::spot_paths_of(&self.spots, &self.spot_cfg, &self.spot_paths)
-    }
-
-    fn spot_paths_of(
-        feed: &crate::spots::Spots,
-        cfg: &crate::spots::Config,
-        cache: &SpotCache,
-    ) -> Option<Arc<Vec<crate::spots::Spot>>> {
-        // The fetcher follows the settings, also when they switch it off.
-        feed.set_config(cfg);
-        let mut cache = cache.borrow_mut();
+        let cfg = &self.spot_cfg;
+        let feed = &self.spots;
+        let mut cache = self.spot_paths.borrow_mut();
         if !cfg.wspr && !cfg.rbn && !cfg.psk {
             *cache = None;
             return None;
@@ -8377,7 +7940,7 @@ impl TrayzersApp {
                         }
                         _ => return None,
                     };
-                    Some((r.label(), grid, map, unit))
+                    Some((r.slice_title(), grid, map, unit))
                 })
                 .collect();
             let inputs = SliceInputs {
@@ -8430,7 +7993,7 @@ impl TrayzersApp {
                 terrain_b: b_terrain.as_deref().zip(target_km),
                 soil: self.slice_soil.then_some(self.slice_soil_source),
                 soil_points: &predict::GroundPoints(key.soil_points.clone()),
-                moisture: moisture.as_deref().map(|m| &*m.grid),
+                moisture: moisture.as_deref(),
                 soil_moisture: moisture
                     .as_deref()
                     .map(|m| &*m.grid)
@@ -8549,6 +8112,7 @@ struct ModelMaps {
 /// What kind of map a raster layer is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RasterCategory {
+    Raytrace,
     RealtimeIonosphere,
     RealtimeGround,
     RealtimeMagnetic,
@@ -8560,6 +8124,7 @@ enum RasterCategory {
 impl RasterCategory {
     fn label(self) -> &'static str {
         match self {
+            RasterCategory::Raytrace => "3D Raytracing",
             RasterCategory::RealtimeIonosphere => "Realtime ionosphere",
             RasterCategory::RealtimeGround => "Realtime ground",
             RasterCategory::RealtimeMagnetic => "Realtime geomagnetic",
@@ -8571,6 +8136,7 @@ impl RasterCategory {
 
     fn color(self) -> Color32 {
         match self {
+            RasterCategory::Raytrace => Color32::from_rgb(94, 210, 218),
             RasterCategory::RealtimeIonosphere => Color32::from_rgb(110, 190, 255),
             RasterCategory::RealtimeGround => Color32::from_rgb(120, 210, 140),
             RasterCategory::RealtimeMagnetic => Color32::from_rgb(200, 150, 255),
@@ -8581,19 +8147,10 @@ impl RasterCategory {
     }
 }
 
-enum SliceRemove {
-    Raytrace(raytraces::LayerId, Color32),
-    Density,
-    Flag(usize),
-    Soil,
-    Band(usize),
-    Height((SliceLayer, LayerSource)),
-    Raster(Raster),
-}
-
 /// The raster layers: one is drawn at a time.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 enum Raster {
+    Raytrace(raytraces::map::Output),
     Aurora,
     Drap,
     Tec,
@@ -8611,6 +8168,8 @@ enum Raster {
     Magnetic(crate::geomag::MagLayer),
     /// One map of a Library ionosphere model config.
     Model(crate::ionomodel::ModelLayer),
+    /// A horizontal slice or height integral of a 3D electron density field.
+    Density(DensitySource),
     SoilMoisture,
     ClimCcir,
     ClimUrsi,
@@ -8633,7 +8192,12 @@ impl Raster {
         let mut v = vec![Raster::Aurora, Raster::Drap, Raster::Tec, Raster::Fof2];
         v.extend(g(&[G::NmF2, G::HmF2, G::FxF2, G::M3000, G::Muf3000, G::Fot3000, G::Slab, G::HmF2Gradient]));
         v.extend(g(&[G::TecRate, G::Fof2Rate, G::HmF2Rate, G::Muf3000Rate, G::SlabRate]));
-        v.extend([Raster::Gim, Raster::WamipeTec, Raster::WamipeFof2]);
+        v.extend([
+            Raster::Gim,
+            Raster::Density(DensitySource::WamIpe),
+            Raster::WamipeTec,
+            Raster::WamipeFof2,
+        ]);
         v.extend(G::ALL.into_iter().filter(|k| !k.needs_anomaly()).map(Raster::Wamipe));
         v.extend(realtime::ProfileLayer::ALL.map(Raster::WamProfile));
         v.extend(crate::geomag::MagLayer::ALL.map(Raster::Magnetic));
@@ -8643,8 +8207,12 @@ impl Raster {
         v.extend(g(&[G::TecAnomaly, G::TecPercent, G::TecAnomalyRate]));
         v.extend([Raster::AnomWamipeCcir, Raster::AnomWamipeUrsi, Raster::AnomSwpcTec, Raster::AnomSwpcMuf]);
         debug_assert_eq!(v.iter().filter(|r| matches!(r, Raster::Glotec(_))).count(), G::ALL.len());
+        v.extend(DensitySource::BUILTINS.map(Raster::Density));
         // Every map of every saved model config that is computed.
         for e in crate::ionomodel::entries() {
+            if crate::ionomodel::supports_density(&e.config) {
+                v.push(Raster::Density(DensitySource::Saved(e.slot)));
+            }
             v.extend((0..e.outputs.len()).map(|out| {
                 Raster::Model(crate::ionomodel::ModelLayer { slot: e.slot, out: out as u16 })
             }));
@@ -8652,10 +8220,13 @@ impl Raster {
         v
     }
 
-    fn label(self) -> String {
+    fn slice_title(self) -> String {
         let fixed = match self {
+            Raster::Raytrace(k) => return format!("{} ({})", k.parameter(), k.dataset()),
             Raster::Wamipe(k) => return k.label().replace("GloTEC", "WAM-IPE"),
             Raster::Model(k) => return k.label(),
+            Raster::Density(DensitySource::WamIpe) => "WAM-IPE electron density (live)",
+            Raster::Density(source) => return format!("Electron density · {}", source.label()),
             Raster::WamProfile(k) => k.label(),
             Raster::Magnetic(k) => k.label(),
             Raster::Aurora => "Aurora probability (SWPC OVATION)",
@@ -8684,6 +8255,8 @@ impl Raster {
 
     fn hint(self) -> String {
         let fixed = match self {
+            Raster::Raytrace(k) if k.empty => "No data for this output in the completed raytrace.",
+            Raster::Raytrace(_) => "Select this raytrace output and hover over the map for link details.",
             Raster::Wamipe(k) => {
                 return k
                     .hint()
@@ -8693,6 +8266,8 @@ impl Raster {
             Raster::WamProfile(k) => k.hint(),
             Raster::Magnetic(k) => k.hint(),
             Raster::Model(k) => return k.hint(),
+            Raster::Density(DensitySource::WamIpe) => "Realtime electron density from WAM-IPE’s ipe10 nowcast. Set both handles to one height for density or select a range for vertical electron content.",
+            Raster::Density(_) => "Set both handles to the same height for density, or select a range for vertical electron content.",
             Raster::Aurora => "Latest OVATION Prime output, 1° grid, about every 5 minutes.",
             Raster::Drap => "Highest affected frequency from the D-RAP model, 2°×4° grid.",
             Raster::Tec => "GloTEC 2.5°×5° grid, a map every 10 minutes.",
@@ -8701,7 +8276,7 @@ impl Raster {
             Raster::Glotec(k) => k.hint(),
             Raster::WamipeTec => "NOAA's Whole Atmosphere Model – Ionosphere Plasmasphere Electrodynamics forecast system: 5-minute ipe05 output on a 2°×4° grid, from NCEP NOMADS (the real-time run first, else the forecast run; CCMC's iSWA mirror as fallback). One grid per hour of today is fetched too, for the propagation models' day tables.",
             Raster::WamipeFof2 => "foF2 = 8.98·√NmF2 from the WAM-IPE grid; with its hmF2 it corrects the propagation models' F2 layer alongside GloTEC and the ionosondes.",
-            Raster::SoilMoisture => "Water content of the top 7 cm of soil, from ECMWF's deterministic forecast (IFS, 0.25° grid, open data): the latest run that reaches the current time, at the 3-hourly step valid now or just before. A Propagation models configuration can use it for the ground reflection loss.",
+            Raster::SoilMoisture => "Water content of the top 7 cm of soil from ECMWF's deterministic forecast (IFS, 0.25° grid, open data). Uses the latest available run and the 3-hour step valid at or just before the current time.",
             Raster::ClimCcir => "F2-layer critical frequency from the CCIR (Oslo 1966) coefficient maps, fitted to ionosonde records of the 1950s and 1960s. What prediction programs such as VOACAP work from.",
             Raster::ClimUrsi => "The 1988 URSI replacement for the CCIR foF2 maps, with better values over the oceans.",
             Raster::ClimFoes => "Median sporadic-E critical frequency from the coefficient maps VOACAP uses.",
@@ -8715,6 +8290,7 @@ impl Raster {
 
     fn category(self) -> RasterCategory {
         match self {
+            Raster::Raytrace(_) => RasterCategory::Raytrace,
             Raster::Aurora
             | Raster::Drap
             | Raster::Tec
@@ -8722,7 +8298,7 @@ impl Raster {
             | Raster::Gim
             | Raster::WamipeTec
             | Raster::WamipeFof2 => RasterCategory::RealtimeIonosphere,
-            Raster::Wamipe(_) | Raster::WamProfile(_) => RasterCategory::RealtimeIonosphere,
+            Raster::Wamipe(_) | Raster::WamProfile(_) | Raster::Density(DensitySource::WamIpe) => RasterCategory::RealtimeIonosphere,
             Raster::Glotec(k) => {
                 use realtime::GlotecLayer as G;
                 if matches!(k, G::TecAnomaly | G::TecPercent | G::TecAnomalyRate) {
@@ -8733,7 +8309,7 @@ impl Raster {
             }
             Raster::SoilMoisture => RasterCategory::RealtimeGround,
             Raster::Magnetic(_) => RasterCategory::RealtimeMagnetic,
-            Raster::Model(_) => RasterCategory::Model,
+            Raster::Model(_) | Raster::Density(_) => RasterCategory::Model,
             Raster::ClimCcir
             | Raster::ClimUrsi
             | Raster::ClimFoes
@@ -8761,6 +8337,7 @@ impl Raster {
                 | Raster::WamipeFof2
                 | Raster::Wamipe(_)
                 | Raster::WamProfile(_)
+                | Raster::Density(DensitySource::WamIpe)
                 | Raster::AnomWamipeCcir
                 | Raster::AnomWamipeUrsi
         )
@@ -8774,6 +8351,7 @@ impl Raster {
             Raster::WamProfile(k) => l.wamipe_profile == Some(k),
             Raster::Magnetic(k) => l.magnetic == Some(k),
             Raster::Model(k) => l.model == Some(k),
+            Raster::Density(source) => l.density == Some(source),
             _ => self.flag(&mut l).is_some_and(|f| *f),
         }
     }
@@ -8804,6 +8382,12 @@ impl Raster {
             } else if l.magnetic == Some(k) {
                 l.magnetic = None;
             }
+        } else if let Raster::Density(source) = self {
+            if on {
+                l.density = Some(source);
+            } else if l.density == Some(source) {
+                l.density = None;
+            }
         } else if let Raster::Model(k) = self {
             if on {
                 l.model = Some(k);
@@ -8818,10 +8402,12 @@ impl Raster {
     /// The layer's switch, when it has one of its own.
     fn flag(self, l: &mut Layers) -> Option<&mut bool> {
         Some(match self {
-            Raster::Glotec(_)
+            Raster::Raytrace(_)
+            | Raster::Glotec(_)
             | Raster::Wamipe(_)
             | Raster::WamProfile(_)
             | Raster::Magnetic(_)
+            | Raster::Density(_)
             | Raster::Model(_) => {
                 return None
             }
@@ -8862,10 +8448,15 @@ fn point_text(p: LatLon) -> String {
     format!("{:.4}°, {:.4}°", p.lat, p.lon)
 }
 
-fn close_button_at(ui: &mut egui::Ui, rect: Rect, tooltip: &str) -> bool {
-    let response = ui
-        .allocate_rect(rect, Sense::click())
-        .on_hover_text(tooltip);
+fn close_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
+    let response = ui.allocate_response(Vec2::splat(20.0), Sense::click());
+    paint_close_button(ui, response, tooltip)
+}
+
+fn paint_close_button(ui: &egui::Ui, response: egui::Response, tooltip: &str) -> bool {
+    let response = response.on_hover_text(tooltip);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
+    let rect = response.rect;
     let painter = ui.painter();
     let (bg, fg) = if response.hovered() {
         (
@@ -8901,7 +8492,18 @@ impl eframe::App for TrayzersApp {
         let frame_start = std::time::Instant::now();
         let ctx = ui.ctx().clone();
         self.raytraces.poll(&ctx);
+        let revision = self.ray_maps.revision();
         self.ray_maps.poll(&ctx);
+        if revision != self.ray_maps.revision() {
+            // Preserve automatic display of a completed run through the same
+            // exclusive selection used by the raster picker.
+            if let Some(output) = self.ray_maps.current_output(self.center, self.tx_is_a) {
+                self.select_raster(raster_picker::Choice::Layer(Some(Raster::Raytrace(output))));
+            } else {
+                self.ray_maps.select(None);
+            }
+        }
+        self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
         // The benchmark is the sole input surface while it owns the UI.
         // Skip app shortcuts, drag/drop and other interactive windows.
         if self.library.benchmark.active() {
@@ -8912,6 +8514,8 @@ impl eframe::App for TrayzersApp {
         self.iono_configs.poll_sami3();
         self.iono_configs.poll_archive();
         if crate::ionomodel::sync(self.iono_configs.items()) {
+            self.algebra.retain_available();
+            self.layers.density = self.layers.density.filter(|s| s.available());
             // The same slot and output can refer to a newly generated snapshot.
             self.slice_cache = None;
             self.iono_maps.retain(|_, (c, ..)| self.iono_configs.items().contains(c));
@@ -9071,6 +8675,8 @@ impl eframe::App for TrayzersApp {
             .show_collapsible(ui, &mut open, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
             });
+        // Keep the spot workers in sync even when the map isn't drawing paths.
+        self.spots.set_config(&self.spot_cfg);
         // Hide can close the panel from within the callback.
         self.panel_open &= open;
 
@@ -9113,7 +8719,8 @@ impl eframe::App for TrayzersApp {
                 Pos2::new(rect.right() - 24.0, rect.top() + 2.0),
                 Vec2::splat(20.0),
             );
-            if close_button_at(ui, x, "Close slice view") {
+            let response = ui.allocate_rect(x, Sense::click());
+            if paint_close_button(ui, response, "Close slice view") {
                 self.slice_open = false;
             }
         });
@@ -9175,6 +8782,92 @@ fn cell_readout(ui: &mut egui::Ui, t: &predict::DayTable, h: usize, k: usize) {
             egui::RichText::new(format!("unavailable: {}", shut.join(", ")))
                 .color(Color32::from_gray(150)),
         );
+    }
+}
+
+#[cfg(test)]
+mod terrain_color_tests {
+    use super::*;
+
+    #[test]
+    fn gain_modes_follow_the_placement_and_each_bearings_horizon() {
+        let placement = crate::locations::Placement {
+            id: "east".into(),
+            antenna_id: "test".into(),
+            azimuth_deg: 90.,
+            height_agl_m: 10.,
+        };
+        let mut pattern = crate::antenna::Pattern::empty(14., 0);
+        for az in [0, 90] {
+            for (el, gain) in [(2, 15.), (4, 2.), (5, 4.), (10, 7.), (20, 5.)] {
+                let i = pattern.index(el, az);
+                pattern.total[i] = gain;
+            }
+        }
+        let mut t = TerrainResult::synthetic(LatLon::new(0., 0.), 10.);
+        t.horizon_angle_deg.fill(4.5);
+        let east = TerrainResult::az_index(90.);
+        t.horizon_angle_deg[east] = 20.;
+        let scale = |mode| {
+            let gain = terrain_gain_ring(mode, &pattern, &placement, &t.horizon_angle_deg, 2.);
+            RingScale::with(&t, RingColor::Gain(mode), 2., Some(gain))
+        };
+        let fixed = scale(GainMode::AtAngle);
+        let at = scale(GainMode::AtHorizon);
+        let peak = scale(GainMode::PeakAboveHorizon);
+        assert_eq!(fixed.value(&t, 0), 15.);
+        assert_eq!(at.value(&t, 0), 3.);
+        assert_eq!(peak.value(&t, 0), 7.);
+        assert_eq!(at.value(&t, east), 5.);
+        assert_eq!(peak.value(&t, east), 5.);
+        assert_eq!(at.value(&t, TerrainResult::az_index(270.)), -60.);
+        assert_eq!(at.format(at.value(&t, 0)), "+3 dBi");
+    }
+
+    #[test]
+    fn gain_colours_require_a_directional_antenna() {
+        let t = TerrainResult::synthetic(LatLon::new(0., 0.), 10.);
+        for mode in RingColor::ALL {
+            assert!(mode.available(true));
+            let fallback = RingScale::with(&t, mode, 0., None);
+            if matches!(mode, RingColor::Gain(_)) {
+                assert!(!mode.available(false));
+                assert_eq!(fallback.mode, RingColor::AngularElevation);
+            } else {
+                assert!(mode.available(false));
+                assert_eq!(fallback.mode, mode);
+            }
+        }
+    }
+}
+
+#[test]
+fn spot_sources_show_only_the_band_key_when_enabled() {
+    let ctx = egui::Context::default();
+    let bands = crate::spots::BANDS.map(|b| b.2);
+    for mask in 0..8 {
+        let mut cfg = crate::spots::Config {
+            wspr: mask & 1 != 0,
+            rbn: mask & 2 != 0,
+            psk: mask & 4 != 0,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(290.0);
+            TrayzersApp::spots_ui(ui, &mut cfg);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        let last = labels.iter().position(|&s| s == "PSK Reporter").unwrap();
+        let expected: &[&str] = if mask == 0 { &[] } else { &bands };
+        assert_eq!(&labels[last + 1..], expected);
     }
 }
 

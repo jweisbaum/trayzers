@@ -266,6 +266,7 @@ impl GroundPoints {
     pub fn near(&self, p: LatLon) -> Option<(f64, f64)> {
         self.0
             .iter()
+            .filter(|(_, e, s)| e.is_finite() && *e >= 1. && s.is_finite() && *s >= 0.)
             .map(|(q, e, s)| (crate::geo::angular_distance(p, *q), *e, *s))
             .filter(|(d, _, _)| *d * EARTH_RADIUS_KM < 30.0)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -280,45 +281,54 @@ pub struct Ground {
     pub eps_r: f64,
     /// Conductivity, S/m.
     pub sigma: f64,
-    /// The constants were looked up for this point (SoilGrids), not assumed.
+    /// Conductivity comes from a nearby SoilGrids estimate.
     pub looked_up: bool,
-    /// The constants come from live soil moisture at this point: the
-    /// volumetric water content, m³/m³.
+    /// Live volumetric water content (m³/m³) used for permittivity only.
     pub moisture: Option<f64>,
 }
 
-/// Ground constants (εr, σ) of soil holding `water` m³ of water per m³:
-/// the permittivity from Topp's equation and the conductivity ITU-R P.368
-/// pairs with it, as for the SoilGrids estimate.
-pub fn ground_from_moisture(water: f64) -> (f64, f64) {
-    let eps_r = crate::soil::topp_permittivity(water);
-    (eps_r, crate::soil::p368_conductivity(eps_r))
+impl Ground {
+    pub const SOILGRIDS: &'static str = "SoilGrids 250 m (nearby sample)";
+    pub const COMBINED: &'static str = "SoilGrids 250 m + ECMWF (permittivity)";
+
+    /// One ground model for propagation, raytracing and the slice strip.
+    /// Only a valid SoilGrids sample can opt into a live permittivity update.
+    pub fn sample(
+        p: LatLon,
+        mask: &LandMask,
+        points: Option<&GroundPoints>,
+        water: Option<&crate::ecmwf::SoilMoisture>,
+    ) -> Self {
+        let land = mask.is_land(p.lat as f32, p.lon as f32);
+        let sample = points.filter(|_| land).and_then(|points| points.near(p));
+        let default = if land { GroundPoints::LAND } else { GroundPoints::SEA };
+        let (eps_r, sigma) = sample.unwrap_or(default);
+        let moisture = sample.and_then(|_| water?.at(p.lat, p.lon));
+        Self {
+            land,
+            eps_r: moisture.map_or(eps_r, crate::soil::topp_permittivity),
+            sigma,
+            looked_up: sample.is_some(),
+            moisture,
+        }
+    }
+
+    pub fn source(&self) -> &'static str {
+        if !self.land {
+            "Sea water"
+        } else if !self.looked_up {
+            "Average land"
+        } else if self.moisture.is_some() {
+            Self::COMBINED
+        } else {
+            Self::SOILGRIDS
+        }
+    }
 }
 
-/// Ground constants at `p`: sea water off the land, a looked-up point within
-/// about 30 km if there is one, else the live soil moisture there if that
-/// is in use, average ground otherwise.
+/// Ground constants at a reflection point.
 pub fn ground_at(env: &ModelEnv, p: LatLon) -> Ground {
-    let land = env.land.is_land(p.lat as f32, p.lon as f32);
-    let near = env.ground.filter(|_| land).and_then(|g| g.near(p));
-    let moisture = env
-        .moisture
-        .filter(|_| land && near.is_none())
-        .and_then(|m| m.at(p.lat, p.lon));
-    let (eps_r, sigma) = near
-        .or(moisture.map(ground_from_moisture))
-        .unwrap_or(if land {
-            GroundPoints::LAND
-        } else {
-            GroundPoints::SEA
-        });
-    Ground {
-        land,
-        eps_r,
-        sigma,
-        looked_up: near.is_some(),
-        moisture,
-    }
+    Ground::sample(p, env.land, env.ground, env.moisture)
 }
 
 /// Loss at one ground reflection, dB: Fresnel coefficients for ground of
@@ -413,8 +423,7 @@ pub struct ModelEnv<'a> {
     pub terrain_b: Option<&'a TerrainResult>,
     /// Looked-up ground constants for Fresnel ground loss.
     pub ground: Option<&'a GroundPoints>,
-    /// Live soil moisture (ECMWF), from which the ground constants of land
-    /// are worked out for Fresnel ground loss.
+    /// Optional ECMWF moisture for permittivity at SoilGrids samples.
     pub moisture: Option<&'a crate::ecmwf::SoilMoisture>,
 }
 

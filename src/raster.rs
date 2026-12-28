@@ -3,8 +3,11 @@
 
 use crate::geo::{AzEq, LatLon};
 use crate::osm::{tile_pixel, TileStore, TILE_SIZE};
-use crate::realtime::{Colormap, LatLonGrid};
+use crate::realtime::Colormap;
 use rayon::prelude::*;
+
+mod grid;
+pub use grid::{Grid, Polar};
 
 const NE1_JPEG: &[u8] = include_bytes!("../assets/ne1_4096.jpg");
 const LANDMASK_PNG: &[u8] = include_bytes!("../assets/landmask_2048.png");
@@ -173,6 +176,64 @@ impl PixelGrid {
     }
 }
 
+/// Limits in the original grid units, before any colour scaling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ValueRange {
+    pub low: f32,
+    pub high: f32,
+}
+
+impl ValueRange {
+    pub fn of_values(values: &[f32]) -> Option<Self> {
+        let (low, high) = values
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        low.is_finite().then_some(Self { low, high })
+    }
+
+    pub fn symmetric(self) -> Self {
+        if self.low == self.high {
+            return self;
+        }
+        let high = self.low.abs().max(self.high.abs());
+        Self { low: -high, high }
+    }
+
+    #[inline]
+    fn normalized(self, value: f32) -> f32 {
+        if self.low == self.high {
+            0.5
+        } else {
+            ((value as f64 - self.low as f64) / (self.high as f64 - self.low as f64)) as f32
+        }
+    }
+}
+
+pub struct Overlay<'a> {
+    pub grid: &'a Grid,
+    pub map: Colormap,
+    pub opacity: f32,
+    pub threshold: Option<ValueRange>,
+    pub scale: Option<ValueRange>,
+}
+
+impl Overlay<'_> {
+    #[inline]
+    fn rgba(&self, lat: f32, lon: f32) -> Option<([f32; 3], f32)> {
+        // Filter the interpolated sample. Masking grid nodes before sampling
+        // would change nearby values and leave gaps along threshold edges.
+        let v = self.grid.sample(self.map, LatLon::new(lat as f64, lon as f64));
+        if !v.is_finite() || self.threshold.is_some_and(|r| v < r.low || v > r.high) {
+            return None;
+        }
+        let value = self.scale.map_or(v, |scale| scale.normalized(v));
+        let (color, alpha) = self.map.rgba(value)?;
+        Some((color, alpha * self.opacity))
+    }
+}
+
 /// Options for one composite pass.
 pub struct ComposeOptions<'a> {
     pub basemap: &'a Basemap,
@@ -181,7 +242,7 @@ pub struct ComposeOptions<'a> {
     /// Tint land dark and sea blue to emphasise salt-water reflection points.
     pub land_mask: Option<&'a LandMask>,
     /// Real-time grids painted over everything else, in order.
-    pub overlays: Vec<(&'a LatLonGrid, Colormap)>,
+    pub overlays: Vec<Overlay<'a>>,
 }
 
 /// Produce premultiplied RGBA8 for the grid.
@@ -239,8 +300,8 @@ pub fn compose(grid: &PixelGrid, opts: &ComposeOptions) -> Vec<u8> {
                         rgb[2] *= f;
                     }
                 }
-                for (grid, map) in &opts.overlays {
-                    if let Some((col, alpha)) = map.rgba(map.sample(grid, lat, lon)) {
+                for overlay in &opts.overlays {
+                    if let Some((col, alpha)) = overlay.rgba(lat, lon) {
                         for k in 0..3 {
                             rgb[k] = rgb[k] * (1.0 - alpha) + col[k] * alpha;
                         }
@@ -283,6 +344,40 @@ pub fn osm_zoom_for(grid: &PixelGrid, max_zoom: u8) -> u8 {
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+
+    #[test]
+    fn threshold_filters_interpolated_physical_values_before_colour_scaling() {
+        let grid = Grid::Regular(std::sync::Arc::new(crate::realtime::LatLonGrid {
+            nlat: 1,
+            nlon: 4,
+            lat0: 0.,
+            lon0: 0.,
+            dlat: 1.,
+            dlon: 90.,
+            values: vec![0., 8., 16., f32::NAN],
+        }));
+        let mut layer = Overlay {
+            grid: &grid,
+            map: Colormap::Profile { lo_milli: 0, hi_milli: 1000 },
+            scale: ValueRange::of_values(grid.values()),
+            threshold: Some(ValueRange { low: 4., high: 12. }),
+            opacity: 0.5,
+        };
+        for lon in [0., 44., 136., 180., 270.] {
+            assert!(layer.rgba(0., lon).is_none(), "lon {lon}");
+        }
+        for (lon, fraction) in [(45., 0.25), (90., 0.5), (135., 0.75)] {
+            let (color, alpha) = layer.rgba(0., lon).unwrap();
+            assert_eq!(color, crate::realtime::spectral(fraction));
+            assert_eq!(alpha, 0.65 * 0.5);
+        }
+        layer.threshold = None;
+        assert!(layer.rgba(0., 0.).is_some());
+        assert!(layer.rgba(0., 270.).is_none());
+        layer.scale = Some(ValueRange { low: 8., high: 8. });
+        assert_eq!(layer.rgba(0., 90.).unwrap().0, crate::realtime::spectral(0.5));
+        assert!(layer.rgba(0., 270.).is_none());
+    }
 
     #[test]
     fn basemap_decodes_and_samples() {

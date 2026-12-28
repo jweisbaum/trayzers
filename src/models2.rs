@@ -166,8 +166,8 @@ pub enum GroundSource {
     Average,
     /// Fresnel loss: salt water, and SoilGrids at land reflection points.
     SoilGrids,
-    /// Fresnel loss: salt water, and land from ECMWF's live soil moisture.
-    Ecmwf,
+    /// SoilGrids conductivity with moisture-based permittivity at sampled sites.
+    SoilGridsEcmwf,
 }
 
 /// Which sunspot number drives the model.
@@ -242,7 +242,7 @@ impl Inputs {
         self.aurora == AuroraSource::Ovation
     }
     pub fn soil_moisture(&self) -> bool {
-        self.ground == GroundSource::Ecmwf
+        self.ground == GroundSource::SoilGridsEcmwf
     }
 }
 
@@ -420,7 +420,7 @@ impl Row {
         m.ground = match i.ground {
             GroundSource::Fixed => GroundLoss::Fixed,
             GroundSource::LandSea => GroundLoss::LandSea,
-            GroundSource::Average | GroundSource::SoilGrids | GroundSource::Ecmwf => {
+            GroundSource::Average | GroundSource::SoilGrids | GroundSource::SoilGridsEcmwf => {
                 GroundLoss::Fresnel
             }
         };
@@ -452,7 +452,7 @@ impl Row {
 
     /// Does this row look ground constants up in SoilGrids?
     pub fn wants_soilgrids(&self) -> bool {
-        self.inputs.ground == GroundSource::SoilGrids
+        matches!(self.inputs.ground, GroundSource::SoilGrids | GroundSource::SoilGridsEcmwf)
     }
 }
 
@@ -914,6 +914,10 @@ mod tests {
         assert_eq!(m.auroral, Auroral::P533Table);
         assert_eq!(m.ground, GroundLoss::Fresnel);
         assert!(v.wants_soilgrids());
+        assert!(!v.inputs.soil_moisture());
+        v.inputs.ground = GroundSource::SoilGridsEcmwf;
+        assert!(v.wants_soilgrids() && v.inputs.soil_moisture());
+        assert_eq!(v.method().ground, GroundLoss::Fresnel);
         assert!(v.inputs.glotec() && v.inputs.wamipe() && v.inputs.ionosondes());
         // OVATION is an absorption source, not an excess-loss term.
         v.inputs.aurora = AuroraSource::Ovation;

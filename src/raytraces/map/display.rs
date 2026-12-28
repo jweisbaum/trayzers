@@ -22,15 +22,7 @@ pub(super) fn index(
     ranges: usize,
     p: LatLon,
 ) -> Option<usize> {
-    let d = crate::geo::angular_distance(center, p).to_degrees() / radius_deg;
-    // Allow roundoff in a destination computed exactly on the outer rim.
-    if !(0.0..=1. + 1e-10).contains(&d) || columns == 0 || ranges == 0 {
-        return None;
-    }
-    let az = crate::geo::bearing(center, p);
-    let col = (az / 360. * columns as f64) as usize % columns;
-    let row = ((d * ranges as f64) as usize).min(ranges - 1);
-    Some(col * ranges + row)
+    crate::raster::Polar { center, radius_deg, columns, ranges }.index(p)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -288,13 +280,20 @@ impl Display {
         columns: usize,
         ranges: usize,
         opacity: f32,
+        threshold: Option<crate::raster::ValueRange>,
     ) -> Self {
         let scale = Scale::new(raster);
         let opacity = opacity.clamp(0., 1.);
         let pixels = raster
             .values
             .iter()
-            .map(|&v| scale.color(raster, v).gamma_multiply(opacity))
+            .map(|&v| {
+                if threshold.is_some_and(|t| !(t.low..=t.high).contains(&v)) {
+                    Color32::TRANSPARENT
+                } else {
+                    scale.color(raster, v).gamma_multiply(opacity)
+                }
+            })
             .collect();
         // The innermost index is range. Nearest sampling avoids mixing
         // adjacent category IDs or filling holes at an unsupported cell.
@@ -515,10 +514,22 @@ mod tests {
     }
 
     #[test]
+    fn polar_threshold_hides_outside_values_without_recoloring_the_layer() {
+        let r = raster(Metric::Snr, vec![-1., 0., 3., 4.]);
+        let filter = crate::raster::ValueRange {low: 0., high: 3.};
+        let d = Display::new(&egui::Context::default(), &r, 2, 2, 0.5, Some(filter));
+        let pixels = d.pixels.pixels();
+        assert_eq!(pixels[0], Color32::TRANSPARENT);
+        assert_eq!(pixels[1], d.scale.color(&r, 0.).gamma_multiply(0.5));
+        assert_eq!(pixels[2], d.scale.color(&r, 3.).gamma_multiply(0.5));
+        assert_eq!(pixels[3], Color32::TRANSPARENT);
+    }
+
+    #[test]
     fn categorical_map_uses_exact_indices_and_range_along_texture_width() {
         let mut r = raster(Metric::Mode, vec![0., 1., f32::NAN, -1., 0.3, 8.]);
         r.categories = vec!["1E".into(), "2F2".into()];
-        let d = Display::new(&egui::Context::default(), &r, 2, 3, 0.5);
+        let d = Display::new(&egui::Context::default(), &r, 2, 3, 0.5, None);
         assert_eq!(d.texture.resolution(), [3, 2]);
         assert_eq!(value_text(&r, 1), "2F2");
         assert_ne!(d.scale.color(&r, 0.), d.scale.color(&r, 1.));
@@ -599,7 +610,7 @@ mod tests {
             ) {
                 r.categories = vec!["First".into(), "Second".into()];
             }
-            let d = Display::new(&ctx, &r, 2, 2, 0.5);
+            let d = Display::new(&ctx, &r, 2, 2, 0.5, None);
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 d.legend(
                     ui.painter(),
@@ -647,7 +658,7 @@ mod tests {
             alt: None,
         };
         let r = raster(Metric::Muf, vec![1.; 360 * 240]);
-        let d = Display::new(&ctx, &r, 360, 240, 1.);
+        let d = Display::new(&ctx, &r, 360, 240, 1., None);
         let mut out = ctx.run_ui(Default::default(), |ui| d.draw(ui.painter(), &view, 60.));
         let mesh = out
             .shapes
@@ -710,7 +721,7 @@ mod tests {
     fn split_texture_is_reused_only_while_its_projection_is_current() {
         let ctx = egui::Context::default();
         let center = LatLon::new(0., 0.);
-        let mut display = Display::new(&ctx, &raster(Metric::Snr, vec![1.; 4]), 4, 1, 1.);
+        let mut display = Display::new(&ctx, &raster(Metric::Snr, vec![1.; 4]), 4, 1, 1., None);
         let mut render = |lon0| {
             let view = MapView {
                 proj: crate::geo::AzEq::new(center),
