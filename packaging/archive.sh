@@ -11,6 +11,7 @@ case "$target" in
     *-apple-darwin)
         packaging/macos-app.sh "$stage/Trayzers.app" "$binary"
         ditto -c -k --keepParent "$stage/Trayzers.app" "target/dist/Trayzers-$2.zip"
+        bash packaging/macos-dmg.sh "$stage/Trayzers.app" "target/dist/Trayzers-$2.dmg"
         ;;
     *-pc-windows-msvc)
         mkdir "$stage/Trayzers"

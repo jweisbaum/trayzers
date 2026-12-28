@@ -132,13 +132,22 @@ jobs:
           pattern: Trayzers-*
           path: trayzers/downloads
           merge-multiple: true
-      - name: Publish all five packages together
+      - name: Extract standalone executables and notices
+        working-directory: trayzers/downloads
+        run: bash ../packaging/standalone.sh
+      - name: Publish installers, executables and archives together
         working-directory: trayzers/downloads
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           packages=(
+            Trayzers-macos-arm64.dmg
+            Trayzers-macos-x86_64.dmg
+            Trayzers-windows-x86_64.exe
+            Trayzers-linux-x86_64
+            Trayzers-linux-arm64
+            Trayzers-NOTICES.txt
             Trayzers-macos-arm64.zip
             Trayzers-macos-x86_64.zip
             Trayzers-windows-x86_64.zip

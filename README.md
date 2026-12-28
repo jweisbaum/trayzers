@@ -8,21 +8,23 @@ basemap, country data for search and slices, WMM2025 geomagnetic coefficients
 and the GUI toolkit. Live feeds, terrain and OpenStreetMap tiles use
 network downloads.
 
-[Download Trayzers from GitHub Releases](https://github.com/jweisbaum/trayzers/releases/latest).
-Choose the package for your system and processor. Each package includes the
-raytracers and SAMI3. You only need Rust if you build from source.
+## Download Trayzers
 
-| System | Package |
-|---|---|
-| macOS, Apple silicon | `Trayzers-macos-arm64.zip` |
-| macOS, Intel | `Trayzers-macos-x86_64.zip` |
-| Windows, x86-64 | `Trayzers-windows-x86_64.zip` |
-| Linux, x86-64 | `Trayzers-linux-x86_64.tar.gz` |
-| Linux, 64-bit ARM | `Trayzers-linux-arm64.tar.gz` |
+Each download includes the raytracers and SAMI3. You only need Rust if you
+build from source.
 
-Extract the archive before opening Trayzers. The macOS apps use ad hoc
-signatures and have no Apple notarization. Each release includes
-`SHA256SUMS` for verifying the downloads.
+| System | Download | How to run |
+|---|---|---|
+| macOS, Apple silicon | [DMG](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-macos-arm64.dmg) | Open the disk image and drag Trayzers to Applications. |
+| macOS, Intel | [DMG](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-macos-x86_64.dmg) | Open the disk image and drag Trayzers to Applications. |
+| Windows, x86-64 | [EXE](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-windows-x86_64.exe) | Run the downloaded file. |
+| Linux, x86-64 | [Executable](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-linux-x86_64) | `chmod +x Trayzers-linux-x86_64 && ./Trayzers-linux-x86_64` |
+| Linux, 64-bit ARM | [Executable](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-linux-arm64) | `chmod +x Trayzers-linux-arm64 && ./Trayzers-linux-arm64` |
+
+The macOS apps use ad hoc signatures and have no Apple notarization.
+[GitHub Releases](https://github.com/jweisbaum/trayzers/releases/latest)
+also provides ZIP and tar.gz archives, [license notices](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-NOTICES.txt)
+and [SHA-256 checksums](https://github.com/jweisbaum/trayzers/releases/latest/download/SHA256SUMS).
 
 ![World view centred on 0°, 0°](docs/world.jpg)
 
@@ -2083,9 +2085,10 @@ Keep the version in `Cargo.toml`, `Cargo.lock`, `packaging/Info.plist` and
 `tools/checkout-libraries.sh` before tagging the release commit.
 Push an annotated version tag such as `v0.1.0` with the release notes in
 the tag message. GitHub Actions checks out both libraries on each runner,
-runs the tests and builds the five packages listed above. Once all checks
-pass, it publishes the packages and their SHA-256 checksums together in a
-GitHub Release. Branch builds and manual workflow runs only upload artifacts.
+runs the tests and builds all five targets. Once all checks pass, it publishes
+the Mac disk images, Windows and Linux executables, archives, license notices
+and SHA-256 checksums in one GitHub Release. Branch builds and manual workflow
+runs only upload artifacts.
 
 ## Command line
 
