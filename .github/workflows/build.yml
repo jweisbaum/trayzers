@@ -7,6 +7,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -18,9 +25,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: trayzers
+          persist-credentials: false
       - name: Check out sibling Rust libraries
         shell: bash
         run: bash tools/checkout-libraries.sh
@@ -29,76 +37,115 @@ jobs:
       - run: cargo test --locked --release
 
   build:
-    needs: test
+    name: Build ${{ matrix.platform }}-${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
+        platform: [macos, windows, linux]
+        arch: [x86_64, arm64]
+        # Keep the additional Windows ARM64 build in branch and PR checks.
+        exclude:
+          - platform: windows
+            arch: ${{ github.ref_type == 'tag' && 'arm64' || 'none' }}
         include:
-          - { os: macos-latest,   target: aarch64-apple-darwin,       name: macos-arm64 }
-          - { os: macos-latest,   target: x86_64-apple-darwin,        name: macos-x86_64 }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc,     name: windows-x86_64 }
-          - { os: windows-latest, target: aarch64-pc-windows-msvc,    name: windows-arm64 }
-          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu,   name: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, name: linux-arm64 }
+          - { platform: macos,   os: macos-latest,   suffix: apple-darwin }
+          - { platform: windows, os: windows-latest, suffix: pc-windows-msvc }
+          - { platform: linux,   os: ubuntu-latest,  suffix: unknown-linux-gnu }
+          - { platform: linux,   arch: arm64, os: ubuntu-24.04-arm }
+          - { arch: x86_64, cpu: x86_64 }
+          - { arch: arm64,  cpu: aarch64 }
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.cpu }}-${{ matrix.suffix }}
+      PACKAGE: ${{ matrix.platform }}-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: trayzers
+          persist-credentials: false
       - name: Check out sibling Rust libraries
         shell: bash
         run: bash tools/checkout-libraries.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: Linux build dependencies (windowing headers only; linked dynamically at runtime)
+          targets: ${{ env.TARGET }}
+      - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev
-      - run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Package
+      - run: cargo build --locked --release --target ${{ env.TARGET }}
+      - name: Package desktop application
         shell: bash
-        run: |
-          mkdir -p dist
-          cp ../sami3_rust/NOTICE dist/SAMI-NOTICE.txt
-          cp ../sami3_rust/reference/igrf14/APEXPY-LICENSE dist/APEXPY-LICENSE.txt
-          cp ../trayzerses_raytracers/src/ionotrace/LICENSE dist/IONOTRACE-LICENSE.txt
-          cp ../trayzerses_raytracers/PYRAYHF-LICENSE dist/PYRAYHF-LICENSE.txt
-          if [[ "${{ runner.os }}" == "Windows" ]]; then
-            cp target/${{ matrix.target }}/release/Trayzers.exe dist/
-          else
-            cp target/${{ matrix.target }}/release/Trayzers dist/
-          fi
-          if [[ "${{ runner.os }}" == "Linux" ]]; then
-            cp packaging/Trayzers-256.png dist/Trayzers.png
-            cp packaging/Trayzers.desktop dist/
-          fi
-      - uses: actions/upload-artifact@v4
+        run: bash packaging/archive.sh "$TARGET" "$PACKAGE"
+      - uses: actions/upload-artifact@v7
         with:
-          name: Trayzers-${{ matrix.name }}
-          path: trayzers/dist/*
+          name: Trayzers-${{ env.PACKAGE }}
+          path: trayzers/target/dist/Trayzers-${{ env.PACKAGE }}.*
+          if-no-files-found: error
+          compression-level: 0
 
   macos-app-bundle:
-    needs: test
+    if: github.ref_type != 'tag'
+    needs: build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: trayzers
+          persist-credentials: false
       - name: Check out sibling Rust libraries
-        shell: bash
         run: bash tools/checkout-libraries.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v8
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: cargo build --locked --release --target aarch64-apple-darwin
-      - run: cargo build --locked --release --target x86_64-apple-darwin
-      - name: Universal .app bundle
+          pattern: Trayzers-macos-*
+          path: trayzers
+          merge-multiple: true
+      - name: Assemble universal .app from the two packaged builds
         run: |
+          for arch in arm64 x86_64; do
+            ditto -x -k "Trayzers-macos-$arch.zip" "$arch"
+          done
           packaging/macos-app.sh Trayzers.app \
-            target/aarch64-apple-darwin/release/Trayzers \
-            target/x86_64-apple-darwin/release/Trayzers
+            arm64/Trayzers.app/Contents/MacOS/Trayzers \
+            x86_64/Trayzers.app/Contents/MacOS/Trayzers
           ditto -c -k --keepParent Trayzers.app Trayzers-macos-universal.app.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Trayzers-macos-universal-app
           path: trayzers/Trayzers-macos-universal.app.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: trayzers
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Trayzers-*
+          path: trayzers/downloads
+          merge-multiple: true
+      - name: Publish all five packages together
+        working-directory: trayzers/downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          packages=(
+            Trayzers-macos-arm64.zip
+            Trayzers-macos-x86_64.zip
+            Trayzers-windows-x86_64.zip
+            Trayzers-linux-x86_64.tar.gz
+            Trayzers-linux-arm64.tar.gz
+          )
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Trayzers $GITHUB_REF_NAME" --notes-from-tag \
+            "${packages[@]}" SHA256SUMS

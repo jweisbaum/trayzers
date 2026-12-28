@@ -12,10 +12,7 @@ exe="$app/Contents/MacOS/Trayzers"
 mkdir -p "$app/Contents/MacOS" "$resources"
 cp packaging/Info.plist "$app/Contents/"
 cp packaging/Trayzers.icns "$resources/"
-cp ../sami3_rust/NOTICE "$resources/SAMI-NOTICE.txt"
-cp ../sami3_rust/reference/igrf14/APEXPY-LICENSE "$resources/APEXPY-LICENSE.txt"
-cp ../trayzerses_raytracers/src/ionotrace/LICENSE "$resources/IONOTRACE-LICENSE.txt"
-cp ../trayzerses_raytracers/PYRAYHF-LICENSE "$resources/PYRAYHF-LICENSE.txt"
+bash packaging/copy-notices.sh "$resources"
 if [ "$#" -eq 1 ]; then
     cp "$1" "$exe"
 else
