@@ -43,10 +43,6 @@ jobs:
       matrix:
         platform: [macos, windows, linux]
         arch: [x86_64, arm64]
-        # Keep the additional Windows ARM64 build in branch and PR checks.
-        exclude:
-          - platform: windows
-            arch: ${{ github.ref_type == 'tag' && 'arm64' || 'none' }}
         include:
           - { platform: macos,   os: macos-latest,   suffix: apple-darwin }
           - { platform: windows, os: windows-latest, suffix: pc-windows-msvc }
@@ -145,12 +141,14 @@ jobs:
             Trayzers-macos-arm64.dmg
             Trayzers-macos-x86_64.dmg
             Trayzers-windows-x86_64.exe
+            Trayzers-windows-arm64.exe
             Trayzers-linux-x86_64
             Trayzers-linux-arm64
             Trayzers-NOTICES.txt
             Trayzers-macos-arm64.zip
             Trayzers-macos-x86_64.zip
             Trayzers-windows-x86_64.zip
+            Trayzers-windows-arm64.zip
             Trayzers-linux-x86_64.tar.gz
             Trayzers-linux-arm64.tar.gz
           )

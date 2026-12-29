@@ -18,6 +18,7 @@ build from source.
 | macOS, Apple silicon | [DMG](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-macos-arm64.dmg) | Open the disk image and drag Trayzers to Applications. |
 | macOS, Intel | [DMG](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-macos-x86_64.dmg) | Open the disk image and drag Trayzers to Applications. |
 | Windows, x86-64 | [EXE](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-windows-x86_64.exe) | Run the downloaded file. |
+| Windows, ARM64 | [EXE](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-windows-arm64.exe) | Run the downloaded file. |
 | Linux, x86-64 | [Executable](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-linux-x86_64) | `chmod +x Trayzers-linux-x86_64 && ./Trayzers-linux-x86_64` |
 | Linux, 64-bit ARM | [Executable](https://github.com/jweisbaum/trayzers/releases/latest/download/Trayzers-linux-arm64) | `chmod +x Trayzers-linux-arm64 && ./Trayzers-linux-arm64` |
 
@@ -2085,7 +2086,7 @@ Keep the version in `Cargo.toml`, `Cargo.lock`, `packaging/Info.plist` and
 `tools/checkout-libraries.sh` before tagging the release commit.
 Push an annotated version tag such as `v0.1.0` with the release notes in
 the tag message. GitHub Actions checks out both libraries on each runner,
-runs the tests and builds all five targets. Once all checks pass, it publishes
+runs the tests and builds all six targets. Once all checks pass, it publishes
 the Mac disk images, Windows and Linux executables, archives, license notices
 and SHA-256 checksums in one GitHub Release. Branch builds and manual workflow
 runs only upload artifacts.
