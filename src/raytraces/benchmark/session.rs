@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::super::{Editor, Endpoint, ReceiverNoise, State};
 use super::history::{duration, phase_time};
 use super::*;
@@ -166,7 +167,7 @@ impl Session {
             if ui
                 .add_enabled(
                     !self.record.cancelled,
-                    egui::Button::new("Cancel benchmark"),
+                    egui::Button::new(tr("Cancel benchmark")),
                 )
                 .clicked()
             {
@@ -189,7 +190,7 @@ impl Session {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.strong(if self.record.cancelled {
-                "Cancelling…"
+                tr("Cancelling…")
             } else {
                 active
                     .profile

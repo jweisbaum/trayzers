@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::{
     medium, ranges, ColorBy, Editor, Input, Method, Options, Request, Run, RunMode, Section,
     SoilSource, State,
@@ -43,7 +44,7 @@ fn description(method: Method) -> (&'static str, &'static str) {
 }
 
 pub(super) fn target_tolerance(ui: &mut Ui, km: &mut f64) {
-    ui.label("Target tolerance");
+    ui.label(tr("Target tolerance"));
     ui.add(
         DragValue::new(km)
             .speed(0.05)
@@ -87,28 +88,25 @@ impl State {
         self.report_ui(ui, section, has_target && !tx_is_a);
         if !self.runs.is_empty() || self.editor.is_some() {
             ui.horizontal(|ui| {
-                ui.label("Color rays by");
+                ui.label(tr("Color rays by"));
                 ComboBox::from_id_salt("ray_color")
                     .width(ui.available_width().min(190.))
                     .truncate()
-                    .selected_text(self.color_by.label())
+                    .selected_text(tr(self.color_by.label()))
                     .show_ui(ui, |ui| {
                         for by in ColorBy::ALL {
-                            ui.selectable_value(&mut self.color_by, by, by.label())
-                                .on_hover_text(by.hint());
+                            ui.selectable_value(&mut self.color_by, by, tr(by.label()))
+                                .on_hover_text(tr(by.hint()));
                         }
                     })
                     .response
-                    .on_hover_text(format!(
-                        "{}\nApplies to all visible raytraces without rerunning them.",
-                        self.color_by.hint()
-                    ));
+                    .on_hover_text(crate::i18n::msg("{0}\nApplies to all visible raytraces without rerunning them.", &[&self.color_by.hint()]));
             });
         }
         if self.editor.is_none() {
             if !ui
-                .button("+ Add raytrace…")
-                .on_hover_text("Trace A–P in the slice. Each run adds a separate layer.")
+                .button(tr("+ Add raytrace…"))
+                .on_hover_text(tr("Trace A–P in the slice. Each run adds a separate layer."))
                 .clicked()
             {
                 return None;
@@ -146,7 +144,7 @@ impl State {
                     "{status} · {:.1} s",
                     job.started.elapsed().as_secs_f32()
                 ));
-                if !self.profile.is_enabled() && ui.button("Cancel").clicked() {
+                if !self.profile.is_enabled() && ui.button(tr("Cancel")).clicked() {
                     job.progress.control.cancel();
                 }
             });
@@ -173,7 +171,7 @@ impl State {
                         .unwrap_or_default();
                     ui.add(
                         egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                            .text(format!("{done} / {total} complete{current}")),
+                            .text(crate::i18n::msg("{0} / {1} complete{2}", &[&done, &total, &current])),
                     );
                 }
             }
@@ -187,7 +185,7 @@ impl State {
         let mut request = None;
         ui.group(|ui| {
             ui.strong(match draft.replace {
-                Some(id) => format!("Edit raytrace #{id}"),
+                Some(id) => crate::i18n::msg("Edit raytrace #{0}", &[&id]),
                 None => "Add slice raytrace".to_owned(),
             });
             let o = &mut draft.options;
@@ -210,7 +208,7 @@ impl State {
             } else {
                 ("A to map edge", section.az_deg)
             };
-            ui.small(format!("{direction} · {az:.1}° · {:.0} km", section.max_km));
+            ui.small(crate::i18n::msg("{0} · {1}° · {2} km", &[&direction, &format_args!("{:.1}", az), &format_args!("{:.0}", section.max_km)]));
             if let Some(s) = self.link.as_ref().filter(|_| o.mode() == RunMode::Homing) {
                 let power = match s.power_w() {
                     Some(w) => format!("{} W", crate::layers::fmt_deg(w)),
@@ -220,10 +218,10 @@ impl State {
                     s.source.name(), s.tx, s.rx, s.frequency_mhz()));
             }
             if o.ensemble && !o.is_homing() {
-                ui.small("Fourteen methods launch fans from A. F and J use the same MHz and watts to find paths to the slice endpoint.");
+                crate::i18n::small(ui, "Fourteen methods launch fans from A. F and J use the same MHz and watts to find paths to the slice endpoint.");
             }
             if o.is_homing() && (o.ensemble || o.method.splits_modes(o.slice_geometry())) {
-                ui.small("Magnetic searches can take longer. A larger elevation increment tests fewer angles.");
+                crate::i18n::small(ui, "Magnetic searches can take longer. A larger elevation increment tests fewer angles.");
             }
             let previous_source = o.source_id.clone();
             let config = o.sources(ui, configs, wam);
@@ -262,11 +260,11 @@ impl State {
                 radio_problem
             };
             if let Some(s) = problem.or(self.error.as_deref()) {
-                ui.colored_label(ui.visuals().warn_fg_color, s);
+                ui.colored_label(ui.visuals().warn_fg_color, tr(s));
             }
             ui.horizontal(|ui| {
                 let label = if draft.replace.is_some() { "Run again" } else { "Run raytrace" };
-                if ui.add_enabled(problem.is_none(), egui::Button::new(label)).clicked()
+                if ui.add_enabled(problem.is_none(), egui::Button::new(tr(label))).clicked()
                     || (submit && problem.is_none())
                 {
                     let input = match (config, wam) {
@@ -278,7 +276,7 @@ impl State {
                         options: o.clone(), section, input, from_b, replace: draft.replace,
                     });
                 }
-                close = !self.profile.is_enabled() && ui.button("Cancel").clicked();
+                close = !self.profile.is_enabled() && ui.button(tr("Cancel")).clicked();
             });
         });
         if close {
@@ -301,11 +299,11 @@ impl State {
                         let mut all = current && run.layers.iter().all(|l| l.enabled);
                         let some = current && run.layers.iter().any(|l| l.enabled);
                         let partial = some && !all;
-                        let toggle = egui::Checkbox::new(&mut all, format!("Ensemble #{id}"))
+                        let toggle = egui::Checkbox::new(&mut all, crate::i18n::msg("Ensemble #{0}", &[&id]))
                             .indeterminate(partial);
                         if ui
                             .add_enabled(current, toggle)
-                            .on_hover_text("Show or hide all results from this ensemble.")
+                            .on_hover_text(tr("Show or hide all results from this ensemble."))
                             .changed()
                         {
                             for l in &mut run.layers {
@@ -318,9 +316,9 @@ impl State {
                         ui.label(&layer.name).on_hover_text(&layer.details);
                     }
                     if ui
-                        .add_enabled(self.editor.is_none(), egui::Button::new("Edit").small())
+                        .add_enabled(self.editor.is_none(), egui::Button::new(tr("Edit")).small())
                         .on_hover_text(
-                            "Change settings or run this trace again for the current slice.",
+                            tr("Change settings or run this trace again for the current slice."),
                         )
                         .clicked()
                     {
@@ -343,9 +341,9 @@ impl State {
                     if ui
                         .add_enabled(!editing, egui::Button::new("×").small())
                         .on_hover_text(if ensemble {
-                            "Delete this ensemble and all its layers."
+                            tr("Delete this ensemble and all its layers.")
                         } else {
-                            "Delete this raytrace and its settings. Uncheck it in Slice layers to hide it."
+                            tr("Delete this raytrace and its settings. Uncheck it in Slice layers to hide it.")
                         })
                         .clicked()
                     {
@@ -356,7 +354,7 @@ impl State {
                     ui.small(run.options.route_summary());
                 }
                 if !current {
-                    ui.small("Path changed. Edit and run again to update.");
+                    ui.small(tr("Path changed. Edit and run again to update."));
                 }
                 if !run.failures.is_empty() {
                     let missed = run
@@ -367,7 +365,7 @@ impl State {
                         .join(", ");
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        format!("No result for {missed}"),
+                        crate::i18n::msg("No result for {0}", &[&missed]),
                     )
                     .on_hover_text(run.failure_details());
                 }
@@ -408,10 +406,10 @@ pub(super) struct MapControls<'a> {
 impl Options {
     fn slice_route_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label("Path type");
+            ui.label(tr("Path type"));
             ComboBox::from_id_salt("slice_path_policy")
                 .width(ui.available_width())
-                .selected_text(self.route_label())
+                .selected_text(tr(self.route_label()))
                 .show_ui(ui, |ui| {
                     for (policy, label, hint) in [
                         (
@@ -430,8 +428,8 @@ impl Options {
                             "Allow both great-circle and non-great-circle paths in 3D.",
                         ),
                     ] {
-                        ui.selectable_value(&mut self.off_gc.policy, policy, label)
-                            .on_hover_text(hint);
+                        ui.selectable_value(&mut self.off_gc.policy, policy, tr(label))
+                            .on_hover_text(tr(hint));
                     }
                 });
         });
@@ -440,13 +438,13 @@ impl Options {
         }
         let homing = self.is_homing();
         ui.small(if homing {
-            "The slice shows 3D paths projected onto the great circle."
+            tr("The slice shows 3D paths projected onto the great circle.")
         } else {
-            "Fans launch along the slice bearing. The slice shows projected 3D paths."
+            tr("Fans launch along the slice bearing. The slice shows projected 3D paths.")
         });
         let route = &mut self.off_gc;
         ui.horizontal(|ui| {
-            ui.label("Cross-track threshold");
+            ui.label(tr("Cross-track threshold"));
             ui.add(
                 DragValue::new(&mut route.threshold_km)
                     .range(0.01..=2000.)
@@ -454,23 +452,23 @@ impl Options {
                     .max_decimals(2)
                     .suffix(" km"),
             )
-            .on_hover_text("A path counts as non-great-circle if it reaches this distance to either side of the slice.");
+            .on_hover_text(tr("A path counts as non-great-circle if it reaches this distance to either side of the slice."));
         });
         if !homing && !self.ensemble {
             return;
         }
         let stationary = !self.ensemble && self.method == Method::F;
-        egui::CollapsingHeader::new("3D bearing search")
+        egui::CollapsingHeader::new(tr("3D bearing search"))
             .id_salt("slice_bearing_search")
             .show(ui, |ui| {
                 ui.small(if homing {
-                    "Spans apply to each side of the slice bearing."
+                    tr("Spans apply to each side of the slice bearing.")
                 } else {
-                    "Only F and J search for the receiver in a fan ensemble."
+                    tr("Only F and J search for the receiver in a fan ensemble.")
                 });
                 egui::Grid::new("slice_bearing_limits").show(ui, |ui| {
                     let angle = |ui: &mut Ui, label, value: &mut f64| {
-                        ui.label(label);
+                        ui.label(tr(label));
                         ui.add(
                             DragValue::new(value)
                                 .range(0.1..=180.)
@@ -487,7 +485,7 @@ impl Options {
                     route.initial_span_deg = route.initial_span_deg.min(route.max_span_deg);
                 });
                 if !stationary {
-                    ui.checkbox(&mut route.adaptive, "Refine bearings");
+                    ui.checkbox(&mut route.adaptive, tr("Refine bearings"));
                 }
             });
     }
@@ -516,7 +514,7 @@ impl Options {
                 ui.spacing_mut().item_spacing.y = 2.;
                 if ui
                     .selectable_label(o.ensemble, ENSEMBLE)
-                    .on_hover_text(hint)
+                    .on_hover_text(tr(hint))
                     .clicked()
                 {
                     o.ensemble = true;
@@ -545,22 +543,22 @@ impl Options {
             return;
         }
         if o.ensemble || o.method.splits_modes(o.slice_geometry()) {
-            ui.small("O returns are solid, X returns dashed.");
+            ui.small(tr("O returns are solid, X returns dashed."));
         }
         ui.horizontal_wrapped(|ui| {
                 let fixed = o.requires_endpoint();
                 if ui.add_enabled(!fixed, egui::RadioButton::new(!o.is_homing(), "Ray fan"))
-                    .on_hover_text("Launch rays across the selected range of elevations.")
-                    .on_disabled_hover_text("F and J need an endpoint. Choose A–E, G–I or K–P for a ray fan.")
+                    .on_hover_text(tr("Launch rays across the selected range of elevations."))
+                    .on_disabled_hover_text(tr("F and J need an endpoint. Choose A–E, G–I or K–P for a ray fan."))
                     .clicked() {
                     o.mode = RunMode::Fan;
                 }
-                if ui.radio(o.mode() == RunMode::Homing, "Homing solver")
-                    .on_hover_text("Find launch angles that reach each target within the specified tolerance.").clicked() {
+                if ui.radio(o.mode() == RunMode::Homing, tr("Homing solver"))
+                    .on_hover_text(tr("Find launch angles that reach each target within the specified tolerance.")).clicked() {
                     o.mode = RunMode::Homing;
                 }
-                ui.radio_value(&mut o.mode, RunMode::Ranges, "Homing Ranges")
-                    .on_hover_text("Scan frequencies for verified paths and find the power needed at each frequency.");
+                ui.radio_value(&mut o.mode, RunMode::Ranges, tr("Homing Ranges"))
+                    .on_hover_text(tr("Scan frequencies for verified paths and find the power needed at each frequency."));
             });
     }
 
@@ -572,7 +570,7 @@ impl Options {
     ) -> Option<&'a IonoConfig> {
         let width = (ui.available_width() - 4.).max(120.);
         let o = self;
-        ui.label("Electron density");
+        ui.label(tr("Electron density"));
         let source = |o: &Options| {
             configs
                 .iter()
@@ -588,11 +586,11 @@ impl Options {
                 .selected_text(source_name)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut o.source_id, None, WAM)
-                        .on_hover_text("Uses the same WAM-IPE density profile as the raster layers. Trayzers refreshes it automatically.");
+                        .on_hover_text(tr("Uses the same WAM-IPE density profile as the raster layers. Trayzers refreshes it automatically."));
                     for c in configs.iter().filter(|c| medium::supports(c)) {
                         ui.selectable_value(&mut o.source_id, Some(c.id.clone()), config_label(c));
                     }
-                }).response.on_hover_text("Choose live WAM-IPE or a density profile saved in the Library. SAMI3 requires a generated model.");
+                }).response.on_hover_text(tr("Choose live WAM-IPE or a density profile saved in the Library. SAMI3 requires a generated model."));
         let config = source(o);
         if o.source_id.is_none() {
             if let Some(density) = wam {
@@ -607,18 +605,18 @@ impl Options {
         } else if let Some(w) = config.and_then(|c| c.capture.as_ref()) {
             ui.small(w.times());
         } else if config.is_some_and(|c| matches!(c.model, ModelType::EChaim | ModelType::Sami3)) {
-            ui.small("Coverage gaps use a background density profile.");
+            crate::i18n::small(ui, "Coverage gaps use a background density profile.");
         }
-        ui.label("Ground conductivity source");
+        ui.label(tr("Ground conductivity source"));
         ComboBox::from_id_salt("raytrace_soil")
             .width(width).truncate()
-            .selected_text(o.soil.label())
+            .selected_text(tr(o.soil.label()))
             .show_ui(ui, |ui| {
                 for source in SoilSource::ALL {
-                    ui.selectable_value(&mut o.soil, source, source.label())
-                        .on_hover_text(source.hint());
+                    ui.selectable_value(&mut o.soil, source, tr(source.label()))
+                        .on_hover_text(tr(source.hint()));
                 }
-            }).response.on_hover_text(o.soil.hint());
+            }).response.on_hover_text(tr(o.soil.hint()));
         config
     }
 
@@ -637,7 +635,7 @@ impl Options {
                     self.ranges.controls(ui);
                 } else {
                     if !coverage.as_ref().is_some_and(|m| m.best_frequency) {
-                        ui.label(if map { "Operating frequency" } else { "Frequency" });
+                        ui.label(if map { tr("Operating frequency") } else { tr("Frequency") });
                         ui.add(
                             DragValue::new(&mut self.mhz)
                                 .speed(0.05)
@@ -648,17 +646,17 @@ impl Options {
                         );
                         ui.end_row();
                     }
-                    ui.label("Transmit power");
+                    ui.label(tr("Transmit power"));
                     ui.add(DragValue::new(&mut self.power_w).speed(1.).range(if map { 0.000001..=1500. } else { 0.0..=1500. })
                         .clamp_existing_to_range(false).max_decimals(6).suffix(" W"))
                         .on_hover_text(if map {
-                            "Use station A’s selected antenna and an isotropic receiver at each cell. An unassigned antenna has 0 dBi gain."
+                            tr("Use station A’s selected antenna and an isotropic receiver at each cell. An unassigned antenna has 0 dBi gain.")
                         } else {
-                            "Homing uses the antenna placements at both stations. Fans use A’s antenna and isotropic receivers. An unassigned station has 0 dBi gain. At 0 W the transmitter is silent."
+                            tr("Homing uses the antenna placements at both stations. Fans use A’s antenna and isotropic receivers. An unassigned station has 0 dBi gain. At 0 W the transmitter is silent.")
                         });
                     ui.end_row();
                 }
-                ui.label("Max hops");
+                ui.label(tr("Max hops"));
                 ui.add(DragValue::new(&mut self.max_hops).range(1..=32));
                 ui.end_row();
                 if !endpoint {
@@ -666,11 +664,11 @@ impl Options {
                         ("Start elevation", &mut self.min_deg),
                         ("End elevation", &mut self.max_deg),
                     ] {
-                        ui.label(name);
+                        ui.label(tr(name));
                         ui.add(DragValue::new(v).speed(0.25).range(0.0..=90.).suffix("°"));
                         ui.end_row();
                     }
-                    ui.label(if map { "Elevation step" } else { "Launch interval" });
+                    ui.label(if map { tr("Elevation step") } else { tr("Launch interval") });
                     ui.add(
                         DragValue::new(&mut self.step_deg)
                             .speed(0.1)
@@ -679,9 +677,9 @@ impl Options {
                     );
                     ui.end_row();
                     if let Some(m) = &mut coverage {
-                        ui.label("Launch bearings");
+                        ui.label(tr("Launch bearings"));
                         ui.add(DragValue::new(m.launch_bearings).range(4..=720))
-                            .on_hover_text("Number of equally spaced launch directions around A. Raster resolution is set separately.");
+                            .on_hover_text(tr("Number of equally spaced launch directions around A. Raster resolution is set separately."));
                         ui.end_row();
                     }
                 }
@@ -691,7 +689,7 @@ impl Options {
                     target_tolerance(ui, &mut self.miss_km);
                 }
                 if self.ensemble || self.method == Method::J {
-                    ui.label(if self.ensemble { "J averaging width" } else { "Averaging width" });
+                    ui.label(if self.ensemble { tr("J averaging width") } else { tr("Averaging width") });
                     ui.add(
                         DragValue::new(&mut self.width_km)
                             .speed(0.1)
@@ -701,7 +699,7 @@ impl Options {
                     ui.end_row();
                 }
                 if map || scanning || self.ensemble || self.method == Method::J {
-                    ui.label("Bandwidth");
+                    ui.label(tr("Bandwidth"));
                     ui.add(
                         DragValue::new(&mut self.bandwidth_hz)
                             .speed(10.)
@@ -714,12 +712,9 @@ impl Options {
         if scanning {
             if let Ok(freqs) = self.ranges.frequencies() {
                 if self.ensemble {
-                    ui.small(format!("{} frequencies × {} methods · {} solves. The slice shows each method’s best frequency.", freqs.len(), Method::ALL.len(), freqs.len() * Method::ALL.len()));
+                    ui.small(crate::i18n::msg("{0} frequencies × {1} methods · {2} solves. The slice shows each method’s best frequency.", &[&freqs.len(), &Method::ALL.len(), &(freqs.len() * Method::ALL.len())]));
                 } else {
-                    ui.small(format!(
-                        "{} frequencies · the slice will show the best result at the power limit.",
-                        freqs.len()
-                    ));
+                    ui.small(crate::i18n::msg("{0} frequencies · the slice will show the best result at the power limit.", &[&freqs.len()]));
                 }
             }
         }
@@ -728,24 +723,24 @@ impl Options {
             ui.small(if count == 1 {
                 "1 launch".to_owned()
             } else {
-                format!("{count} launches")
+                crate::i18n::msg("{0} launches", &[&count])
             });
         }
-        ui.checkbox(&mut self.terrain, "Use terrain horizons")
-            .on_hover_text("Check station A’s launch angle against the terrain horizon. Slice homing also checks the receiver horizon.");
-        ui.collapsing("Advanced options", |ui| {
+        ui.checkbox(&mut self.terrain, tr("Use terrain horizons"))
+            .on_hover_text(tr("Check station A’s launch angle against the terrain horizon. Slice homing also checks the receiver horizon."));
+        ui.collapsing(tr("Advanced options"), |ui| {
             let mut refine = false;
             if let Some(m) = coverage.filter(|_| !endpoint) {
-                ui.checkbox(m.adaptive_launches, "Adaptive launch sampling")
-                    .on_hover_text("Add launch directions where neighboring rays land far apart or differ in signal strength. Keeps the receiver grid fixed.");
-                ui.checkbox(m.refine, "Refine coverage gaps")
-                    .on_hover_text("Search for arrivals in selected gaps near fan returns. This can add substantial time at each frequency.");
+                ui.checkbox(m.adaptive_launches, tr("Adaptive launch sampling"))
+                    .on_hover_text(tr("Add launch directions where neighboring rays land far apart or differ in signal strength. Keeps the receiver grid fixed."));
+                ui.checkbox(m.refine, tr("Refine coverage gaps"))
+                    .on_hover_text(tr("Search for arrivals in selected gaps near fan returns. This can add substantial time at each frequency."));
                 refine = *m.refine;
             }
             egui::Grid::new("trace_limits")
                 .num_columns(2)
                 .show(ui, |ui| {
-                    ui.label("Step size");
+                    ui.label(tr("Step size"));
                     ui.add(
                         DragValue::new(&mut self.step_km)
                             .speed(0.5)
@@ -753,22 +748,22 @@ impl Options {
                             .suffix(" km"),
                     );
                     ui.end_row();
-                    ui.label("Solver tolerance");
+                    ui.label(tr("Solver tolerance"));
                     powers(ui, "tolerance", &mut self.tolerance, 3..=9);
                     ui.end_row();
                     if refine && !self.ensemble {
                         self.search_controls(ui, false);
                     }
                     if self.ensemble || endpoint || refine {
-                        ui.label(if map { "Seeds per arc" } else { "Search seeds" });
+                        ui.label(if map { tr("Seeds per arc") } else { tr("Search seeds") });
                         ui.add(DragValue::new(&mut self.max_seeds).range(1..=256));
                         ui.end_row();
                     }
                     if self.ensemble || self.method == Method::I {
-                        ui.label("Max legs per launch");
+                        ui.label(tr("Max legs per launch"));
                         ui.add(DragValue::new(&mut self.max_legs).range(2..=128));
                         ui.end_row();
-                        ui.label("Branch power floor");
+                        ui.label(tr("Branch power floor"));
                         powers(ui, "branch_floor", &mut self.branch_floor, 1..=9);
                         ui.end_row();
                     }
@@ -788,7 +783,7 @@ impl Options {
                 &mut self.search_step_deg,
             );
         } else if self.ensemble || self.method != Method::F {
-            ui.label("Search interval");
+            ui.label(tr("Search interval"));
             ui.add(
                 DragValue::new(&mut self.search_step_deg)
                     .speed(0.05)
@@ -807,14 +802,14 @@ pub(super) fn homing_elevations(ui: &mut Ui, start: &mut f64, stop: &mut f64, st
         ("Elevation stop", stop, 0., "Highest transmitter launch angle to search. Set equal to start for a single elevation."),
         ("Elevation increment", step, 0.05, "Initial spacing between launch angles. The solver can refine inside the selected range."),
     ] {
-        ui.label(label).on_hover_text(hint);
+        ui.label(tr(label)).on_hover_text(tr(hint));
         ui.add(
             DragValue::new(value)
                 .speed(0.05)
                 .range(min..=90.)
                 .max_decimals(4)
                 .suffix("°"),
-        ).on_hover_text(hint);
+        ).on_hover_text(tr(hint));
         ui.end_row();
     }
 }
@@ -837,7 +832,7 @@ impl ranges::Settings {
             ("End frequency", &mut self.stop_mhz, 0.01),
             ("Frequency step", &mut self.step_mhz, 0.000001),
         ] {
-            ui.label(label);
+            ui.label(tr(label));
             ui.add(
                 DragValue::new(value)
                     .range(min..=70.)
@@ -851,7 +846,7 @@ impl ranges::Settings {
 
     pub(super) fn controls(&mut self, ui: &mut Ui) {
         self.frequency_controls(ui);
-        ui.label("Power limit");
+        ui.label(tr("Power limit"));
         ui.add(
             DragValue::new(&mut self.max_w)
                 .range(0.000001..=1500.)
@@ -859,20 +854,20 @@ impl ranges::Settings {
                 .max_decimals(6)
                 .suffix(" W"),
         )
-        .on_hover_text("Find the minimum power that meets the target, up to this limit.");
+        .on_hover_text(tr("Find the minimum power that meets the target, up to this limit."));
         ui.end_row();
-        ui.label("Target likelihood");
+        ui.label(tr("Target likelihood"));
         ui.add(DragValue::new(&mut self.target_pct).range(1..=99).suffix("%"))
-            .on_hover_text("Chance of reaching the required signal-to-noise ratio given the modeled path and 8 dB signal variability.");
+            .on_hover_text(tr("Chance of reaching the required signal-to-noise ratio given the modeled path and 8 dB signal variability."));
         ui.end_row();
-        ui.label("Required SNR");
+        ui.label(tr("Required SNR"));
         ui.add(
             DragValue::new(&mut self.required_snr_db)
                 .range(-60.0..=60.)
                 .speed(0.5)
                 .suffix(" dB"),
         )
-        .on_hover_text("Minimum signal-to-noise ratio at the receiver in the chosen bandwidth.");
+        .on_hover_text(tr("Minimum signal-to-noise ratio at the receiver in the chosen bandwidth."));
         ui.end_row();
     }
 }
@@ -916,7 +911,7 @@ impl State {
             Some(run.options.method)
         };
         let title = method.map_or_else(|| ENSEMBLE.to_owned(), short_name);
-        egui::Window::new(format!("Homing Ranges · {title}  #{id}"))
+        egui::Window::new(crate::i18n::msg("Homing Ranges · {0}  #{1}", &[&title, &id]))
             .id(egui::Id::unique("homing_ranges"))
             .open(&mut open)
             .default_pos(egui::pos2(panel.max_rect().right() + 24., 16.))
@@ -928,11 +923,11 @@ impl State {
                 let Some(layer) = run.layers.iter().find(|l| Some(l.id.method) == method) else {
                     self.report_method = run.comparison_ui(ui, self.color_by);
                     if !current {
-                        ui.colored_label(ui.visuals().warn_fg_color, "Path or direction changed. Run again to update this result.");
+                        ui.colored_label(ui.visuals().warn_fg_color, tr("Path or direction changed. Run again to update this result."));
                     }
                     return;
                 };
-                if run.options.ensemble && ui.small_button("All methods").clicked() {
+                if run.options.ensemble && ui.small_button(tr("All methods")).clicked() {
                     self.report_method = None;
                 }
                 let Some(report) = &layer.report else { return };
@@ -943,10 +938,10 @@ impl State {
                 let cap = fmt_deg(settings.max_w);
                 let target = settings.target_pct;
                 ui.horizontal_wrapped(|ui| {
-                    ui.heading(format!("Best sample · {} MHz", fmt_deg(best.mhz)))
+                    ui.heading(crate::i18n::msg("Best sample · {0} MHz", &[&fmt_deg(best.mhz)]))
                         .on_hover_text(&layer.details);
-                    ui.strong(format!("{} at {cap} W", likelihood(link.reliability)));
-                    if ui.add_enabled(allow_use, egui::Button::new("Use best")).clicked() {
+                    ui.strong(crate::i18n::msg("{0} at {1} W", &[&likelihood(link.reliability), &cap]));
+                    if ui.add_enabled(allow_use, egui::Button::new(tr("Use best"))).clicked() {
                         selection = Some((best.mhz, link.min_w.unwrap_or(settings.max_w)));
                     }
                 });
@@ -954,14 +949,13 @@ impl State {
                     let spans: Vec<_> = report.spans().map(|(a, b)| {
                         if a == b { fmt_deg(a) } else { format!("{}–{}", fmt_deg(a), fmt_deg(b)) }
                     }).collect();
-                    ui.label(format!("For ≥{target}% at {} MHz, use {}.", fmt_deg(best.mhz), power_range(link, settings)));
-                    ui.label(format!("Samples reaching {target}% at {cap} W · {} MHz", spans.join(", ")));
+                    ui.label(crate::i18n::msg("For ≥{0}% at {1} MHz, use {2}.", &[&target, &fmt_deg(best.mhz), &power_range(link, settings)]));
+                    ui.label(crate::i18n::msg("Samples reaching {0}% at {1} W · {2} MHz", &[&target, &cap, &spans.join(", ")]));
                 } else {
                     ui.colored_label(ui.visuals().warn_fg_color,
-                        format!("No sample reached {target}% within the power limit."));
+                        crate::i18n::msg("No sample reached {0}% within the power limit.", &[&target]));
                 }
-                ui.small(format!("{} samples · {} MHz step · frequencies between samples are untested.",
-                    report.samples.len(), fmt_deg(settings.step_mhz)));
+                ui.small(crate::i18n::msg("{0} samples · {1} MHz step · frequencies between samples are untested.", &[&report.samples.len(), &fmt_deg(settings.step_mhz)]));
                 ui.separator();
                 let height = (ctx.content_rect().height() * 0.39).min(340.);
                 egui::ScrollArea::vertical().id_salt(("range_samples", id)).max_height(height)
@@ -977,9 +971,9 @@ impl State {
                 ui.small(format!("{} · SNR ≥ {:+} dB in {} Hz · {} dB signal variability",
                     if run.from_b { "B → A" } else { "A → B" }, settings.required_snr_db,
                     fmt_deg(run.options.bandwidth_hz), hf_raytracers::Service::default().sigma_db));
-                ui.small("Likelihood estimates assume the strongest verified path and the modeled receiver noise. The slice shows the best frequency at the power limit.");
+                crate::i18n::small(ui, "Likelihood estimates assume the strongest verified path and the modeled receiver noise. The slice shows the best frequency at the power limit.");
                 if !current {
-                    ui.colored_label(ui.visuals().warn_fg_color, "Path or direction changed. Run again to update this result.");
+                    ui.colored_label(ui.visuals().warn_fg_color, tr("Path or direction changed. Run again to update this result."));
                 }
             });
         if let (Some(method), Some((mhz, power_w))) = (method, selection) {
@@ -1016,8 +1010,8 @@ impl ranges::Report {
         ui.strong("MHz");
         ui.strong(format!("At {} W", fmt_deg(settings.max_w)));
         ui.strong("SNR")
-            .on_hover_text("Signal-to-noise ratio at the power limit.");
-        ui.strong(format!("Power for ≥{}%", settings.target_pct));
+            .on_hover_text(tr("Signal-to-noise ratio at the power limit."));
+        ui.strong(crate::i18n::msg("Power for ≥{0}%", &[&settings.target_pct]));
         ui.end_row();
         for (i, sample) in self.samples.iter().enumerate() {
             let freq = fmt_deg(sample.mhz);
@@ -1043,15 +1037,15 @@ impl ranges::Report {
                     );
                     ui.label(format!("{:+.1} dB", link.snr_db));
                     ui.label(power_range(link, settings));
-                    if ui.add_enabled(allow_use, egui::Button::new("Use").small())
-                        .on_hover_text("Open a new Homing solver draft at this frequency and the lowest listed power. Below target, use the power limit.")
-                        .on_disabled_hover_text("Return to this path and finish editing the current trace first.")
+                    if ui.add_enabled(allow_use, egui::Button::new(tr("Use")).small())
+                        .on_hover_text(tr("Open a new Homing solver draft at this frequency and the lowest listed power. Below target, use the power limit."))
+                        .on_disabled_hover_text(tr("Return to this path and finish editing the current trace first."))
                         .clicked() {
                         selected = Some((sample.mhz, link.min_w.unwrap_or(settings.max_w)));
                     }
                 }
                 Err(reason) => {
-                    ui.weak("Unavailable").on_hover_text(reason);
+                    ui.weak(tr("Unavailable")).on_hover_text(tr(reason));
                     ui.weak("—");
                     ui.weak("—");
                 }
@@ -1065,11 +1059,7 @@ impl ranges::Report {
 impl Run {
     fn comparison_ui(&self, ui: &mut Ui, by: ColorBy) -> Option<Method> {
         let settings = &self.options.ranges;
-        ui.heading(format!(
-            "{} of {} methods found paths",
-            self.layers.len(),
-            Method::ALL.len()
-        ));
+        ui.heading(crate::i18n::msg("{0} of {1} methods found paths", &[&self.layers.len(), &Method::ALL.len()]));
         ui.label(format!(
             "{}–{} MHz · {} MHz step · {} W limit",
             fmt_deg(settings.start_mhz),
@@ -1077,9 +1067,7 @@ impl Run {
             fmt_deg(settings.step_mhz),
             fmt_deg(settings.max_w)
         ));
-        ui.small(
-            "Each row shows that method’s best sample. Open a row for the full frequency scan.",
-        );
+        crate::i18n::small(ui, "Each row shows that method’s best sample. Open a row for the full frequency scan.");
         ui.separator();
         let mut selected = None;
         egui::ScrollArea::vertical()
@@ -1089,10 +1077,10 @@ impl Run {
                     .striped(true)
                     .spacing([12., 5.])
                     .show(ui, |ui| {
-                        ui.strong("Method");
+                        ui.strong(tr("Method"));
                         ui.strong("MHz");
-                        ui.strong("At limit");
-                        ui.strong(format!("Power for ≥{}%", settings.target_pct));
+                        ui.strong(tr("At limit"));
+                        ui.strong(crate::i18n::msg("Power for ≥{0}%", &[&settings.target_pct]));
                         ui.end_row();
                         for method in Method::ALL {
                             if let Some(layer) = self.layers.iter().find(|l| l.id.method == method)
@@ -1110,7 +1098,7 @@ impl Run {
                                 ui.label(fmt_deg(best.mhz));
                                 ui.label(likelihood(link.reliability));
                                 ui.label(power_range(link, settings));
-                                if ui.small_button("View ranges").clicked() {
+                                if ui.small_button(tr("View ranges")).clicked() {
                                     selected = Some(method);
                                 }
                             } else if let Some((_, reason)) =
@@ -1120,7 +1108,7 @@ impl Run {
                                     .on_hover_text(method_name(method));
                                 ui.weak("—");
                                 ui.weak("—");
-                                ui.weak("Unavailable").on_hover_text(reason);
+                                ui.weak(tr("Unavailable")).on_hover_text(tr(reason));
                             }
                             ui.end_row();
                         }
@@ -1134,7 +1122,7 @@ impl Run {
             fmt_deg(self.options.bandwidth_hz),
             hf_raytracers::Service::default().sigma_db
         ));
-        ui.small("Estimates are conditional on each method’s strongest verified path.");
+        crate::i18n::small(ui, "Estimates are conditional on each method’s strongest verified path.");
         selected
     }
 }

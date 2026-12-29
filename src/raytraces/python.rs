@@ -1,5 +1,6 @@
 //! Explicit, local Python bindings. Merely reading a benchmark, displaying an
 //! editor or starting Trayzers must never execute an interpreter.
+use crate::i18n::tr;
 mod worker;
 use super::{Control, Method, Profile};
 use hf_raytracers::{
@@ -149,11 +150,11 @@ pub(crate) fn controls(ui: &mut egui::Ui) {
     let mut state = EDITOR.lock().unwrap();
     ui.separator();
     ui.horizontal(|ui| {
-        ui.strong("Python raytracers");
-        if ui.button("Manage…").clicked() {
+        ui.strong(tr("Python raytracers"));
+        if ui.button(tr("Manage…")).clicked() {
             state.open = true;
         }
-        ui.label(format!("{} enabled", registered().len()));
+        ui.label(crate::i18n::msg("{0} enabled", &[&registered().len()]));
     });
     if !state.open && state.pending.is_none() {
         return;
@@ -184,7 +185,7 @@ pub(crate) fn controls(ui: &mut egui::Ui) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
-    egui::Window::new("Python raytracers")
+    egui::Window::new(tr("Python raytracers"))
         .open(&mut open)
         .default_width(650.)
         .vscroll(true)
@@ -194,7 +195,7 @@ pub(crate) fn controls(ui: &mut egui::Ui) {
             if busy {
                 ui.spinner();
             }
-            ui.label(&state.notice);
+            ui.label(tr(&state.notice));
         });
     state.open = open;
 }
@@ -208,10 +209,10 @@ impl Editor {
             ui.push_id(r.key, |ui| {
                 ui.horizontal(|ui| {
                     save |= ui.checkbox(&mut r.enabled, &r.label).changed();
-                    if ui.button("Edit").clicked() {
+                    if ui.button(tr("Edit")).clicked() {
                         self.draft = r.clone();
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui.button(tr("Remove")).clicked() {
                         remove = Some(r.key);
                     }
                 });
@@ -234,11 +235,11 @@ impl Editor {
         }
         ui.separator();
         ui.strong(if self.draft.key == 0 {
-            "Add a solver"
+            tr("Add a solver")
         } else {
-            "Edit solver"
+            tr("Edit solver")
         });
-        ui.label("Choose a Python environment with pytrazers installed. A trusted solver runs with your user permissions.");
+        ui.label(tr("Choose a Python environment with pytrazers installed. A trusted solver runs with your user permissions."));
         let d = &mut self.draft;
         if d.factory.is_empty() && d.source.is_empty() {
             d.factory = "Solver".into();
@@ -251,37 +252,37 @@ impl Editor {
                     ("Python path", &mut d.python, python_hint),
                     ("Solver file or entry:name", &mut d.source, ""),
                 ] {
-                    ui.label(label);
+                    ui.label(tr(label));
                     ui.add(
                         egui::TextEdit::singleline(value)
                             .hint_text(egui::RichText::new(hint).small())
                             .min_size(egui::vec2(405., 0.)),
                     );
-                    if ui.button("Browse…").clicked() {
+                    if ui.button(tr("Browse…")).clicked() {
                         if let Some(p) = rfd::FileDialog::new().pick_file() {
                             *value = p.display().to_string();
                         }
                     }
                     ui.end_row();
                 }
-                ui.label("Class Name");
+                ui.label(tr("Class Name"));
                 ui.add_enabled(
                     !d.source.starts_with("entry:"),
                     egui::TextEdit::singleline(&mut d.factory),
                 );
                 ui.end_row();
-                ui.label("Label (optional)");
+                ui.label(tr("Label (optional)"));
                 ui.text_edit_singleline(&mut d.label);
                 ui.end_row();
             });
         ui.horizontal(|ui| {
-            if ui.button("Trust, check and save").clicked() {
+            if ui.button(tr("Trust, check and save")).clicked() {
                 let draft = self.draft.clone();
                 self.notice = "Checking interpreter and solver…".into();
                 self.pending = Some(std::thread::spawn(move || draft.probe()));
                 ui.ctx().request_repaint();
             }
-            if ui.button("New").clicked() {
+            if ui.button(tr("New")).clicked() {
                 self.draft = Registration::default();
                 self.notice.clear();
             }

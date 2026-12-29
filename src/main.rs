@@ -16,6 +16,7 @@ mod ecmwf;
 mod geo;
 mod hdf5;
 mod identity;
+mod i18n;
 mod ionex;
 mod iono;
 mod layers;

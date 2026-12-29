@@ -1,5 +1,6 @@
 //! On-demand polar coverage maps. Each completed run owns a snapshot of
 //! the results, independent of the slice layers and live feed refreshes.
+use crate::i18n::tr;
 mod benchmark;
 pub(super) use benchmark::{MapPreview, MapResult};
 mod compute;
@@ -526,14 +527,14 @@ impl State {
                 if !has(Metric::LongAdvantage) {
                     let long = maps.settings.long_path == has(Metric::Frequency);
                     ui.label(if long {
-                        "Only the long path returned."
+                        tr("Only the long path returned.")
                     } else {
-                        "Only the short path returned."
+                        tr("Only the short path returned.")
                     });
                 }
             }
             if let Some(reason) = rasters.iter().find_map(|r| failure::Reason::at(r, idx)) {
-                ui.add(egui::Label::new(reason.hint()).wrap());
+                ui.add(egui::Label::new(tr(reason.hint())).wrap());
             }
         });
     }

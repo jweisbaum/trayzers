@@ -2,6 +2,7 @@
 //! map coverage overlay, the slice-view layer bands and mirror hops, and
 //! the hour × frequency prediction table.
 
+use crate::i18n::tr;
 use crate::ccir::{Ccir, CoefSet, ModipGrid};
 use crate::geo::LatLon;
 use crate::ionomodel::{Band, Layer};
@@ -1288,7 +1289,7 @@ impl HexHist {
                 painter.text(
                     base + Vec2::new(1.0, -h),
                     Align2::LEFT_TOP,
-                    format!("max {most}"),
+                    crate::i18n::msg("max {0}", &[&most]),
                     style.small_font.clone(),
                     Color32::from_gray(235),
                 );
@@ -2179,7 +2180,7 @@ pub fn draw_day_table(
     painter.text(
         Pos2::new(xn + 3.0, plot.top() + 2.0),
         Align2::LEFT_TOP,
-        "now",
+        tr("now"),
         style.small_font.clone(),
         Color32::WHITE,
     );

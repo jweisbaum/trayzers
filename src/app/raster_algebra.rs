@@ -1,4 +1,5 @@
 //! Raster algebra operates on physical grid values, before colour mapping.
+use crate::i18n::tr;
 use super::{
     raster_picker::{self, Choice, Mode},
     Raster, TrayzersApp,
@@ -296,7 +297,7 @@ impl TrayzersApp {
                         }
                         self.algebra.pair[index] = layer;
                         if let Some(valid) = layer.and_then(|r| self.raster_valid_time(r)) {
-                            ui.small(format!("Valid time  {valid}"));
+                            ui.small(crate::i18n::msg("Valid time  {0}", &[&valid]));
                         }
                         if let Some(Raster::Density(source)) = layer {
                             self.density_options(ui, source, index == 1);
@@ -323,7 +324,7 @@ impl TrayzersApp {
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(r.label()).wrap());
                         if let Some(valid) = self.raster_valid_time(r) {
-                            ui.small(format!("Valid time  {valid}"));
+                            ui.small(crate::i18n::msg("Valid time  {0}", &[&valid]));
                         }
                     });
                 });
@@ -354,11 +355,11 @@ impl TrayzersApp {
             && (op != Operation::Difference || inputs.len() == 2)
             && self.map_rasters.matches(op, &inputs);
         ui.add_space(4.);
-        let heading = ui.strong("Layer options");
+        let heading = ui.strong(tr("Layer options"));
         self.map_rasters.options(ui, Choice::Algebra(op), unit);
         let details = if op == Operation::H3Histogram {
             let slider =
-                ui.add(egui::Slider::new(&mut self.algebra.h3_level, 0..=6).text("H3 level"));
+                ui.add(egui::Slider::new(&mut self.algebra.h3_level, 0..=6).text(tr("H3 level")));
             if let Some(data) = self.map_rasters.histogram.data.as_ref().filter(|_| ready) {
                 data.preview_total(ui);
             }
@@ -372,16 +373,16 @@ impl TrayzersApp {
         if ready && (mixed || self.map_rasters.scale().is_none()) {
             details.on_hover_ui(|ui| {
                 if mixed {
-                    ui.small("Mixed units. Values are combined without conversion.");
+                    ui.small(tr("Mixed units. Values are combined without conversion."));
                 }
                 if !self.map_rasters.missing.is_empty() {
                     for &r in &self.map_rasters.missing {
-                        ui.small(format!("No data for {}", r.label()));
+                        ui.small(crate::i18n::msg("No data for {0}", &[&r.label()]));
                     }
                 } else if op == Operation::H3Histogram {
                     self.map_rasters.histogram.legend(ui, self.algebra.h3_level, unit);
                 } else if self.map_rasters.scale().is_none() {
-                    ui.small("No valid values in the shared coverage.");
+                    ui.small(tr("No valid values in the shared coverage."));
                 }
             });
         }

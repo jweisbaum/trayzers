@@ -2019,15 +2019,36 @@ few minutes and after each terrain download, and the files changed longest
 ago are deleted until it fits. Saved locations (with their own terrain
 profile and scans) and antennas are not in the cache.
 
-Open **Settings…** beside **Library…** at the bottom right to choose the
-[Compute Backend](#gpu-acceleration), check cache usage, set the cache
-limit (50 to 1024 MB) or delete the cache. Trayzers keeps the backend and
-cache limit in `settings.json`.
+Open **Settings…** beside **Library…** at the bottom right. Use **Language**
+to switch immediately between English (the default), French, Italian,
+German, Spanish, Simplified Chinese, Japanese, Korean, Portuguese, Arabic,
+Ukrainian, Russian and Hebrew. Each language appears under its own name.
+The translations work offline. Some technical descriptions and diagnostics
+remain in English. Layer searches accept both English and translated names.
+
+Settings also lets you choose the [Compute Backend](#gpu-acceleration),
+check cache usage, set the cache limit (50 to 1024 MB) or delete the cache.
+Trayzers keeps the language, backend and cache limit in `settings.json`.
 
 The views of the main window (location, azimuth, interactive) are put in
 another order by dragging the tab at the foot of a view onto another view.
 
 ## Building
+
+### Updating translations
+
+The [UI catalogs](assets/i18n) use the English text as the key and fallback.
+Keep numbered placeholders such as `{0}` intact when editing a translation.
+The initial translations were made with assistance from
+[Argos Translate models](https://github.com/argosopentech/argospm-index).
+Run `cargo test --bin Trayzers i18n::` to check the catalogs and font coverage.
+If a new character needs a glyph, install Python's `fonttools` and run
+`python3 tools/subset-ui-fonts.py /path/to/google/fonts/ofl` with a local
+copy of [Google Fonts](https://github.com/google/fonts/tree/main/ofl)
+containing Noto Sans SC, JP, KR, Arabic and Hebrew. The [font subsets and
+license](assets/fonts) are included in the repository for regular builds.
+
+### Building the desktop app
 
 Requires a stable Rust toolchain (1.89 or newer). Windows MSVC builds
 use the Windows SDK resource compiler to embed the app icon. The
@@ -2084,7 +2105,7 @@ requests and assembles a universal macOS `.app` from the two Mac builds.
 Keep the version in `Cargo.toml`, `Cargo.lock`, `packaging/Info.plist` and
 `packaging/Trayzers.rc` in sync. Check the two library revisions pinned in
 `tools/checkout-libraries.sh` before tagging the release commit.
-Push an annotated version tag such as `v0.1.0` with the release notes in
+Push an annotated version tag such as `v0.1.1` with the release notes in
 the tag message. GitHub Actions checks out both libraries on each runner,
 runs the tests and builds all six targets. Once all checks pass, it publishes
 the Mac disk images, Windows and Linux executables, archives, license notices

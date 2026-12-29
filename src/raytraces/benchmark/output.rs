@@ -1,4 +1,5 @@
 //! Keep large plots out of the history index. Only the expanded row is decoded.
+use crate::i18n::tr;
 use super::super::{ColorBy, Layer, LayerId, Ray, State};
 use super::*;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
@@ -229,7 +230,7 @@ struct SlicePreview {
 impl SlicePreview {
     fn show(&mut self, ui: &mut Ui) {
         if let Some(report) = &self.layer.report {
-            ui.strong(format!("Best path at {} MHz", report.best().mhz));
+            ui.strong(crate::i18n::msg("Best path at {0} MHz", &[&report.best().mhz]));
             egui::ScrollArea::both()
                 .id_salt("frequencies")
                 .max_height(185.)
@@ -251,16 +252,16 @@ impl SlicePreview {
                                     ui.label(format!("{:.1}%", 100. * l.reliability));
                                     ui.label(l.min_w.map_or("—".into(), |w| w.to_string()));
                                     ui.label(if l.min_w.is_some() {
-                                        "Meets target"
+                                        tr("Meets target")
                                     } else {
-                                        "Below target"
+                                        tr("Below target")
                                     });
                                 }
                                 Err(e) => {
                                     ui.label("—");
                                     ui.label("—");
                                     ui.label("—");
-                                    ui.label("No path").on_hover_text(e);
+                                    ui.label(tr("No path")).on_hover_text(e);
                                 }
                             }
                             ui.end_row();
@@ -269,18 +270,15 @@ impl SlicePreview {
                 });
         }
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Color rays by");
+            ui.strong(tr("Color rays by"));
             egui::ComboBox::from_id_salt("history_colors")
-                .selected_text(self.colors.label())
+                .selected_text(tr(self.colors.label()))
                 .show_ui(ui, |ui| {
                     for c in ColorBy::ALL {
-                        ui.selectable_value(&mut self.colors, c, c.label());
+                        ui.selectable_value(&mut self.colors, c, tr(c.label()));
                     }
                 });
-            ui.label(format!(
-                "{:.1} km · {:.1}° bearing",
-                self.section.max_km, self.section.az_deg
-            ));
+            ui.label(crate::i18n::msg("{0} km · {1}° bearing", &[&format_args!("{:.1}", self.section.max_km), &format_args!("{:.1}", self.section.az_deg)]));
         });
         let size = egui::vec2(
             ui.available_width(),

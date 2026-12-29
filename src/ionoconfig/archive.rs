@@ -1,5 +1,6 @@
 //! Immutable archive snapshots. The source file is retained verbatim alongside
 //! a compact, checksummed geographic volume for offline use by every worker.
+use crate::i18n::tr;
 mod catalog;
 mod decode;
 mod storage;
@@ -170,7 +171,7 @@ impl Downloads {
                 if ui
                     .add_enabled(
                         !job.progress.cancel.load(Relaxed),
-                        egui::Button::new("Cancel download"),
+                        egui::Button::new(tr("Cancel download")),
                     )
                     .clicked()
                 {

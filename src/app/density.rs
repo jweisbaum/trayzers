@@ -1,5 +1,6 @@
 //! One electron density background. A model change replaces the background
 //! without touching the raytraces, comparison lines or other slice layers.
+use crate::i18n::tr;
 use super::TrayzersApp;
 use crate::ionoconfig::{IonoConfig, ModelType};
 use crate::ionomodel::config_label;
@@ -163,10 +164,10 @@ impl State {
                     ui.colored_label(ui.visuals().warn_fg_color, e);
                 }
                 Some(Work::Sampling(..)) => {
-                    ui.small("Sampling electron density…");
+                    ui.small(tr("Sampling electron density…"));
                 }
                 None if self.uses_wam() && open => {
-                    ui.small("Waiting for the shared WAM-IPE profile.");
+                    ui.small(tr("Waiting for the shared WAM-IPE profile."));
                 }
                 _ => {}
             }

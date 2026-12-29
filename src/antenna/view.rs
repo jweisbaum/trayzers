@@ -434,7 +434,7 @@ pub fn draw_terrain_rim(painter: &Painter, rect: Rect, horizon: &[f32], hover: O
     painter.text(
         rect.right_top() + Vec2::new(18.0, -20.0),
         Align2::RIGHT_TOP,
-        format!("terrain horizon 0…{top:.0}°"),
+        crate::i18n::msg("terrain horizon 0…{0}°", &[&format_args!("{:.0}", top)]),
         FontId::proportional(10.0),
         Color32::from_gray(210),
     );
@@ -788,7 +788,7 @@ pub fn draw_3d(
         painter.text(
             end,
             Align2::LEFT_BOTTOM,
-            format!("model +x axis {x_bearing_deg:.0}°"),
+            crate::i18n::msg("model +x axis {0}°", &[&format_args!("{:.0}", x_bearing_deg)]),
             FontId::proportional(10.0),
             Color32::from_rgb(255, 215, 80),
         );

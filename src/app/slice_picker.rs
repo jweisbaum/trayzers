@@ -76,7 +76,7 @@ fn selectable_layers(
         if group != Some(heading) {
             group = Some(heading);
             ui.add_space(3.0);
-            ui.label(RichText::new(heading).small().strong().color(color));
+            ui.label(RichText::new(crate::i18n::tr(heading)).small().strong().color(color));
         }
         let mut checked = choice.checked;
         let mut checkbox = |ui: &mut Ui| {
@@ -101,7 +101,7 @@ fn selectable_layers(
             row = row.highlight();
         }
         if let Some(reason) = choice.disabled {
-            row.on_disabled_hover_text(reason)
+            row.on_disabled_hover_text(crate::i18n::tr(reason))
         } else if item.hint.is_empty() {
             row
         } else {
@@ -114,7 +114,7 @@ fn selectable_layers(
 impl TrayzersApp {
     pub(super) fn slice_layers_ui(&mut self, ui: &mut Ui, section: Section) {
         let mut items = Vec::new();
-        layer_picker::dropdown(ui, "slice_layers", "Select layers…", |ui, popup| {
+        layer_picker::dropdown(ui, "slice_layers", crate::i18n::tr("Select layers…"), |ui, popup| {
             items = self.slice_choices(section, false);
             if let Some((layer, on)) = selectable_layers(
                 ui,
@@ -133,7 +133,7 @@ impl TrayzersApp {
         } else {
             items.retain(|item| item.key.checked);
         }
-        ui.small(format!("Enabled ({})", items.len()));
+        ui.small(crate::i18n::msg("Enabled ({0})", &[&items.len()]));
         for item in items {
             let layer = item.key.layer;
             ui.horizontal_top(|ui| {
@@ -169,7 +169,7 @@ impl TrayzersApp {
                             _ => false,
                         };
                         if waiting {
-                            label.push_str(" (waiting for data)");
+                            label.push_str(crate::i18n::tr(" (waiting for data)"));
                         }
                     }
                     _ => {}
@@ -308,7 +308,7 @@ impl TrayzersApp {
             };
             let key = Choice::new(Layer::Flag(i), *on);
             let mut item = Item::layer(key, name, dataset, units, hint);
-            item.label = name.into();
+            item.label = crate::i18n::tr(name).into();
             items.push(item);
         }
         // The slice uses a full vertical density profile, not a map height range.
@@ -368,14 +368,15 @@ fn ionosphere_choices(
                 }
             }
         }
-        let name = format!("{} layer", row.label());
+        let original = format!("{} layer", row.label());
+        let name = crate::i18n::logical("{0} layer").replace("{0}", row.label());
         if sources.is_empty() && !enabled_only {
             let key = Choice {
                 layer: Layer::Unavailable,
                 checked: false,
                 disabled: Some("Save a compatible ionosphere model in the Library first."),
             };
-            items.push(Item::layer(key, &name, "", "km", ""));
+            items.push(Item::layer(key, &name, "", "km", "").aliases("", &original, ""));
         }
         sources.sort_by_key(|(s, _, _)| !s.thickness());
         for (source, dataset, hint) in sources {
@@ -389,9 +390,13 @@ fn ionosphere_choices(
                 continue;
             }
             let key = Choice::new(Layer::Band(row, source), checked);
-            let label = if band { name.clone() } else { format!("{name} height only") };
-            let aliases = if band { "band height and thickness" } else { "peak line" };
-            items.push(Item::layer(key, &label, &dataset, "km", hint).aliases("", aliases, ""));
+            let (label, aliases) = if band {
+                (name.clone(), format!("{original} band height and thickness"))
+            } else {
+                let height = crate::i18n::logical("{0} layer height only").replace("{0}", row.label());
+                (height, format!("{original} height only peak line"))
+            };
+            items.push(Item::layer(key, &label, &dataset, "km", hint).aliases("", &aliases, ""));
         }
     }
 }
@@ -486,7 +491,7 @@ mod tests {
                 |ui| {
                     ui.set_width(290.);
                     let id = ui.make_persistent_id(egui::IdSalt::new("slice_layers"));
-                    layer_picker::dropdown(ui, "slice_layers", "Select layers…", |ui, popup| {
+                    layer_picker::dropdown(ui, "slice_layers", crate::i18n::tr("Select layers…"), |ui, popup| {
                         if let Some((layer, checked)) =
                             selectable_layers(ui, popup, &mut search, &items, Default::default())
                         {

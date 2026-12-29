@@ -1,5 +1,6 @@
 //! The eframe application: side panel, zoomable azimuthal map, layer toggles.
 
+use crate::i18n::tr;
 mod density;
 mod range_slider;
 mod layer_picker;
@@ -783,17 +784,17 @@ fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna
         *selected = RingColor::AngularElevation;
     }
     ui.horizontal(|ui| {
-        ui.label("Colour by");
+        ui.label(tr("Colour by"));
         egui::ComboBox::from_id_salt("ring_color")
             .width(ui.available_width())
             .wrap()
-            .selected_text(selected.label())
+            .selected_text(tr(selected.label()))
             .show_ui(ui, |ui| {
                 for mode in RingColor::ALL {
                     if !mode.available(has_antenna) {
                         continue;
                     }
-                    let response = ui.selectable_value(selected, mode, mode.label());
+                    let response = ui.selectable_value(selected, mode, tr(mode.label()));
                     let hint = match mode {
                         RingColor::Gain(GainMode::AtAngle) => {
                             "Station A’s antenna gain at the selected take-off/RX angle in each direction"
@@ -809,7 +810,7 @@ fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna
                         }
                         _ => continue,
                     };
-                    response.on_hover_text(hint);
+                    response.on_hover_text(tr(hint));
                 }
             });
     });
@@ -1182,6 +1183,7 @@ impl TrayzersApp {
         startup: crate::StartupOptions,
         icon: &egui::IconData,
     ) -> Self {
+        crate::i18n::init(&cc.egui_ctx);
         // Solid scroll bars everywhere: the default floating bar fades in and out
         // with pointer movement, which reads as flicker next to a static map.
         cc.egui_ctx
@@ -2272,12 +2274,14 @@ impl TrayzersApp {
     /// The Settings page, full screen like the Library.
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Back").on_hover_text("Return to the map").clicked() {
+            if ui.button(tr("Back")).on_hover_text(tr("Return to the map")).clicked() {
                 self.settings_open = false;
             }
             ui.separator();
-            ui.heading("Settings");
+            ui.heading(tr("Settings"));
         });
+        ui.separator();
+        crate::i18n::controls(ui, &mut self.settings_error);
         ui.separator();
         crate::compute::controls(ui, &mut self.settings_error);
         crate::raytraces::python::controls(ui);
@@ -2286,10 +2290,10 @@ impl TrayzersApp {
         }
         ui.add_space(8.);
         ui.separator();
-        ui.label(egui::RichText::new("Download cache").strong());
-        ui.small("The cache holds map and elevation tiles, terrain profiles for individual stations, and soil and noise estimates shared within each H3 cell. When the cache exceeds its limit, the oldest files are deleted first.");
+        ui.label(egui::RichText::new(tr("Download cache")).strong());
+        crate::i18n::small(ui, "The cache holds map and elevation tiles, terrain profiles for individual stations, and soil and noise estimates shared within each H3 cell. When the cache exceeds its limit, the oldest files are deleted first.");
         if let Some(root) = crate::cache::root() {
-            ui.small(format!("In {}", root.display()));
+            ui.small(crate::i18n::msg("In {0}", &[&root.display()]));
         }
         ui.add_space(6.0);
         let limit = crate::cache::limit();
@@ -2299,20 +2303,20 @@ impl TrayzersApp {
                 ui.add(
                     egui::ProgressBar::new((used as f32 / limit.max(1) as f32).clamp(0.0, 1.0))
                         .desired_width(360.0)
-                        .text(format!("{:.0} MB of {:.0} MB used", mb(used), mb(limit))),
+                        .text(crate::i18n::msg("{0} MB of {1} MB used", &[&format_args!("{:.0}", mb(used)), &format_args!("{:.0}", mb(limit))])),
                 );
             }
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.small("counting…");
+                    ui.small(tr("counting…"));
                 });
             }
         }
         ui.add_space(6.0);
         let mut recount = false;
         ui.horizontal(|ui| {
-            ui.label("Cache size limit");
+            ui.label(tr("Cache size limit"));
             let r = ui.add(
                 egui::DragValue::new(&mut self.cache_limit_mb)
                     .speed(5.0)
@@ -2320,7 +2324,7 @@ impl TrayzersApp {
                     .suffix(" MB")
                     .max_decimals(0),
             );
-            r.clone().on_hover_text("At most 1024 MB (1 GB)");
+            r.clone().on_hover_text(tr("At most 1024 MB (1 GB)"));
             // Applied when the number is settled, not at every step of a drag.
             if r.drag_stopped() || r.lost_focus() {
                 crate::cache::set_limit((self.cache_limit_mb * 1048576.0) as u64);
@@ -2333,8 +2337,8 @@ impl TrayzersApp {
         });
         ui.add_space(6.0);
         if ui
-            .button("Delete cache")
-            .on_hover_text("Delete everything in the cache now. Saved locations, their terrain profiles and point clouds, and antennas are not in the cache and stay.")
+            .button(tr("Delete cache"))
+            .on_hover_text(tr("Delete everything in the cache now. Saved locations, their terrain profiles and point clouds, and antennas are not in the cache and stay."))
             .clicked()
         {
             crate::cache::clear();
@@ -2350,15 +2354,15 @@ impl TrayzersApp {
     fn search_section(&mut self, ui: &mut egui::Ui) {
         use crate::places::{self, Mode};
         let mut search_station: Option<(usize, LatLon)> = None;
-        egui::CollapsingHeader::new("Location search")
+        egui::CollapsingHeader::new(tr("Location search")).id_salt("Location search")
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.layers.search, "Highlight on the map");
+                    ui.checkbox(&mut self.layers.search, tr("Highlight on the map"));
                     if ui
                         .add_enabled(
                             !self.search_text.is_empty() || self.search_found.is_some(),
-                            egui::Button::new("Clear").small(),
+                            egui::Button::new(tr("Clear")).small(),
                         )
                         .clicked()
                     {
@@ -2368,13 +2372,13 @@ impl TrayzersApp {
                 });
                 let mut changed = false;
                 ui.horizontal(|ui| {
-                    ui.label("Search by");
+                    ui.label(tr("Search by"));
                     egui::ComboBox::from_id_salt("search_mode")
-                        .selected_text(self.search_mode.label())
+                        .selected_text(tr(self.search_mode.label()))
                         .show_ui(ui, |ui| {
                             for m in Mode::ALL {
                                 changed |= ui
-                                    .selectable_value(&mut self.search_mode, m, m.label())
+                                    .selectable_value(&mut self.search_mode, m, tr(m.label()))
                                     .changed();
                             }
                         });
@@ -2396,7 +2400,7 @@ impl TrayzersApp {
                 } else if ui
                     .add(
                         egui::TextEdit::singleline(&mut self.search_text)
-                            .hint_text(self.search_mode.hint())
+                            .hint_text(tr(self.search_mode.hint()))
                             .desired_width(190.0),
                     )
                     .changed()
@@ -2417,10 +2421,10 @@ impl TrayzersApp {
                             geo::maidenhead::encode(f.center, 6)
                         ));
                         ui.horizontal(|ui| {
-                            if ui.small_button("Set as station A").clicked() {
+                            if ui.small_button(tr("Set as station A")).clicked() {
                                 search_station = Some((0, f.center));
                             }
-                            if ui.small_button("Set as station B").clicked() {
+                            if ui.small_button(tr("Set as station B")).clicked() {
                                 search_station = Some((1, f.center));
                             }
                         });
@@ -2440,10 +2444,10 @@ impl TrayzersApp {
                         ui.small(
                             egui::RichText::new(match self.search_mode {
                                 Mode::LatLon => {
-                                    "Type a latitude and a longitude, e.g. 39.4, -76.7."
+                                    tr("Type a latitude and a longitude, e.g. 39.4, -76.7.")
                                 }
-                                Mode::Grid => "Type a locator of 2, 4, 6 or 8 characters.",
-                                _ => "Type a 15-digit H3 cell index.",
+                                Mode::Grid => tr("Type a locator of 2, 4, 6 or 8 characters."),
+                                _ => tr("Type a 15-digit H3 cell index."),
                             })
                             .color(Color32::LIGHT_RED),
                         );
@@ -2554,9 +2558,9 @@ impl TrayzersApp {
             // The Library button keeps the right-hand end; tasks fill from the left.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new("Library…").selected(self.library.open))
+                    .add(egui::Button::new(tr("Library…")).selected(self.library.open))
                     .on_hover_text(
-                        "Manage locations, antennas and ionosphere models",
+                        tr("Manage locations, antennas and ionosphere models"),
                     )
                     .clicked()
                 {
@@ -2564,8 +2568,8 @@ impl TrayzersApp {
                     self.settings_open = false;
                 }
                 if ui
-                    .add(egui::Button::new("Settings…").selected(self.settings_open))
-                    .on_hover_text("The download cache: its size limit and how much is used")
+                    .add(egui::Button::new(tr("Settings…")).selected(self.settings_open))
+                    .on_hover_text(tr("Language, compute backend and download cache"))
                     .clicked()
                 {
                     self.settings_open = !self.settings_open;
@@ -2575,16 +2579,22 @@ impl TrayzersApp {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if tasks.is_empty() {
                         ui.small(
-                            egui::RichText::new("No background downloads")
+                            egui::RichText::new(tr("No background downloads"))
                                 .color(Color32::from_gray(120)),
                         );
                     }
                     for (label, fraction) in &tasks {
-                        if ui.available_width() < 150.0 {
+                        let width = ui.painter().layout_no_wrap(
+                            tr(label).to_owned(),
+                            egui::TextStyle::Small.resolve(ui.style()),
+                            ui.visuals().text_color(),
+                        ).size().x;
+                        let extra = if label.starts_with("Terrain") { 40. } else { 16. };
+                        if ui.available_width() < width + 90. + extra {
                             ui.small("…");
                             break;
                         }
-                        ui.small(label);
+                        ui.small(tr(label));
                         let bar = match fraction {
                             Some(v) => egui::ProgressBar::new(v.clamp(0.0, 1.0)),
                             // Unknown length: a full bar that pulses.
@@ -2594,7 +2604,7 @@ impl TrayzersApp {
                         if label.starts_with("Terrain")
                             && ui
                                 .small_button("×")
-                                .on_hover_text("Cancel the terrain downloads")
+                                .on_hover_text(tr("Cancel the terrain downloads"))
                                 .clicked()
                         {
                             cancel_terrain = true;
@@ -2617,9 +2627,7 @@ impl TrayzersApp {
     fn stations_section(&mut self, ui: &mut egui::Ui) {
         let candidates = library::location_candidates(&self.locations);
         if candidates.is_empty() {
-            ui.small(
-                "No saved locations yet: open the Library (bottom right) to create one, or set a station below.",
-            );
+            crate::i18n::small(ui, "No saved locations yet: open the Library (bottom right) to create one, or set a station below.");
         }
         let mut picks: Vec<(usize, String)> = Vec::new();
         let mut placement_picks: Vec<(usize, Option<String>)> = Vec::new();
@@ -2635,16 +2643,16 @@ impl TrayzersApp {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.label(if slot == 0 {
-                    "A · centre"
+                    tr("A · centre")
                 } else {
-                    "B · far end"
+                    tr("B · far end")
                 });
                 let is_tx = (slot == 0) == self.tx_is_a;
                 if slot == 0 {
                     ui.radio_value(&mut self.tx_is_a, true, "TX");
                     ui.radio_value(&mut self.tx_is_a, false, "RX");
                 } else {
-                    ui.small(if is_tx { "transmits" } else { "receives" });
+                    ui.small(if is_tx { tr("transmits") } else { tr("receives") });
                 }
                 let set = if slot == 0 {
                     self.stations[0].is_some() || self.center_set
@@ -2656,9 +2664,9 @@ impl TrayzersApp {
                         if ui
                             .small_button("×")
                             .on_hover_text(if slot == 0 {
-                                "Unset station A (the map stays where it is)"
+                                tr("Unset station A (the map stays where it is)")
                             } else {
-                                "Remove station B"
+                                tr("Remove station B")
                             })
                             .clicked()
                         {
@@ -2677,9 +2685,9 @@ impl TrayzersApp {
                 ui.scope_id().with(("station_picker", slot)),
                 &mut self.station_query[slot],
                 if slot == 0 {
-                    "search locations for the centre"
+                    tr("search locations for the centre")
                 } else {
-                    "search locations for the far end"
+                    tr("search locations for the far end")
                 },
                 &candidates,
                 current.as_deref(),
@@ -2690,7 +2698,7 @@ impl TrayzersApp {
                 if let Some(i) = self.locations.find_id(&pick.location) {
                     let entry = &self.locations.items()[i];
                     ui.horizontal(|ui| {
-                        ui.label("Placement");
+                        ui.label(tr("Placement"));
                         let label = pick
                             .placement
                             .as_deref()
@@ -2699,7 +2707,7 @@ impl TrayzersApp {
                                 library::placement_label(&entry.placements[pi], &self.antennas)
                             })
                             .unwrap_or_else(|| {
-                                format!("none ({} m AGL)", layers::fmt_deg(entry.antenna_height_m))
+                                crate::i18n::msg("none ({0} m AGL)", &[&layers::fmt_deg(entry.antenna_height_m)])
                             });
                         let mut chosen: Option<Option<String>> = None;
                         egui::ComboBox::from_id_salt(("station_placement", slot))
@@ -2709,10 +2717,7 @@ impl TrayzersApp {
                                 if ui
                                     .selectable_label(
                                         pick.placement.is_none(),
-                                        format!(
-                                            "none ({} m AGL)",
-                                            layers::fmt_deg(entry.antenna_height_m)
-                                        ),
+                                        crate::i18n::msg("none ({0} m AGL)", &[&layers::fmt_deg(entry.antenna_height_m)]),
                                     )
                                     .clicked()
                                 {
@@ -2736,13 +2741,13 @@ impl TrayzersApp {
                         }
                     });
                     let terrain = if entry.terrain_file.is_some() {
-                        "terrain saved"
+                        tr("terrain saved")
                     } else if self.terrain_job_for.as_deref() == Some(entry.id.as_str()) {
-                        "terrain downloading…"
+                        tr("terrain downloading…")
                     } else if self.terrain_queue.iter().any(|q| q == &entry.id) {
-                        "terrain queued"
+                        tr("terrain queued")
                     } else {
-                        "no terrain"
+                        tr("no terrain")
                     };
                     ui.small(format!(
                         "{}  {}°, {}°  ·  {terrain}",
@@ -2753,33 +2758,28 @@ impl TrayzersApp {
                 }
             } else if let Some(p) = self.station_point(slot) {
                 // Set, but not a saved location.
-                ui.small(format!(
-                    "{}  {}°, {}°  ·  not saved",
-                    geo::maidenhead::encode(p, 6),
-                    layers::fmt_deg(round6(p.lat)),
-                    layers::fmt_deg(round6(p.lon))
-                ));
+                ui.small(crate::i18n::msg("{0}  {1}°, {2}°  ·  not saved", &[&geo::maidenhead::encode(p, 6), &layers::fmt_deg(round6(p.lat)), &layers::fmt_deg(round6(p.lon))]));
                 let key = point_key(slot);
                 let want = &mut self.adhoc_want[slot];
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut want[0], "Terrain")
-                        .on_hover_text("The terrain horizon around the point, for an antenna 10 m above ground (about 650 terrain tiles the first time)");
-                    ui.checkbox(&mut want[1], "Soil")
-                        .on_hover_text("SoilGrids 250 m soil types, for the ground's conductivity. The coordinates, rounded to 0.001°, are sent to rest.isric.org.");
-                    ui.checkbox(&mut want[2], "Noise")
-                        .on_hover_text("US Census 2020 housing density, for the man-made noise level (United States only). The coordinates, rounded to 0.001°, are sent to the Census geocoder.");
+                    ui.checkbox(&mut want[0], tr("Terrain"))
+                        .on_hover_text(tr("The terrain horizon around the point, for an antenna 10 m above ground (about 650 terrain tiles the first time)"));
+                    ui.checkbox(&mut want[1], tr("Soil"))
+                        .on_hover_text(tr("SoilGrids 250 m soil types, for the ground's conductivity. The coordinates, rounded to 0.001°, are sent to rest.isric.org."));
+                    ui.checkbox(&mut want[2], tr("Noise"))
+                        .on_hover_text(tr("US Census 2020 housing density, for the man-made noise level (United States only). The coordinates, rounded to 0.001°, are sent to the Census geocoder."));
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add_enabled(want.iter().any(|w| *w), egui::Button::new("Download data"))
-                        .on_hover_text("Download the ticked datasets for this point. They are used while it is the station and are not saved.")
+                        .add_enabled(want.iter().any(|w| *w), egui::Button::new(tr("Download data")))
+                        .on_hover_text(tr("Download the ticked datasets for this point. They are used while it is the station and are not saved."))
                         .clicked()
                     {
                         downloads.push(slot);
                     }
                     if ui
-                        .button("Create new location…")
-                        .on_hover_text("Open the Library's new-location page at this point")
+                        .button(tr("Create new location…"))
+                        .on_hover_text(tr("Open the Library's new-location page at this point"))
                         .clicked()
                     {
                         create = Some(p);
@@ -2788,19 +2788,19 @@ impl TrayzersApp {
                 let a = &self.adhoc[slot];
                 let mut have = Vec::new();
                 match terrain_state(&format!("draft:{key}")) {
-                    TerrainState::Saved => have.push("terrain downloaded".to_owned()),
+                    TerrainState::Saved => have.push(tr("terrain downloaded").to_owned()),
                     TerrainState::Fetching(p) => have.push(format!("terrain {p}")),
-                    TerrainState::Queued => have.push("terrain queued".to_owned()),
-                    TerrainState::Failed => have.push("terrain failed".to_owned()),
+                    TerrainState::Queued => have.push(tr("terrain queued").to_owned()),
+                    TerrainState::Failed => have.push(tr("terrain failed").to_owned()),
                     TerrainState::Missing => {}
                 }
                 if self.adhoc_soil.is_running(key) {
-                    have.push("soil lookup…".to_owned());
+                    have.push(tr("soil lookup…").to_owned());
                 } else if let Some((eps, sigma)) = a.soil.ground(p) {
                     have.push(format!("soil {}", crate::soil::ground_label(eps, sigma)));
                 }
                 if self.adhoc_noise.is_running(key) {
-                    have.push("noise lookup…".to_owned());
+                    have.push(tr("noise lookup…").to_owned());
                 } else if let Some(e) = a.noise.estimate_for(p) {
                     have.push(format!("{:.2} dwellings/ha", e.per_ha));
                 }
@@ -2813,10 +2813,10 @@ impl TrayzersApp {
             } else {
                 // Not set: type where it is.
                 let [lat, lon, grid] = &mut self.station_entry[slot];
-                ui.horizontal(|ui| {
-                    ui.label("Lat");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Lat"));
                     let a = ui.add(egui::TextEdit::singleline(lat).hint_text("39.4").desired_width(62.0));
-                    ui.label("Lon");
+                    ui.label(tr("Lon"));
                     let b = ui.add(egui::TextEdit::singleline(lon).hint_text("-76.7").desired_width(62.0));
                     let parsed = match (lat.trim().parse::<f64>(), lon.trim().parse::<f64>()) {
                         (Ok(la), Ok(lo)) if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) => {
@@ -2825,35 +2825,35 @@ impl TrayzersApp {
                         _ => None,
                     };
                     let enter = (a.lost_focus() || b.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).clicked() || enter) && parsed.is_some() {
+                    if (ui.add_enabled(parsed.is_some(), egui::Button::new(tr("Set"))).clicked() || enter) && parsed.is_some() {
                         entered = parsed.map(|p| (slot, p));
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("or locator");
+                    ui.label(tr("or locator"));
                     let g = ui.add(egui::TextEdit::singleline(grid).hint_text("FM19pj").desired_width(70.0));
                     let parsed = geo::maidenhead::decode(grid.trim());
                     let enter = g.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.add_enabled(parsed.is_some(), egui::Button::new("Set")).clicked() || enter) && parsed.is_some() {
+                    if (ui.add_enabled(parsed.is_some(), egui::Button::new(tr("Set"))).clicked() || enter) && parsed.is_some() {
                         entered = parsed.map(|p| (slot, p));
                     }
                 });
             }
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let both = self.stations[0].is_some() && self.stations[1].is_some();
             if ui
-                .add_enabled(both, egui::Button::new("Swap stations"))
+                .add_enabled(both, egui::Button::new(tr("Swap stations")))
                 .on_hover_text(
-                    "Exchange A and B: the map recentres on B. Each location keeps its TX/RX role.",
+                    tr("Exchange A and B: the map recentres on B. Each location keeps its TX/RX role."),
                 )
                 .clicked()
             {
                 swap = true;
             }
             if ui
-                .button("Swap TX/RX")
-                .on_hover_text("Exchange the transmit and receive roles")
+                .button(tr("Swap TX/RX"))
+                .on_hover_text(tr("Exchange the transmit and receive roles"))
                 .clicked()
             {
                 self.tx_is_a = !self.tx_is_a;
@@ -3192,13 +3192,13 @@ impl TrayzersApp {
             }
             let zone = Zone::at(p);
             let name = if slot == 0 { "A" } else { "B" };
-            ui.label(egui::RichText::new(format!("Station {name} · {}", zone.name())).small().strong());
+            ui.label(egui::RichText::new(crate::i18n::msg("Station {0} · {1}", &[&name, &zone.name()])).small().strong());
             egui::Grid::new(("time_readouts", slot))
                 .num_columns(2)
                 .spacing([8.0, 0.0])
                 .show(ui, |ui| {
                     for (kind, text) in clocks::lines(&flags, now, p, &zone, &self.sun_events[slot], &frame, subsolar) {
-                        ui.label(egui::RichText::new(kind.short()).small()).on_hover_text(kind.label());
+                        ui.label(egui::RichText::new(tr(kind.short())).small()).on_hover_text(tr(kind.label()));
                         ui.label(egui::RichText::new(text).monospace());
                         ui.end_row();
                     }
@@ -3217,11 +3217,11 @@ impl TrayzersApp {
                 ui.label("");
                 ui.label(egui::RichText::new("A").strong());
                 ui.label(egui::RichText::new("B").strong())
-                    .on_hover_text(if has_b { "Station B" } else { "Station B is not set" });
+                    .on_hover_text(if has_b { tr("Station B") } else { tr("Station B is not set") });
                 ui.end_row();
                 for kind in Kind::ALL {
                     let i = kind.index();
-                    ui.label(kind.label()).on_hover_text(kind.hint());
+                    ui.label(tr(kind.label())).on_hover_text(tr(kind.hint()));
                     ui.checkbox(&mut self.station_clocks[0][i], "");
                     ui.checkbox(&mut self.station_clocks[1][i], "");
                     ui.end_row();
@@ -3235,8 +3235,8 @@ impl TrayzersApp {
             ui.heading(crate::identity::NAME);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Hide")
-                    .on_hover_text("Collapse this panel")
+                    .button(tr("Hide"))
+                    .on_hover_text(tr("Collapse this panel"))
                     .clicked()
                 {
                     self.panel_open = false;
@@ -3246,10 +3246,10 @@ impl TrayzersApp {
         ui.separator();
 
         let open = PANEL_GROUPS_OPEN;
-        let top = |name: &str| egui::CollapsingHeader::new(egui::RichText::new(name).strong().size(15.0));
+        let top = |name: &str| egui::CollapsingHeader::new(egui::RichText::new(tr(name)).strong().size(15.0)).id_salt(name);
         top("Time").default_open(true).show(ui, |ui| {
             self.time_readouts(ui);
-            ui.collapsing("Clocks to show", |ui| self.time_switches(ui));
+            ui.collapsing(tr("Clocks to show"), |ui| self.time_switches(ui));
         });
 
         top("Stations")
@@ -3266,7 +3266,7 @@ impl TrayzersApp {
                 if self.tx_is_a {
                     self.ray_map_section(ui);
                 } else {
-                    ui.small("The raytracing map traces from station A as the transmitter: set station A to TX under Stations.");
+                    crate::i18n::small(ui, "The raytracing map traces from station A as the transmitter: set station A to TX under Stations.");
                 }
             });
 
@@ -3284,108 +3284,104 @@ impl TrayzersApp {
     fn map_layers_section(&mut self, ui: &mut egui::Ui, open: bool) {
         self.search_section(ui);
         let l = &mut self.layers;
-        egui::CollapsingHeader::new("Grids")
+        egui::CollapsingHeader::new(tr("Grids")).id_salt("Grids")
             .default_open(open)
             .show(ui, |ui| {
-                ui.checkbox(&mut l.radials, "Radial direction lines");
-                ui.checkbox(&mut l.rings, "Distance rings");
-                ui.checkbox(&mut l.latitude, "Latitude lines");
-                ui.checkbox(&mut l.longitude, "Longitude lines");
-                ui.checkbox(&mut l.maidenhead, "Maidenhead grid");
+                ui.checkbox(&mut l.radials, tr("Radial direction lines"));
+                ui.checkbox(&mut l.rings, tr("Distance rings"));
+                ui.checkbox(&mut l.latitude, tr("Latitude lines"));
+                ui.checkbox(&mut l.longitude, tr("Longitude lines"));
+                ui.checkbox(&mut l.maidenhead, tr("Maidenhead grid"));
             });
 
-        egui::CollapsingHeader::new("Views")
+        egui::CollapsingHeader::new(tr("Views")).id_salt("Views")
             .default_open(open)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.interactive, "Interactive view").on_hover_text(
-                    "Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom",
+                ui.checkbox(&mut self.interactive, tr("Interactive view")).on_hover_text(
+                    tr("Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom"),
                 );
-                ui.checkbox(&mut self.location_view, "Location view").on_hover_text(
-                    "Beside the azimuthal map, station A's or B's surroundings in 2D or 3D: the street map, the elevation, the LiDAR scan, the terrain horizon, the noise sources, the azimuth ring and the antenna patterns",
+                ui.checkbox(&mut self.location_view, tr("Location view")).on_hover_text(
+                    tr("Beside the azimuthal map, station A's or B's surroundings in 2D or 3D: the street map, the elevation, the LiDAR scan, the terrain horizon, the noise sources, the azimuth ring and the antenna patterns"),
                 );
                 if self.interactive || self.location_view {
-                    ui.small("Drag the tab under a view to put the views in another order.");
+                    crate::i18n::small(ui, "Drag the tab under a view to put the views in another order.");
                 }
             });
 
         let tiles = &self.tiles;
-        egui::CollapsingHeader::new("Map")
+        egui::CollapsingHeader::new(tr("Map")).id_salt("Map")
             .default_open(open)
             .show(ui, |ui| {
-                ui.checkbox(&mut l.land_sea, "Land / sea mask")
+                ui.checkbox(&mut l.land_sea, tr("Land / sea mask"))
                     .on_hover_text(
-                        "Salt water gives much lower reflection loss at intermediate hop points",
+                        tr("Salt water gives much lower reflection loss at intermediate hop points"),
                     );
-                ui.checkbox(&mut l.locations, "Saved locations")
+                ui.checkbox(&mut l.locations, tr("Saved locations"))
                     .on_hover_text(
-                        "Markers for the locations in the library; click one to make it station B",
+                        tr("Markers for the locations in the library; click one to make it station B"),
                     );
-                ui.checkbox(&mut l.osm, "OpenStreetMap tiles");
+                ui.checkbox(&mut l.osm, tr("OpenStreetMap tiles"));
                 if l.osm {
                     ui.indent("osm_status", |ui| {
-                        ui.small(format!(
-                            "{} tiles loaded, {} pending",
-                            tiles.loaded_count(),
-                            tiles.pending_count()
-                        ));
+                        ui.small(crate::i18n::msg("{0} tiles loaded, {1} pending", &[&tiles.loaded_count(), &tiles.pending_count()]));
                         if tiles.consecutive_failures() >= 3 {
                             ui.small(
-                                egui::RichText::new("Tile downloads failing (offline?)")
+                                egui::RichText::new(tr("Tile downloads failing (offline?)"))
                                     .color(Color32::LIGHT_RED),
                             );
-                            if ui.small_button("Retry").clicked() {
+                            if ui.small_button(tr("Retry")).clicked() {
                                 tiles.retry_failed();
                             }
                         }
-                        ui.small("© OpenStreetMap contributors");
+                        ui.small(tr("© OpenStreetMap contributors"));
                     });
                 }
             });
 
-        egui::CollapsingHeader::new("Terrain analysis")
+        egui::CollapsingHeader::new(tr("Terrain analysis")).id_salt("Terrain analysis")
             .default_open(true)
             .show(ui, |ui| {
                 self.terrain_section(ui);
             });
         let l = &mut self.layers;
 
-        egui::CollapsingHeader::new("Sun")
+        egui::CollapsingHeader::new(tr("Sun")).id_salt("Sun")
             .default_open(open)
             .show(ui, |ui| {
-                ui.checkbox(&mut l.day_night, "Day / night terminator");
-                ui.checkbox(&mut l.solar_zenith, "Solar zenith angle contours")
-                    .on_hover_text("D-layer absorption scales roughly with cos χ to a power");
-                ui.checkbox(&mut l.alt_terminators, "Terminators at D / E / F height")
+                ui.checkbox(&mut l.day_night, tr("Day / night terminator"));
+                ui.checkbox(&mut l.solar_zenith, tr("Solar zenith angle contours"))
+                    .on_hover_text(tr("D-layer absorption scales roughly with cos χ to a power"));
+                ui.checkbox(&mut l.alt_terminators, tr("Terminators at D / E / F height"))
                     .on_hover_text(
-                        "Sunset at 70, 110 and 300 km; the band out to the F line is the grey line",
+                        tr("Sunset at 70, 110 and 300 km; the band out to the F line is the grey line"),
                     );
             });
 
-        egui::CollapsingHeader::new("Geomagnetic (WMM2025)").default_open(open).show(ui, |ui| {
-        ui.checkbox(&mut l.geomagnetic, "Geomagnetic lat / lon (dipole)");
-        ui.checkbox(&mut l.mlt, "Magnetic local time grid");
-        ui.checkbox(&mut l.dip, "Dip equator and inclination")
-            .on_hover_text("Full WMM2025 field; the equatorial anomaly crests sit about 15–20° either side of the dip equator");
-        ui.checkbox(&mut l.gyro, format!("Electron gyrofrequency @ {} km", GYRO_HEIGHT_KM as i64))
+        egui::CollapsingHeader::new(tr("Geomagnetic (WMM2025)")).id_salt("Geomagnetic (WMM2025)").default_open(open).show(ui, |ui| {
+        ui.checkbox(&mut l.geomagnetic, tr("Geomagnetic lat / lon (dipole)"));
+        ui.checkbox(&mut l.mlt, tr("Magnetic local time grid"));
+        ui.checkbox(&mut l.dip, tr("Dip equator and inclination"))
+            .on_hover_text(tr("Full WMM2025 field; the equatorial anomaly crests sit about 15–20° either side of the dip equator"));
+        ui.checkbox(&mut l.gyro, crate::i18n::msg("Electron gyrofrequency @ {0} km", &[&(GYRO_HEIGHT_KM as i64)]))
             .on_hover_text("f_H = 28 Hz per nT of WMM2025 field strength; matters for 160 m absorption and O/X splitting");
-        ui.checkbox(&mut l.conjugate, "Magnetic conjugate point");
+        ui.checkbox(&mut l.conjugate, tr("Magnetic conjugate point"));
         });
 
-        egui::CollapsingHeader::new("Propagation").default_open(open).show(ui, |ui| {
-        ui.checkbox(&mut l.hops, "Hop rings, antipode, long path")
-            .on_hover_text("E hops ≈ 2000 km, F2 hops ≈ 3000–4000 km; long-path bearings inside the rim");
+        egui::CollapsingHeader::new(tr("Propagation")).id_salt("Propagation").default_open(open).show(ui, |ui| {
+        ui.checkbox(&mut l.hops, tr("Hop rings, antipode, long path"))
+            .on_hover_text(tr("E hops ≈ 2000 km, F2 hops ≈ 3000–4000 km; long-path bearings inside the rim"));
         let has_terrain = self.terrain_result.is_some();
-        ui.add_enabled(has_terrain, egui::Checkbox::new(&mut l.hops_terrain, "Account for take-off / arrival angles (terrain)"))
+        ui.add_enabled(has_terrain, egui::Checkbox::new(&mut l.hops_terrain, tr("Account for take-off / arrival angles (terrain)")))
             .on_hover_text(if has_terrain {
-                "Hop rings go transparent where the take-off angle needed for that distance and hop count is below the terrain horizon at that azimuth (E 110 km, F2 350 km reflection heights)."
+                tr("Hop rings go transparent where the take-off angle needed for that distance and hop count is below the terrain horizon at that azimuth (E 110 km, F2 350 km reflection heights).")
             } else {
-                "Run a terrain analysis first."
+                tr("Run a terrain analysis first.")
             });
         });
 
         self.spot_cfg.station_a = Some(self.center);
         self.spot_cfg.station_b = self.slice_target;
-        egui::CollapsingHeader::new("Realtime propagation")
+        egui::CollapsingHeader::new(tr("Realtime propagation")).id_salt("Realtime propagation")
             .default_open(open)
             .show(ui, |ui| {
                 Self::spots_ui(ui, &mut self.spot_cfg);
@@ -3393,7 +3389,7 @@ impl TrayzersApp {
                 self.ionosonde_ui(ui);
             });
 
-        egui::CollapsingHeader::new("Raster layers")
+        egui::CollapsingHeader::new(tr("Raster layers")).id_salt("Raster layers")
             .default_open(open)
             .show(ui, |ui| {
                 self.raster_section(ui);
@@ -3403,34 +3399,34 @@ impl TrayzersApp {
 
     /// The slice view's settings and layers.
     fn slice_section(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.slice_open, "Show slice view");
+        ui.checkbox(&mut self.slice_open, tr("Show slice view"));
         ui.horizontal(|ui| {
-            ui.label("Path");
-            ui.radio_value(&mut self.slice_long_path, false, "Short");
-            ui.radio_value(&mut self.slice_long_path, true, "Long");
+            ui.label(tr("Path"));
+            ui.radio_value(&mut self.slice_long_path, false, tr("Short"));
+            ui.radio_value(&mut self.slice_long_path, true, tr("Long"));
         });
         ui.horizontal(|ui| {
-            ui.label("Earth");
-            ui.radio_value(&mut self.slice_curved, true, "Curved");
-            ui.radio_value(&mut self.slice_curved, false, "Flat");
+            ui.label(tr("Earth"));
+            ui.radio_value(&mut self.slice_curved, true, tr("Curved"));
+            ui.radio_value(&mut self.slice_curved, false, tr("Flat"));
         });
         ui.horizontal(|ui| {
-            ui.label("Height range");
+            ui.label(tr("Height range"));
             egui::ComboBox::from_id_salt("slice_height")
-                .selected_text(self.slice_height.label())
+                .selected_text(tr(self.slice_height.label()))
                 .show_ui(ui, |ui| {
                     for h in HeightRange::ALL {
-                        ui.selectable_value(&mut self.slice_height, h, h.label());
+                        ui.selectable_value(&mut self.slice_height, h, tr(h.label()));
                     }
                 });
         });
         let (az_deg, max_km) = self.slice_path();
         let section = raytraces::Section { center: self.center, az_deg, max_km };
         ui.add_space(4.0);
-        ui.strong("2D Raytracing");
+        ui.strong(tr("2D Raytracing"));
         self.slice_raytracing_ui(ui, section);
         ui.add_space(4.0);
-        ui.strong("Slice layers");
+        ui.strong(tr("Slice layers"));
         self.slice_layers_ui(ui, section);
     }
 
@@ -3585,16 +3581,16 @@ impl TrayzersApp {
             Choice::Layer(Some(r)) => r,
         };
         if let Some(valid) = self.raster_valid_time(r) {
-            ui.small(format!("Valid time  {valid}"));
+            ui.small(crate::i18n::msg("Valid time  {0}", &[&valid]));
         }
         picker.response.on_hover_ui(|ui| self.raster_details(ui, r));
         ui.add_space(4.0);
-        ui.strong("Layer options");
+        ui.strong(tr("Layer options"));
         let unit = match r {
             Raster::Density(source) => self.density_options(ui, source, false),
             Raster::ClimNoiseAtmos | Raster::ClimNoiseTotal => {
                 ui.horizontal(|ui| {
-                    ui.label("Noise frequency");
+                    ui.label(tr("Noise frequency"));
                     ui.add(
                         egui::DragValue::new(&mut self.model.f_mhz)
                             .speed(0.05)
@@ -3605,12 +3601,12 @@ impl TrayzersApp {
                 });
                 if r == Raster::ClimNoiseTotal {
                     ui.horizontal(|ui| {
-                        ui.label("Man-made noise");
+                        ui.label(tr("Man-made noise"));
                         egui::ComboBox::from_id_salt("clim_noise_env")
-                            .selected_text(self.model.noise.label())
+                            .selected_text(tr(self.model.noise.label()))
                             .show_ui(ui, |ui| {
                                 for n in NoiseEnv::ALL {
-                                    ui.selectable_value(&mut self.model.noise, n, n.label());
+                                    ui.selectable_value(&mut self.model.noise, n, tr(n.label()));
                                 }
                             });
                     });
@@ -3668,8 +3664,8 @@ impl TrayzersApp {
 
     /// Only show feed details and scale descriptions on hover over the picker.
     fn raster_details(&self, ui: &mut egui::Ui, r: Raster) {
-        ui.strong(egui::RichText::new(r.category().label()).color(r.category().color()));
-        ui.small(r.hint());
+        ui.strong(egui::RichText::new(tr(r.category().label())).color(r.category().color()));
+        ui.small(tr(&r.hint()));
         fn feed_line(ui: &mut egui::Ui, st: (Option<Duration>, Option<String>, bool), stamp: &str, every: Duration) {
             let pace = if every.as_secs() >= 3600 {
                 format!("refreshed every {} h", every.as_secs() / 3600)
@@ -3776,9 +3772,7 @@ impl TrayzersApp {
                         Some((p.time.clone(), (g.valid? - p.valid?) as f64 / 60.0))
                     });
                     ui.small(match span {
-                        Some((from, min)) => format!(
-                            "change since the map of {from} ({min:.0} min before), per hour"
-                        ),
+                        Some((from, min)) => crate::i18n::msg("change since the map of {0} ({1} min before), per hour", &[&from, &format_args!("{:.0}", min)]),
                         None if g.is_some() => {
                             "the map of an hour earlier could not be fetched: no rate".to_owned()
                         }
@@ -3786,7 +3780,7 @@ impl TrayzersApp {
                     });
                 }
                 ui.small(k.legend());
-                ui.small("Where GloTEC has few measurements (its quality flag is low, mostly over the oceans) the map is its background model.");
+                crate::i18n::small(ui, "Where GloTEC has few measurements (its quality flag is low, mostly over the oceans) the map is its background model.");
             }
             Raster::Gim => {
                 let stamp = self.feeds.gim.data().map(|m| {
@@ -3808,9 +3802,7 @@ impl TrayzersApp {
                         Some((g.valid? - g.prev.as_deref()?.valid?) as f64 / 60.0)
                     });
                     ui.small(match span {
-                        Some(min) => format!(
-                            "change since the hourly grid {min:.0} min before the nowcast, per hour"
-                        ),
+                        Some(min) => crate::i18n::msg("change since the hourly grid {0} min before the nowcast, per hour", &[&format_args!("{:.0}", min)]),
                         None => "no hourly grid from before the nowcast yet: no rate".to_owned(),
                     });
                 }
@@ -3840,17 +3832,12 @@ impl TrayzersApp {
                         if e.config.snapshot_time().is_some() {
                             ui.small(&m.note);
                         } else {
-                            ui.small(format!(
-                                "Computed here by the Rust rewrite of {} with the options of the Library config \"{}\". {} Nothing is downloaded for it.",
-                                e.config.model.label(),
-                                e.config.name,
-                                m.note
-                            ));
+                            ui.small(crate::i18n::msg("Computed here by the Rust rewrite of {0} with the options of the Library config \"{1}\". {2} Nothing is downloaded for it.", &[&crate::i18n::logical(e.config.model.label()), &e.config.name, &m.note]));
                         }
                         ui.small(&m.scales[k.out as usize].1);
                     }
                     _ => {
-                        ui.small("This model config no longer gives this map.");
+                        ui.small(tr("This model config no longer gives this map."));
                     }
                 }
             }
@@ -3899,9 +3886,7 @@ impl TrayzersApp {
             }
             Raster::ClimCcir | Raster::ClimUrsi | Raster::ClimFoes => {
                 let (r12, r12_source) = self.climatology_r12();
-                ui.small(format!(
-                    "Monthly median for this month at the current UT, for R12 = {r12:.0} ({r12_source}). Nothing is downloaded for it."
-                ));
+                ui.small(crate::i18n::msg("Monthly median for this month at the current UT, for R12 = {0} ({1}). Nothing is downloaded for it.", &[&format_args!("{:.0}", r12), &r12_source]));
                 ui.small(if r == Raster::ClimFoes {
                     Colormap::FoEs.legend()
                 } else {
@@ -3920,17 +3905,15 @@ impl TrayzersApp {
                     ));
                 }
                 let (lo, hi) = crate::climatology::noise_range(f);
-                ui.small(format!("noise figure: {lo} dB blue to {hi} dB red, above kT₀"));
-                ui.small("Nothing is downloaded for it.");
+                ui.small(crate::i18n::msg("noise figure: {0} dB blue to {1} dB red, above kT₀", &[&lo, &hi]));
+                ui.small(tr("Nothing is downloaded for it."));
             }
             Raster::AnomGlotecCcir
             | Raster::AnomGlotecUrsi
             | Raster::AnomWamipeCcir
             | Raster::AnomWamipeUrsi => {
                 let (r12, r12_source) = self.climatology_r12();
-                ui.small(format!(
-                    "100 × (live − median) ÷ median, with the median worked out at each live grid point for the time the live map is valid and R12 = {r12:.0} ({r12_source})."
-                ));
+                ui.small(crate::i18n::msg("100 × (live − median) ÷ median, with the median worked out at each live grid point for the time the live map is valid and R12 = {0} ({1}).", &[&format_args!("{:.0}", r12), &r12_source]));
                 if r.uses_glotec() {
                     glotec_line(ui, self);
                 } else {
@@ -3955,7 +3938,7 @@ impl TrayzersApp {
                     }
                 }
                 ui.small(Colormap::Anomaly.legend());
-                ui.small("A difference is not all weather: the median maps are themselves off by 10–20 % in places, more over oceans and at night, and a wrong R12 shifts the whole map.");
+                crate::i18n::small(ui, "A difference is not all weather: the median maps are themselves off by 10–20 % in places, more over oceans and at night, and a wrong R12 shifts the whole map.");
             }
             Raster::AnomSwpcTec | Raster::AnomSwpcMuf => {
                 use crate::swpcanom::{MUF_FULL, TEC_FULL};
@@ -4003,8 +3986,8 @@ impl TrayzersApp {
 
     /// The ionosonde markers: a layer of points, with the paths heard.
     fn ionosonde_ui(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.layers.ionosondes, "Ionosonde MUF(3000) / foF2 (KC2G)")
-            .on_hover_text("Latest autoscaled soundings from GIRO, NOAA/NCEI, BoM and INGV via prop.kc2g.com, refreshed in the background every 15 minutes. Stations older than 3 hours are hidden.");
+        ui.checkbox(&mut self.layers.ionosondes, tr("Ionosonde MUF(3000) / foF2 (KC2G)"))
+            .on_hover_text(tr("Latest autoscaled soundings from GIRO, NOAA/NCEI, BoM and INGV via prop.kc2g.com, refreshed in the background every 15 minutes. Stations older than 3 hours are hidden."));
         if !self.layers.ionosondes {
             return;
         }
@@ -4021,7 +4004,7 @@ impl TrayzersApp {
         };
         ui.indent("ls", |ui| {
             ui.small(text);
-            ui.small("marker colour: MUF(3000) 5 MHz blue to 40 MHz red; hollow = low confidence");
+            crate::i18n::small(ui, "marker colour: MUF(3000) 5 MHz blue to 40 MHz red; hollow = low confidence");
         });
     }
 
@@ -4029,8 +4012,8 @@ impl TrayzersApp {
     /// of its charts.
     fn space_weather_section(&mut self, ui: &mut egui::Ui) {
         if ui
-            .checkbox(&mut self.layers.indices, "Show space weather timeseries view")
-            .on_hover_text("A panel below the map with charts of GOES X-ray and proton flux, Kp with the GFZ Hp30 nowcast and SWPC 1-minute estimate, Kyoto Dst, L1 solar wind, F10.7 and sunspot number, refreshed every 5 minutes.")
+            .checkbox(&mut self.layers.indices, tr("Show space weather timeseries view"))
+            .on_hover_text(tr("A panel below the map with charts of GOES X-ray and proton flux, Kp with the GFZ Hp30 nowcast and SWPC 1-minute estimate, Kyoto Dst, L1 solar wind, F10.7 and sunspot number, refreshed every 5 minutes."))
             .changed()
             && self.layers.indices
         {
@@ -4060,22 +4043,22 @@ impl TrayzersApp {
         }
         ui.add_enabled_ui(self.layers.indices, |ui| {
             let c = &mut self.charts_on;
-            ui.checkbox(&mut c.xray, "GOES X-ray flux");
-            ui.checkbox(&mut c.protons, "GOES proton flux");
+            ui.checkbox(&mut c.xray, tr("GOES X-ray flux"));
+            ui.checkbox(&mut c.protons, tr("GOES proton flux"));
             ui.checkbox(
                 &mut c.kp,
-                "Kp: 3-hour bars, Hp30 nowcast, estimated 1-min Kp",
+                tr("Kp: 3-hour bars, Hp30 nowcast, estimated 1-min Kp"),
             );
-            ui.checkbox(&mut c.dst, "Dst");
-            ui.checkbox(&mut c.sw_speed, "Solar wind speed and density");
-            ui.checkbox(&mut c.sw_imf, "IMF Bt and Bz");
-            ui.checkbox(&mut c.f107, "Ottawa 10.7 cm flux (F10.7)")
-                .on_hover_text("The 10.7 cm (2800 MHz) solar radio flux measured at local noon, the series begun at Ottawa in 1947 and observed at Penticton since 1991.");
-            ui.checkbox(&mut c.ssn, "Sunspot number (SWPC daily, SILSO EISN)");
-            ui.checkbox(&mut c.r12, "R12: 12-month smoothed sunspot number")
-                .on_hover_text("The index HF predictions are built on. A smoothed value needs six months either side, so the recent months are SWPC's predicted smoothed values; drawn on the sunspot chart.");
-            ui.checkbox(&mut c.r5, "R5: 5-day mean sunspot number")
-                .on_hover_text("Mean of the SWPC daily sunspot number over the last 5 days, a day-to-day guide to conditions; drawn on the sunspot chart.");
+            ui.checkbox(&mut c.dst, tr("Dst"));
+            ui.checkbox(&mut c.sw_speed, tr("Solar wind speed and density"));
+            ui.checkbox(&mut c.sw_imf, tr("IMF Bt and Bz"));
+            ui.checkbox(&mut c.f107, tr("Ottawa 10.7 cm flux (F10.7)"))
+                .on_hover_text(tr("The 10.7 cm (2800 MHz) solar radio flux measured at local noon, the series begun at Ottawa in 1947 and observed at Penticton since 1991."));
+            ui.checkbox(&mut c.ssn, tr("Sunspot number (SWPC daily, SILSO EISN)"));
+            ui.checkbox(&mut c.r12, tr("R12: 12-month smoothed sunspot number"))
+                .on_hover_text(tr("The index HF predictions are built on. A smoothed value needs six months either side, so the recent months are SWPC's predicted smoothed values; drawn on the sunspot chart."));
+            ui.checkbox(&mut c.r5, tr("R5: 5-day mean sunspot number"))
+                .on_hover_text(tr("Mean of the SWPC daily sunspot number over the last 5 days, a day-to-day guide to conditions; drawn on the sunspot chart."));
         });
     }
 
@@ -4216,34 +4199,34 @@ impl TrayzersApp {
         }
         if self.terrain_result.is_none() {
             ui.small(if self.terrain_job.is_running() || !self.terrain_queue.is_empty() {
-                "Terrain is downloading; progress is in the bar at the bottom."
+                tr("Terrain is downloading; progress is in the bar at the bottom.")
             } else if self.stations[0].is_some() {
-                "No terrain saved for station A's location yet."
+                tr("No terrain saved for station A's location yet.")
             } else if self.center_set {
-                "No terrain for station A yet: tick Terrain under station A and press Download data."
+                tr("No terrain for station A yet: tick Terrain under station A and press Download data.")
             } else {
-                "The terrain around station A: set station A first."
+                tr("The terrain around station A: set station A first.")
             });
         }
         let Some(t) = self.terrain_result.clone() else {
             return;
         };
-        ui.checkbox(&mut self.layers.terrain, "Show terrain")
-            .on_hover_text("Terrain silhouette around the outside of the map: the 0° horizon is a circle and the obstruction angle rises outward.");
-        ui.checkbox(&mut self.layers.horizon, "Show horizon lines")
-            .on_hover_text("Grey rings marking angular-elevation steps in the horizon band.");
+        ui.checkbox(&mut self.layers.terrain, tr("Show terrain"))
+            .on_hover_text(tr("Terrain silhouette around the outside of the map: the 0° horizon is a circle and the obstruction angle rises outward."));
+        ui.checkbox(&mut self.layers.horizon, tr("Show horizon lines"))
+            .on_hover_text(tr("Grey rings marking angular-elevation steps in the horizon band."));
         ui.checkbox(
             &mut self.layers.takeoff,
-            "Show blocked azimuths for angle threshold",
+            tr("Show blocked azimuths for angle threshold"),
         )
-        .on_hover_text("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does.");
-        ui.label("Take-off/RX angle threshold");
+        .on_hover_text(tr("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does."));
+        ui.label(tr("Take-off/RX angle threshold"));
         ui.add(
             egui::Slider::new(&mut self.takeoff_min_deg, 0.0..=90.0)
                 .suffix("°")
                 .fixed_decimals(1),
         )
-        .on_hover_text("The lowest elevation angle station A needs to send or receive at.");
+        .on_hover_text(tr("The lowest elevation angle station A needs to send or receive at."));
         let has_antenna = self.station_a_ring_antenna().is_some();
         terrain_color_picker(ui, &mut self.ring_color, has_antenna);
         // Colour legend for the selected mode.
@@ -4265,10 +4248,7 @@ impl TrayzersApp {
             );
         }
         if scale.mode == RingColor::Accessible {
-            ui.small(format!(
-                "green: horizon below {:.1}°   ·   red: at or above it",
-                self.takeoff_min_deg
-            ));
+            ui.small(crate::i18n::msg("green: horizon below {0}°   ·   red: at or above it", &[&format_args!("{:.1}", self.takeoff_min_deg)]));
         } else {
             ui.small(format!(
                 "{}   …   {}",
@@ -5237,7 +5217,7 @@ impl TrayzersApp {
             Rect::from_min_size(Pos2::new(x, rect.top() + 8.0), Vec2::new(w, 24.0))
         };
         if ui
-            .put(at(x, w0), egui::Button::new("Mercator").selected(!self.alt_globe))
+            .put(at(x, w0), egui::Button::new(tr("Mercator")).selected(!self.alt_globe))
             .clicked()
             && self.alt_globe
         {
@@ -5250,7 +5230,7 @@ impl TrayzersApp {
         if ui
             .put(
                 at(x + w0 + gap, w1),
-                egui::Button::new("Globe").selected(self.alt_globe),
+                egui::Button::new(tr("Globe")).selected(self.alt_globe),
             )
             .clicked()
             && !self.alt_globe
@@ -5275,7 +5255,7 @@ impl TrayzersApp {
         let mut x = rect.center().x - total / 2.0;
         for (label, p, tip) in places {
             let r = Rect::from_min_size(Pos2::new(x, rect.top() + 36.0), Vec2::new(bw, 22.0));
-            if ui.put(r, egui::Button::new(label).small()).on_hover_text(tip).clicked() {
+            if ui.put(r, egui::Button::new(label).small()).on_hover_text(tr(tip)).clicked() {
                 let zoom = self.alt_merc.map_or(1.0, |m| m.2).max(4.0);
                 self.alt_merc = Some(Self::merc_view(p, zoom));
                 let gz = self.alt_globe_view.map_or(1.0, |g| g.1);
@@ -5305,7 +5285,15 @@ impl TrayzersApp {
         let column_at = |x: f32| (((x - full.left()) / w).floor().max(0.0) as usize).min(shown.len() - 1);
         let mut drop = None;
         for (k, kind) in shown.iter().enumerate() {
-            let size = Vec2::new(132.0, 20.0);
+            let title = tr(match kind {
+                ViewKind::Location => "Location view",
+                ViewKind::Azimuth => "Azimuth view",
+                ViewKind::Interactive => "Interactive view",
+            });
+            let caption = format!(":: {title}");
+            let font = egui::FontId::proportional(12.);
+            let width = ctx.fonts_mut(|f| f.layout_no_wrap(caption.clone(), font.clone(), Color32::WHITE).size().x);
+            let size = Vec2::new((width + 18.).max(132.).min(w), 20.0);
             let home = Pos2::new(full.left() + w * (k as f32 + 0.5) - size.x / 2.0, full.bottom() - size.y - 4.0);
             let id = egui::Id::unique(("view_tab", kind.label()));
             let area = egui::Area::new(id)
@@ -5315,7 +5303,7 @@ impl TrayzersApp {
                     let (rect, r) = ui.allocate_exact_size(size, Sense::drag());
                     let r = r
                         .on_hover_cursor(egui::CursorIcon::Grab)
-                        .on_hover_text("Drag onto another view to change the order");
+                        .on_hover_text(tr("Drag onto another view to change the order"));
                     // While dragged the tab follows the pointer.
                     let at = match (r.dragged(), ui.ctx().pointer_interact_pos()) {
                         (true, Some(p)) => Rect::from_center_size(Pos2::new(p.x, rect.center().y), size),
@@ -5333,8 +5321,8 @@ impl TrayzersApp {
                     painter.text(
                         at.center(),
                         Align2::CENTER_CENTER,
-                        format!(":: {} view", kind.label()),
-                        egui::FontId::proportional(12.0),
+                        caption,
+                        font,
                         Color32::from_gray(225),
                     );
                     if r.dragged() {
@@ -5450,7 +5438,7 @@ impl TrayzersApp {
             response.clone().on_hover_text(if az == 0.0 {
                 "Click for north up".to_owned()
             } else {
-                format!("Click to turn {az:.0}° to the top")
+                crate::i18n::msg("Click to turn {0}° to the top", &[&format_args!("{:.0}", az)])
             });
         }
         // A saved-location marker under a screen position.
@@ -5518,8 +5506,8 @@ impl TrayzersApp {
                         ui.separator();
                         ui.label(crate::spots::path_line(s, Utc::now().timestamp()));
                         if ui
-                            .button(format!("Load {} as station A, {} as B", s.tx, s.rx))
-                            .on_hover_text("A transmits to B. Use the report’s frequency and any reported transmit power for homing.")
+                            .button(crate::i18n::msg("Load {0} as station A, {1} as B", &[&s.tx, &s.rx]))
+                            .on_hover_text(tr("A transmits to B. Use the report’s frequency and any reported transmit power for homing."))
                             .clicked()
                             && armed
                         {
@@ -5527,8 +5515,8 @@ impl TrayzersApp {
                             ui.close();
                         }
                         if ui
-                            .button(format!("Load {} as station A, {} as B", s.rx, s.tx))
-                            .on_hover_text("B transmits to A. Use the report’s frequency and any reported transmit power for homing.")
+                            .button(crate::i18n::msg("Load {0} as station A, {1} as B", &[&s.rx, &s.tx]))
+                            .on_hover_text(tr("B transmits to A. Use the report’s frequency and any reported transmit power for homing."))
                             .clicked()
                             && armed
                         {
@@ -5537,10 +5525,10 @@ impl TrayzersApp {
                         }
                     }
                     ui.separator();
-                    ui.label("Add this point to the library");
+                    ui.label(tr("Add this point to the library"));
                     let resp = ui.add(
                         egui::TextEdit::singleline(name)
-                            .hint_text("location name")
+                            .hint_text(tr("location name"))
                             .desired_width(210.0),
                     );
                     let ok = !name.trim().is_empty();
@@ -5548,7 +5536,7 @@ impl TrayzersApp {
                         ok && resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(ok, egui::Button::new("Add location"))
+                            .add_enabled(ok, egui::Button::new(tr("Add location")))
                             .clicked()
                             || submit
                         {
@@ -5557,9 +5545,9 @@ impl TrayzersApp {
                             ui.close();
                         }
                         if ui
-                            .button("Open in Library…")
+                            .button(tr("Open in Library…"))
                             .on_hover_text(
-                                "Fill in the Library's new-location form with this point",
+                                tr("Fill in the Library's new-location form with this point"),
                             )
                             .clicked()
                         {
@@ -5569,14 +5557,14 @@ impl TrayzersApp {
                     });
                     ui.separator();
                     if ui
-                        .button("Set as station A")
-                        .on_hover_text("Centre the map on this point")
+                        .button(tr("Set as station A"))
+                        .on_hover_text(tr("Centre the map on this point"))
                         .clicked()
                     {
                         menu_action = Some(MapMenuAction::Centre(p));
                         ui.close();
                     }
-                    if ui.button("Set as station B").clicked() {
+                    if ui.button(tr("Set as station B")).clicked() {
                         menu_action = Some(MapMenuAction::StationB(p));
                         ui.close();
                     }
@@ -6121,7 +6109,7 @@ impl TrayzersApp {
                 avail.left_top() + Vec2::new(8.0, 8.0),
                 Vec2::new(64.0, 24.0),
             );
-            if ui.put(btn_rect, egui::Button::new("Menu")).clicked() {
+            if ui.put(btn_rect, egui::Button::new(tr("Menu"))).clicked() {
                 self.panel_open = true;
             }
         }
@@ -6194,10 +6182,10 @@ impl TrayzersApp {
         let now = Utc::now().timestamp();
         // Header: title, window, status, close.
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Space weather").strong());
+            ui.label(egui::RichText::new(tr("Space weather")).strong());
             ui.separator();
             for w in ChartWindow::ALL {
-                ui.selectable_value(&mut self.chart_window, w, w.label());
+                ui.selectable_value(&mut self.chart_window, w, tr(w.label()));
             }
             ui.separator();
             let (age, err, fetching) = self.feeds.indices.status();
@@ -6218,13 +6206,13 @@ impl TrayzersApp {
             });
         });
         let Some(idx) = self.feeds.indices.data() else {
-            ui.centered_and_justified(|ui| ui.small("No index data yet."));
+            ui.centered_and_justified(|ui| ui.small(tr("No index data yet.")));
             return;
         };
         let n = self.charts_on.count();
         if n == 0 {
             ui.centered_and_justified(|ui| {
-                ui.small("All charts hidden; tick them under Space weather time series in the side panel.")
+                ui.small(tr("All charts hidden; tick them under Space weather time series in the side panel."))
             });
             return;
         }
@@ -6528,7 +6516,7 @@ impl TrayzersApp {
         if waiting {
             let mut close = false;
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Prediction panel: calculating…").strong());
+                ui.label(egui::RichText::new(tr("Prediction panel: calculating…")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = close_button(ui, "Close prediction panel");
                 });
@@ -6572,10 +6560,7 @@ impl TrayzersApp {
         let mut close = false;
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(format!(
-                    "Prediction panel: {title}, {}",
-                    was.label().split(' ').next().unwrap_or("")
-                ))
+                egui::RichText::new(crate::i18n::msg("Prediction panel: {0}, {1}", &[&title, &was.label().split(' ').next().unwrap_or("")]))
                 .strong(),
             );
             ui.small(format!(
@@ -6592,7 +6577,7 @@ impl TrayzersApp {
             ));
             if let Some(unit) = stat_table.as_ref().and_then(|s| s.difference) {
                 let (lo, hi) = modelview::overlay_range(was, settings);
-                ui.small(format!("·  colours from 0 to {:.0} {unit}", (hi - lo) / 2.0));
+                ui.small(crate::i18n::msg("·  colours from 0 to {0} {1}", &[&format_args!("{:.0}", (hi - lo) / 2.0), &unit]));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = close_button(ui, "Close prediction panel");
@@ -6639,14 +6624,14 @@ impl TrayzersApp {
                         ));
                     }
                     ui.small(if st.difference.is_some() {
-                        "How far the configurations differ; no MUF, FOT or LUF curves on this table."
+                        tr("How far the configurations differ; no MUF, FOT or LUF curves on this table.")
                     } else {
-                        "The MUF, FOT and LUF curves are the same statistic of each hour's values."
+                        tr("The MUF, FOT and LUF curves are the same statistic of each hour's values.")
                     });
                 }
                 _ => {
                     cell_readout(ui, t, h, k);
-                    ui.small("From the latest calculation, for the slice path it was run for.");
+                    crate::i18n::small(ui, "From the latest calculation, for the slice path it was run for.");
                 }
             });
         }
@@ -7342,88 +7327,88 @@ impl TrayzersApp {
         use crate::spots::{self, End, Near};
         // The filters, applied in the app to everything fetched.
         egui::Grid::new("spots_filters").num_columns(2).show(ui, |ui| {
-            ui.label("Band");
+            ui.label(tr("Band"));
             egui::ComboBox::from_id_salt("spots_band")
                 .selected_text(c.band.unwrap_or("All bands"))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.band, None, "All bands");
+                    ui.selectable_value(&mut c.band, None, tr("All bands"));
                     for b in spots::BANDS {
                         ui.selectable_value(&mut c.band, Some(b.2), b.2);
                     }
                 });
             ui.end_row();
-            ui.label("Callsign");
+            ui.label(tr("Callsign"));
             ui.horizontal(|ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut c.call)
                         .desired_width(90.0)
-                        .hint_text("all"),
+                        .hint_text(tr("all")),
                 );
                 if r.changed() {
                     c.call = spots::clean_call(&c.call);
                 }
-                r.on_hover_text("Only spots with this callsign at either end; empty for all. The callsign is not sent anywhere.");
+                r.on_hover_text(tr("Only spots with this callsign at either end; empty for all. The callsign is not sent anywhere."));
                 if !c.call.is_empty() && close_button(ui, "Clear") {
                     c.call.clear();
                 }
             });
             ui.end_row();
-            ui.label("Time window");
+            ui.label(tr("Time window"));
             egui::ComboBox::from_id_salt("spots_window")
-                .selected_text(format!("last {} min", c.window_min))
+                .selected_text(crate::i18n::msg("last {0} min", &[&c.window_min]))
                 .show_ui(ui, |ui| {
                     for m in spots::WINDOWS_MIN {
-                        ui.selectable_value(&mut c.window_min, m, format!("last {m} min"));
+                        ui.selectable_value(&mut c.window_min, m, crate::i18n::msg("last {0} min", &[&m]));
                     }
                 });
             ui.end_row();
-            ui.label("Near a station")
-                .on_hover_text("Only paths with an end within the distance of station A or station B: the transmitter, the receiver, or either. Station B is the far end chosen under Stations or by clicking the map; without one, nothing is near it. The stations' positions are not sent anywhere.");
+            ui.label(tr("Near a station"))
+                .on_hover_text(tr("Only paths with an end within the distance of station A or station B: the transmitter, the receiver, or either. Station B is the far end chosen under Stations or by clicking the map; without one, nothing is near it. The stations' positions are not sent anywhere."));
             egui::ComboBox::from_id_salt("spots_near")
                 .selected_text(match c.near {
-                    Near::Off => "Off",
-                    Near::A => "Station A",
-                    Near::B => "Station B",
-                    Near::Either => "Station A or B",
+                    Near::Off => tr("Off"),
+                    Near::A => tr("Station A"),
+                    Near::B => tr("Station B"),
+                    Near::Either => tr("Station A or B"),
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.near, Near::Off, "Off");
-                    ui.selectable_value(&mut c.near, Near::A, "Station A");
-                    ui.selectable_value(&mut c.near, Near::B, "Station B");
-                    ui.selectable_value(&mut c.near, Near::Either, "Station A or B");
+                    ui.selectable_value(&mut c.near, Near::Off, tr("Off"));
+                    ui.selectable_value(&mut c.near, Near::A, tr("Station A"));
+                    ui.selectable_value(&mut c.near, Near::B, tr("Station B"));
+                    ui.selectable_value(&mut c.near, Near::Either, tr("Station A or B"));
                 });
             ui.end_row();
             if c.near != Near::Off {
-                ui.label("End");
+                ui.label(tr("End"));
                 egui::ComboBox::from_id_salt("spots_near_end")
                     .selected_text(match c.near_end {
-                        End::Either => "TX or RX",
-                        End::Tx => "TX (station heard)",
-                        End::Rx => "RX (station hearing)",
+                        End::Either => tr("TX or RX"),
+                        End::Tx => tr("TX (station heard)"),
+                        End::Rx => tr("RX (station hearing)"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut c.near_end, End::Either, "TX or RX");
-                        ui.selectable_value(&mut c.near_end, End::Tx, "TX (station heard)");
-                        ui.selectable_value(&mut c.near_end, End::Rx, "RX (station hearing)");
+                        ui.selectable_value(&mut c.near_end, End::Either, tr("TX or RX"));
+                        ui.selectable_value(&mut c.near_end, End::Tx, tr("TX (station heard)"));
+                        ui.selectable_value(&mut c.near_end, End::Rx, tr("RX (station hearing)"));
                     });
                 ui.end_row();
-                ui.label("Within");
+                ui.label(tr("Within"));
                 ui.add(
                     egui::DragValue::new(&mut c.near_miles)
                         .speed(5.0)
                         .range(1.0..=12500.0)
-                        .suffix(" miles")
+                        .suffix(tr(" miles"))
                         .max_decimals(0),
                 );
                 ui.end_row();
             }
             // A filter that is off holds no value; ticking it starts from
             // a usual one.
-            ui.label("TX power");
+            ui.label(tr("TX power"));
             ui.horizontal(|ui| {
                 let mut on = c.max_power_w.is_some();
-                ui.checkbox(&mut on, "at most")
-                    .on_hover_text("Only stations sending with this power or less. Only WSPR reports say their power: with this on, RBN and PSK Reporter spots are hidden.");
+                ui.checkbox(&mut on, tr("at most"))
+                    .on_hover_text(tr("Only stations sending with this power or less. Only WSPR reports say their power: with this on, RBN and PSK Reporter spots are hidden."));
                 match (on, c.max_power_w.as_mut()) {
                     (true, Some(w)) => {
                         ui.add(egui::DragValue::new(w).speed(0.05).range(0.001..=1500.0).suffix(" W").max_decimals(3));
@@ -7436,8 +7421,8 @@ impl TrayzersApp {
             ui.label("SNR");
             ui.horizontal(|ui| {
                 let mut on = c.min_snr_db.is_some();
-                ui.checkbox(&mut on, "at least")
-                    .on_hover_text("Only paths heard at this signal-to-noise ratio or better. Each source measures it its own way: WSPR in 2.5 kHz, RBN as the skimmer gives it, PSK Reporter as the decoder reports it.");
+                ui.checkbox(&mut on, tr("at least"))
+                    .on_hover_text(tr("Only paths heard at this signal-to-noise ratio or better. Each source measures it its own way: WSPR in 2.5 kHz, RBN as the skimmer gives it, PSK Reporter as the decoder reports it."));
                 match (on, c.min_snr_db.as_mut()) {
                     (true, Some(v)) => {
                         ui.add(egui::DragValue::new(v).speed(0.5).range(-40.0..=60.0).suffix(" dB").max_decimals(0));
@@ -7447,10 +7432,10 @@ impl TrayzersApp {
                 }
             });
             ui.end_row();
-            ui.label("Path length");
+            ui.label(tr("Path length"));
             ui.horizontal(|ui| {
                 let mut on = c.min_km.is_some();
-                ui.checkbox(&mut on, "from");
+                ui.checkbox(&mut on, tr("from"));
                 match (on, c.min_km.as_mut()) {
                     (true, Some(v)) => {
                         ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).suffix(" km").max_decimals(0));
@@ -7459,7 +7444,7 @@ impl TrayzersApp {
                     (false, _) => c.min_km = None,
                 }
                 let mut on = c.max_km.is_some();
-                ui.checkbox(&mut on, "to");
+                ui.checkbox(&mut on, tr("to"));
                 match (on, c.max_km.as_mut()) {
                     (true, Some(v)) => {
                         ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).suffix(" km").max_decimals(0));
@@ -7471,15 +7456,15 @@ impl TrayzersApp {
             ui.end_row();
         });
         if matches!(c.near, Near::B) && c.station_b.is_none() {
-            ui.small("There is no station B: nothing passes this filter.");
+            crate::i18n::small(ui, "There is no station B: nothing passes this filter.");
         }
         ui.separator();
         ui.checkbox(&mut c.wspr, "WSPR")
-            .on_hover_text("From the public wspr.live database, asked every two minutes. One line per pair of stations and band, all of them: without a filter that can be tens of thousands of lines and slow to draw. WSPR sends in two-minute slots and reports take a while to arrive, so the 1-minute window is often empty.");
+            .on_hover_text(tr("From the public wspr.live database, asked every two minutes. One line per pair of stations and band, all of them: without a filter that can be tens of thousands of lines and slow to draw. WSPR sends in two-minute slots and reports take a while to arrive, so the 1-minute window is often empty."));
         ui.checkbox(&mut c.rbn, "Reverse Beacon Network")
-            .on_hover_text("CW and digital spots by the RBN skimmers, from the feed behind the RBN website's spot list, asked every 15 seconds. That feed gives the newest 100 spots per request, so the window fills as the app runs and busy periods are not complete.");
+            .on_hover_text(tr("CW and digital spots by the RBN skimmers, from the feed behind the RBN website's spot list, asked every 15 seconds. That feed gives the newest 100 spots per request, so the window fills as the app runs and busy periods are not complete."));
         ui.checkbox(&mut c.psk, "PSK Reporter")
-            .on_hover_text("Every reception report sent to pskreporter.info (FT8, FT4, CW, WSPR and the rest), live over its MQTT feed: the whole feed is taken, a few hundred spots a second, one line is kept per pair of stations and band, and anything older than the time window is thrown away. So the window fills from the moment this is switched on. Without a filter that is a great many lines and slow to draw. The connection is not encrypted; it carries nothing about you.\n\nData from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE.");
+            .on_hover_text(tr("Every reception report sent to pskreporter.info (FT8, FT4, CW, WSPR and the rest), live over its MQTT feed: the whole feed is taken, a few hundred spots a second, one line is kept per pair of stations and band, and anything older than the time window is thrown away. So the window fills from the moment this is switched on. Without a filter that is a great many lines and slow to draw. The connection is not encrypted; it carries nothing about you.\n\nData from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."));
         if !c.wspr && !c.rbn && !c.psk {
             return;
         }
@@ -7563,7 +7548,7 @@ impl TrayzersApp {
                         ui.label(line);
                     }
                 }
-                ui.small("Counts are cells of the model map grid whose middle lies in this H3 cell.");
+                crate::i18n::small(ui, "Counts are cells of the model map grid whose middle lies in this H3 cell.");
             });
         }
     }
@@ -7749,7 +7734,7 @@ impl TrayzersApp {
             ui.painter().text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "A and B coincide. Select a different station to show a path.",
+                tr("A and B coincide. Select a different station to show a path."),
                 egui::FontId::proportional(14.0),
                 Color32::LIGHT_GRAY,
             );
@@ -8454,7 +8439,7 @@ fn close_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
 }
 
 fn paint_close_button(ui: &egui::Ui, response: egui::Response, tooltip: &str) -> bool {
-    let response = response.on_hover_text(tooltip);
+    let response = response.on_hover_text(tr(tooltip));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tooltip));
     let rect = response.rect;
     let painter = ui.painter();
@@ -8659,7 +8644,9 @@ impl eframe::App for TrayzersApp {
             }
         }
         if self.settings_open && !library_shown {
-            egui::CentralPanel::default().show(ui, |ui| self.settings_page(ui));
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_page(ui));
+            });
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
@@ -8763,7 +8750,7 @@ fn cell_readout(ui: &mut egui::Ui, t: &predict::DayTable, h: usize, k: usize) {
         .map(|m| format!("{} {:.0}° {:+.0}dB", m.name(), m.takeoff_deg, m.snr_db))
         .collect();
     if !open.is_empty() {
-        ui.small(format!("open modes: {}", open.join("  ")));
+        ui.small(crate::i18n::msg("open modes: {0}", &[&open.join("  ")]));
     }
     let shut: Vec<String> = p
         .modes
@@ -8779,7 +8766,7 @@ fn cell_readout(ui: &mut egui::Ui, t: &predict::DayTable, h: usize, k: usize) {
         .collect();
     if !shut.is_empty() {
         ui.small(
-            egui::RichText::new(format!("unavailable: {}", shut.join(", ")))
+            egui::RichText::new(crate::i18n::msg("unavailable: {0}", &[&shut.join(", ")]))
                 .color(Color32::from_gray(150)),
         );
     }

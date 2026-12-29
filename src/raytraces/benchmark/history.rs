@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::{output::Viewer, profile::Timing, Kind, Method, Plan};
 use egui::Ui;
 use serde::{Deserialize, Serialize};
@@ -229,7 +230,7 @@ impl Record {
             self.path, self.source, self.epoch
         ));
         if let Some(label) = self.inputs["compute_backend"].as_str() {
-            ui.label(format!("Compute Backend requested · {label}"));
+            ui.label(crate::i18n::msg("Compute Backend requested · {0}", &[&label]));
         }
         let completed = self.steps.iter().filter(|s| !s.failed && !s.cancelled);
         let count = completed.clone().count();
@@ -241,39 +242,39 @@ impl Record {
             ui.add_space(6.);
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(format!("{count} completed steps"));
+                    ui.strong(crate::i18n::msg("{0} completed steps", &[&count]));
                     ui.separator();
-                    ui.strong(format!("Raytrace   {}", duration(raytrace)));
+                    ui.strong(crate::i18n::msg("Raytrace   {0}", &[&duration(raytrace)]));
                     if has_maps {
                         ui.separator();
-                        ui.strong(format!("Raster creation   {} ms", ms(raster)));
+                        ui.strong(crate::i18n::msg("Raster creation   {0} ms", &[&ms(raster)]));
                     }
                     ui.separator();
-                    ui.label(format!("Worker total   {} ms", ms(worker)));
+                    ui.label(crate::i18n::msg("Worker total   {0} ms", &[&ms(worker)]));
                 });
             });
         }
         let legacy = self.steps.iter().any(|s| s.time.solver.is_none());
         ui.small(if legacy {
-            "Earlier recording. Raytrace includes coverage projection or slice processing."
+            tr("Earlier recording. Raytrace includes coverage projection or slice processing.")
         } else {
-            "Raytrace measures surveys and receiver searches. Overlapping solver calls count once."
+            tr("Raytrace measures surveys and receiver searches. Overlapping solver calls count once.")
         });
         if has_maps {
             ui.small(if legacy {
-                "Raster creation includes final map assembly."
+                tr("Raster creation includes final map assembly.")
             } else {
-                "Raster creation measures building all map rasters after signal scoring."
+                tr("Raster creation measures building all map rasters after signal scoring.")
             });
         }
-        ui.small("Wall time includes scheduling and the first UI draw. A dash means the phase was not reached.");
-        ui.collapsing("Saved inputs", |ui| {
+        ui.small(tr("Wall time includes scheduling and the first UI draw. A dash means the phase was not reached."));
+        ui.collapsing(tr("Saved inputs"), |ui| {
             ui.monospace(serde_json::to_string_pretty(&self.inputs).unwrap_or_default());
             ui.monospace(serde_json::to_string_pretty(&self.plan).unwrap_or_default());
         });
         ui.separator();
-        ui.small("Backend shows the hardware used for tracing and link scoring. Expand a method for the breakdown and saved output.");
-        ui.small("Slowest phase compares worker time only. Unknown means the original run did not record hardware use.");
+        ui.small(tr("Backend shows the hardware used for tracing and link scoring. Expand a method for the breakdown and saved output."));
+        ui.small(tr("Slowest phase compares worker time only. Unknown means the original run did not record hardware use."));
         for kind in Kind::ALL {
             let rows: Vec<_> = self
                 .steps
@@ -286,7 +287,7 @@ impl Record {
             }
             ui.add_space(9.);
             ui.push_id((&self.started, kind), |ui| {
-                ui.heading(kind.label());
+                ui.heading(tr(kind.label()));
                 ui.small(self.config(kind));
                 egui::ScrollArea::horizontal()
                     .id_salt("times")
@@ -336,7 +337,7 @@ impl Record {
                                 true,
                             );
                             if show_result {
-                                ui.strong("Result");
+                                ui.strong(tr("Result"));
                             }
                         });
                         ui.separator();

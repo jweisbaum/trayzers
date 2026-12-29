@@ -1,5 +1,6 @@
 //! Search the layer catalogue without loading or computing any raster grids.
 
+use crate::i18n::tr;
 use super::layer_picker::{self, normalized, Item, Search};
 use super::{raster_algebra::Operation, DensitySource, Raster};
 use crate::geomag::MagLayer;
@@ -125,7 +126,10 @@ impl<'a> Description<'a> {
     }
 
     fn label(&self) -> String {
-        format!("{} ({}) {}", self.parameter, self.dataset, self.units)
+        crate::i18n::display(&format!(
+            "{} ({}) {}",
+            crate::i18n::logical(self.parameter), self.dataset, crate::i18n::logical(self.units)
+        ))
     }
 }
 
@@ -196,10 +200,10 @@ impl Picker {
     ) -> Choice {
         let mut pick = current;
         let caption = match current {
-            _ if matches!(mode, Mode::Multiple(_)) => "Select layers…".to_owned(),
-            Choice::Layer(None) => "None".to_owned(),
+            _ if matches!(mode, Mode::Multiple(_)) => tr("Select layers…").to_owned(),
+            Choice::Layer(None) => tr("None").to_owned(),
             Choice::Layer(Some(r)) => r.label(),
-            Choice::Algebra(op) => op.label().to_owned(),
+            Choice::Algebra(op) => tr(op.label()).to_owned(),
         };
         layer_picker::dropdown(ui, "raster_layer", caption, |ui, popup| {
             // A run can finish or be replaced while this popup is open.
@@ -218,7 +222,8 @@ impl Picker {
             if matches!(mode, Mode::Main) {
                 let filter = normalized(query);
                 for op in Operation::ALL {
-                    let name = normalized(&format!("Raster Algebra {}", op.label()));
+                    let name = normalized(&format!("Raster Algebra {} {} {}", op.label(),
+                        crate::i18n::logical("Raster Algebra"), crate::i18n::logical(op.label())));
                     if filter.split_whitespace().all(|word| name.contains(word)) {
                         choices.push((Choice::Algebra(op), None));
                     }
@@ -234,19 +239,19 @@ impl Picker {
                 "No matching rasters",
                 |ui, (choice, item), selection| {
                     let (text, hint) = match choice {
-                        Choice::Layer(None) => ("None".into(), ""),
+                        Choice::Layer(None) => (tr("None").into(), ""),
                         Choice::Algebra(op) => {
                             if !algebra_heading {
                                 ui.add_space(3.0);
                                 ui.label(
-                                    RichText::new("Raster Algebra")
+                                    RichText::new(tr("Raster Algebra"))
                                         .small()
                                         .strong()
                                         .color(ui.visuals().hyperlink_color),
                                 );
                                 algebra_heading = true;
                             }
-                            (op.label().to_owned(), op.hint())
+                            (tr(op.label()).to_owned(), op.hint())
                         }
                         Choice::Layer(Some(r)) => {
                             let item = item.expect("layer row has metadata");
@@ -255,14 +260,14 @@ impl Picker {
                                 category = Some(group);
                                 ui.add_space(3.0);
                                 ui.label(
-                                    RichText::new(group.label())
+                                    RichText::new(tr(group.label()))
                                         .small()
                                         .strong()
                                         .color(group.color()),
                                 );
                             }
                             let text = if matches!(r, Raster::Raytrace(k) if k.empty) {
-                                format!("{} · empty", item.label)
+                                format!("{} · {}", item.label, tr("empty"))
                             } else {
                                 item.label.clone()
                             };
@@ -298,7 +303,7 @@ impl Picker {
                     if hint.is_empty() {
                         row
                     } else {
-                        row.on_hover_text(hint)
+                        row.on_hover_text(tr(hint))
                     }
                 },
             );

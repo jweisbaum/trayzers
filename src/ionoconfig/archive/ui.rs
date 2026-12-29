@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::*;
 use chrono::{Datelike, Timelike};
 use egui::{ComboBox, Ui};
@@ -51,10 +52,10 @@ impl Picker {
     fn date_ui(&mut self, ui: &mut Ui, source: Source) -> Option<Selection> {
         let first = *self.days.keys().next()?;
         let last = *self.days.keys().next_back()?;
-        ui.label(format!("{} through {} UTC", first, last));
+        ui.label(crate::i18n::msg("{0} through {1} UTC", &[&first, &last]));
         let prev = self.date;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Date");
+            ui.label(tr("Date"));
             let mut year = prev.unwrap_or(last).year();
             let mut month = prev.unwrap_or(last).month();
             let mut day = prev.unwrap_or(last).day();
@@ -114,7 +115,7 @@ impl Picker {
             if changed {
                 self.date = NaiveDate::from_ymd_opt(year, month, day);
             }
-            if ui.button("Latest date").clicked() {
+            if ui.button(tr("Latest date")).clicked() {
                 self.date = Some(last);
             }
         });
@@ -135,7 +136,7 @@ impl Picker {
         let minute = |s: &Selection| s.valid.hour() * 60 + s.valid.minute();
         let current = |m: Option<u32>| times.iter().find(|t| Some(minute(t)) == m);
         ui.horizontal_wrapped(|ui| {
-            ui.label("Valid time");
+            ui.label(tr("Valid time"));
             ComboBox::from_id_salt("time")
                 .selected_text(
                     current(self.minute)
@@ -173,18 +174,18 @@ impl Picker {
         if let Some(c) = saved {
             if let Some(a) = c.archive.as_ref() {
                 ui.strong(a.description());
-                ui.label(format!("Original file · {:.1} MB", a.bytes as f64 / 1e6));
+                ui.label(crate::i18n::msg("Original file · {0} MB", &[&format_args!("{:.1}", a.bytes as f64 / 1e6)]));
                 ui.small(&a.origin);
                 if let Ok(dir) = store.archive_path(&c.id) {
-                    ui.label("Saved files");
+                    ui.label(tr("Saved files"));
                     ui.monospace(dir.display().to_string());
-                    if ui.button("Copy folder path").clicked() {
+                    if ui.button(tr("Copy folder path")).clicked() {
                         ui.ctx().copy_text(dir.to_string_lossy().to_string());
                     }
                 }
-                ui.small("This snapshot stays fixed. Add a new config for a different time.");
+                ui.small(tr("This snapshot stays fixed. Add a new config for a different time."));
             } else {
-                ui.colored_label(ui.visuals().warn_fg_color,"The saved archive is missing or unreadable. Restore its folder or download a new copy.");
+                ui.colored_label(ui.visuals().warn_fg_color,tr("The saved archive is missing or unreadable. Restore its folder or download a new copy."));
             }
             return;
         }
@@ -199,7 +200,7 @@ impl Picker {
         if self.listing.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Checking archive availability…");
+                ui.label(tr("Checking archive availability…"));
             });
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(150));
@@ -231,14 +232,14 @@ impl Picker {
                 self.error = store.start_archive(name, pick.unwrap(), reuse).err();
             }
             if ui
-                .add_enabled(self.listing.is_none(), egui::Button::new("Refresh dates"))
+                .add_enabled(self.listing.is_none(), egui::Button::new(tr("Refresh dates")))
                 .clicked()
             {
                 self.refresh(source);
             }
             if source == Source::Wam
                 && ui
-                    .add_enabled(can_start, egui::Button::new("Import ipe10"))
+                    .add_enabled(can_start, egui::Button::new(tr("Import ipe10")))
                     .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
@@ -252,9 +253,9 @@ impl Picker {
             }
         });
         if name.trim().is_empty() {
-            ui.small("Enter a config name first.");
+            ui.small(tr("Enter a config name first."));
         }
-        ui.small("Download saves a new model config after validating the full file. Imported files use their embedded UTC time.");
+        ui.small(tr("Download saves a new model config after validating the full file. Imported files use their embedded UTC time."));
         if let Some(e) = &self.error {
             ui.colored_label(ui.visuals().warn_fg_color, e);
         }

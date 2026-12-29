@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::*;
 use crate::ionomodel::config_label;
 use egui::{ComboBox, DragValue, ScrollArea};
@@ -55,8 +56,8 @@ impl Page {
         }
         let mut launch = false;
         ui.horizontal_wrapped(|ui| {
-            ui.heading("Benchmark");
-            if ui.button("+ Add benchmark").clicked() {
+            ui.heading(tr("Benchmark"));
+            if ui.button(tr("+ Add benchmark")).clicked() {
                 self.select(None);
             }
             let title = self
@@ -69,7 +70,7 @@ impl Page {
                 .selected_text(title)
                 .show_ui(ui, |ui| {
                     if self.book.plans.is_empty() {
-                        ui.label("No saved benchmarks yet.");
+                        ui.label(tr("No saved benchmarks yet."));
                     }
                     for i in 0..self.book.plans.len() {
                         if ui
@@ -81,7 +82,7 @@ impl Page {
                     }
                 });
             if ui
-                .selectable_label(self.viewing.is_none(), "Setup")
+                .selectable_label(self.viewing.is_none(), tr("Setup"))
                 .clicked()
             {
                 self.viewing = None;
@@ -90,7 +91,7 @@ impl Page {
             if ui
                 .add_enabled(
                     n > 0,
-                    egui::Button::selectable(self.viewing.is_some(), format!("History ({n})")),
+                    egui::Button::selectable(self.viewing.is_some(), crate::i18n::msg("History ({0})", &[&n])),
                 )
                 .clicked()
             {
@@ -122,7 +123,7 @@ impl Page {
                     });
                 self.viewing=Some(i);
                 let hint = "Start a new benchmark at the recorded UTC time with the current model and stations.";
-                if ui.button("Copy setup").on_hover_text(hint).clicked(){
+                if ui.button(tr("Copy setup")).on_hover_text(tr(hint)).clicked(){
                     let r=&self.book.history[i];
                     let mut p=r.plan.clone();
                     p.name.push_str(" copy");
@@ -147,17 +148,17 @@ impl Page {
         let plan = self.draft.as_mut().unwrap();
         let mut save_time = None;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Name");
+            ui.label(tr("Name"));
             ui.text_edit_singleline(&mut plan.name);
             let valid = plan.resolve(locations, configs);
             let save = ui
-                .add_enabled(valid.is_ok(), egui::Button::new("Save benchmark"))
+                .add_enabled(valid.is_ok(), egui::Button::new(tr("Save benchmark")))
                 .clicked();
-            let run = egui::Button::new("Run benchmark").fill(ui.visuals().selection.bg_fill);
+            let run = egui::Button::new(tr("Run benchmark")).fill(ui.visuals().selection.bg_fill);
             launch = ui
                 .add_enabled(valid.is_ok(), run)
                 .on_hover_text(
-                    "Save and run each method separately. Only Cancel is available during the run.",
+                    tr("Save and run each method separately. Only Cancel is available during the run."),
                 )
                 .clicked();
             match valid {
@@ -176,15 +177,15 @@ impl Page {
             ui.add_space(6.);
             ui.group(|ui| {
                 Plan::methods_ui(ui, &mut plan.methods, &mut plan.tests.python);
-                ui.label(format!("{} enabled types · {} total runs",plan.tests.enabled().count(),plan.tasks().len()));
+                ui.label(crate::i18n::msg("{0} enabled types · {1} total runs", &[&plan.tests.enabled().count(), &plan.tasks().len()]));
                 if plan.tasks().iter().any(|t|!super::super::uses_fan(t.method)) {
-                    ui.small("F and J search every map cell and use endpoint searches for slice fans. Large grids can take a long time.");
+                    crate::i18n::small(ui, "F and J search every map cell and use endpoint searches for slice fans. Large grids can take a long time.");
                 }
             });
             ui.add_space(6.);
             ui.group(|ui|plan.types_ui(ui,&mut self.editing));
             ui.add_space(8.);
-            ui.small("Large sweeps and receiver grids can take a long time. You can cancel between or during tests.");
+            crate::i18n::small(ui, "Large sweeps and receiver grids can take a long time. You can cancel between or during tests.");
         });
         if let Some(time) = save_time {
             self.save_draft(time);
@@ -198,12 +199,12 @@ impl Plan {
         let external = super::super::python::registered();
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Raytracers");
-            if ui.button("Select all").clicked() {
+            ui.strong(tr("Raytracers"));
+            if ui.button(tr("Select all")).clicked() {
                 methods.fill(true);
                 *selected = external.iter().map(|r| r.key).collect();
             }
-            if ui.button("Select none").clicked() {
+            if ui.button(tr("Select none")).clicked() {
                 methods.fill(false);
                 selected.clear();
             }
@@ -225,7 +226,7 @@ impl Plan {
         for r in &external {
             let mut enabled = selected.contains(&r.key);
             if ui
-                .checkbox(&mut enabled, format!("Python · {}", r.label))
+                .checkbox(&mut enabled, crate::i18n::msg("Python · {0}", &[&r.label]))
                 .changed()
             {
                 selected.retain(|&k| k != r.key);
@@ -239,20 +240,16 @@ impl Plan {
                 return true;
             }
             let mut on = true;
-            ui.checkbox(&mut on, format!("Unavailable Python solver {key:x}"));
+            ui.checkbox(&mut on, crate::i18n::msg("Unavailable Python solver {0}", &[&format_args!("{:x}", key)]));
             on
         });
-        ui.small(format!(
-            "{} of {} selected",
-            methods.iter().filter(|&&b| b).count() + selected.len(),
-            methods.len() + external.len()
-        ));
+        ui.small(crate::i18n::msg("{0} of {1} selected", &[&(methods.iter().filter(|&&b| b).count() + selected.len()), &(methods.len() + external.len())]));
     }
 
     fn types_ui(&mut self, ui: &mut Ui, editing: &mut Kind) {
         ui.set_min_width(ui.available_width());
-        ui.strong("Benchmark types");
-        ui.small("Check the tests to run. Select a name to edit its settings.");
+        ui.strong(tr("Benchmark types"));
+        crate::i18n::small(ui, "Check the tests to run. Select a name to edit its settings.");
         let choose = |ui: &mut Ui, tests: &mut Tests, editing: &mut Kind| {
             for kind in Kind::ALL {
                 let enabled = &mut tests.enabled[kind as usize];
@@ -261,7 +258,7 @@ impl Plan {
                         *editing = kind;
                     }
                     if ui
-                        .selectable_label(*editing == kind, kind.label())
+                        .selectable_label(*editing == kind, tr(kind.label()))
                         .clicked()
                     {
                         *editing = kind;
@@ -294,7 +291,7 @@ impl Plan {
         antennas: &AntennaStore,
     ) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Electron density");
+            ui.label(tr("Electron density"));
             let current = configs
                 .iter()
                 .find(|c| c.id == self.model && super::super::medium::supports(c));
@@ -312,28 +309,28 @@ impl Plan {
                     }
                 });
             if let Some(s) = current.and_then(|c| c.snapshot_time()) {
-                ui.label(format!("Snapshot · {} UTC", s.format("%Y-%m-%d %H:%M:%S")));
+                ui.label(crate::i18n::msg("Snapshot · {0} UTC", &[&s.format("%Y-%m-%d %H:%M:%S")]));
             } else {
-                ui.label("Time (UTC)");
+                ui.label(tr("Time (UTC)"));
                 if let Some(t) = &mut self.utc {
                     ui.add(
                         egui::TextEdit::singleline(t)
                             .desired_width(170.)
                             .hint_text("YYYY-MM-DD HH:MM"),
                     );
-                    if ui.button("Use current time").clicked() {
+                    if ui.button(tr("Use current time")).clicked() {
                         *t = utc_input(Utc::now());
                     }
                 } else {
-                    ui.label("Now (on save)");
-                    if ui.button("Set time").clicked() {
+                    ui.label(tr("Now (on save)"));
+                    if ui.button(tr("Set time")).clicked() {
                         self.utc = Some(utc_input(Utc::now()));
                     }
                 }
             }
         });
         if !configs.iter().any(super::super::medium::supports) {
-            ui.small("Save or generate a compatible configuration under Ionosphere models.");
+            crate::i18n::small(ui, "Save or generate a compatible configuration under Ionosphere models.");
         }
         for (slot, label) in ["Station A", "Station B"].into_iter().enumerate() {
             ui.horizontal_wrapped(|ui| {
@@ -372,7 +369,7 @@ impl Plan {
                             ui.selectable_value(
                                 &mut self.placements[slot],
                                 None,
-                                "Isotropic · 0 dBi",
+                                tr("Isotropic · 0 dBi"),
                             );
                             for p in &l.placements {
                                 ui.selectable_value(
@@ -387,27 +384,27 @@ impl Plan {
             });
         }
         if locations.len() < 2 {
-            ui.small("Add two stations under Locations.");
+            ui.small(tr("Add two stations under Locations."));
         }
         ui.checkbox(
             &mut self.terrain,
-            "Use saved terrain horizons when available",
+            tr("Use saved terrain horizons when available"),
         );
-        ui.small("Saving fixes the UTC time for future runs. Snapshots use their saved density time. Archived grids use fixed quiet indices.");
+        crate::i18n::small(ui, "Saving fixes the UTC time for future runs. Snapshots use their saved density time. Archived grids use fixed quiet indices.");
     }
 }
 
 fn routes(ui: &mut Ui, route: &mut Route, threshold: &mut f64, map: bool) {
     ui.horizontal_wrapped(|ui| {
         for choice in [Route::GreatCircle, Route::OffCircle, Route::Either] {
-            ui.radio_value(route, choice, choice.label());
+            ui.radio_value(route, choice, tr(choice.label()));
         }
     });
     if map || *route != Route::GreatCircle {
         ui.horizontal(|ui|{
-            ui.label("Cross-track threshold");
+            ui.label(tr("Cross-track threshold"));
             ui.add(DragValue::new(threshold).speed(0.1).range(0.01..=2000.).max_decimals(2).suffix(" km"))
-                .on_hover_text("A path counts as non-great-circle if its sideways displacement reaches this distance.");
+                .on_hover_text(tr("A path counts as non-great-circle if its sideways displacement reaches this distance."));
         });
     }
 }
@@ -417,9 +414,9 @@ impl Tests {
         let i = kind as usize;
         ui.push_id(kind, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(kind.label());
+                ui.strong(tr(kind.label()));
                 if !self.enabled[i] {
-                    ui.weak("Off");
+                    ui.weak(tr("Off"));
                 }
             });
             if let Some(mode) = kind.mode() {
@@ -430,7 +427,7 @@ impl Tests {
             let methods = &mut self.method_overrides[i];
             let mut custom = methods.is_some();
             if ui
-                .checkbox(&mut custom, "Choose raytracers just for this type")
+                .checkbox(&mut custom, tr("Choose raytracers just for this type"))
                 .changed()
             {
                 *methods = custom.then_some(shared);
@@ -445,13 +442,13 @@ impl Tests {
     fn slice_ui(&mut self, ui: &mut Ui, mode: RunMode) {
         let slice = &mut self.slices[Self::slice_index(mode)];
         ui.horizontal_wrapped(|ui| {
-            ui.label("Station A to B");
-            ui.radio_value(&mut slice.long, false, "Short path");
-            ui.radio_value(&mut slice.long, true, "Long path");
+            ui.label(tr("Station A to B"));
+            ui.radio_value(&mut slice.long, false, tr("Short path"));
+            ui.radio_value(&mut slice.long, true, tr("Long path"));
         });
         routes(ui, &mut slice.route, &mut slice.threshold_km, false);
         if slice.route != Route::GreatCircle {
-            ui.small("The slice shows a spatial trace projected onto the selected arc.");
+            crate::i18n::small(ui, "The slice shows a spatial trace projected onto the selected arc.");
         }
         egui::Grid::new("slice_settings")
             .spacing([14., 5.])
@@ -466,13 +463,13 @@ impl Tests {
                 super::super::ui::target_tolerance(ui, &mut slice.miss_km);
             });
         if mode == RunMode::Fan {
-            ui.small("Tolerance counts returns near station B. The full fan stays visible.");
+            crate::i18n::small(ui, "Tolerance counts returns near station B. The full fan stays visible.");
         }
     }
 
     fn map_ui(&mut self, ui: &mut Ui, sweep: bool) {
         let map = &mut self.maps[usize::from(sweep)];
-        ui.small("Station A · Short path · Average land / sea");
+        ui.small(tr("Station A · Short path · Average land / sea"));
         routes(ui, &mut map.route, &mut map.threshold_km, true);
         egui::Grid::new("map_settings")
             .spacing([14., 5.])
@@ -481,17 +478,17 @@ impl Tests {
                     self.sweep.frequency_controls(ui);
                 }
                 map.launch.controls(ui, !sweep, true, true, true);
-                ui.label("Launch bearings");
+                ui.label(tr("Launch bearings"));
                 ui.add(DragValue::new(&mut map.bearings).range(4..=720));
                 ui.end_row();
-                ui.label("Map radius");
+                ui.label(tr("Map radius"));
                 ui.add(
                     DragValue::new(&mut map.radius)
                         .range(0.01..=180.)
                         .suffix("°"),
                 );
                 ui.end_row();
-                ui.label("Raster columns × ranges");
+                ui.label(tr("Raster columns × ranges"));
                 ui.horizontal(|ui| {
                     ui.add(DragValue::new(&mut map.columns).range(4..=360));
                     ui.label("×");
@@ -500,9 +497,7 @@ impl Tests {
                 ui.end_row();
             });
         if sweep {
-            ui.small(
-                "Only the requested frequencies are traced. Each cell uses its best frequency.",
-            );
+            crate::i18n::small(ui, "Only the requested frequencies are traced. Each cell uses its best frequency.");
         }
     }
 }
@@ -510,7 +505,7 @@ impl Tests {
 impl Launch {
     fn controls(&mut self, ui: &mut Ui, frequency: bool, power: bool, fan: bool, map: bool) {
         if frequency {
-            ui.label("Frequency");
+            ui.label(tr("Frequency"));
             ui.add(
                 DragValue::new(&mut self.mhz)
                     .speed(0.05)
@@ -521,7 +516,7 @@ impl Launch {
             ui.end_row();
         }
         if power {
-            ui.label("Transmit power");
+            ui.label(tr("Transmit power"));
             ui.add(
                 DragValue::new(&mut self.watts)
                     .range(if map { 0.000001..=1500. } else { 0.0..=1500. })
@@ -530,7 +525,7 @@ impl Launch {
             );
             ui.end_row();
         }
-        ui.label("Max hops");
+        ui.label(tr("Max hops"));
         ui.add(DragValue::new(&mut self.hops).range(1..=32));
         ui.end_row();
         if fan {
@@ -566,7 +561,7 @@ impl Launch {
             );
             return;
         }
-        ui.label("Homing search interval");
+        ui.label(tr("Homing search interval"));
         ui.add(
             DragValue::new(&mut self.search)
                 .speed(0.05)

@@ -1,5 +1,6 @@
 //! Horizontal slices and vertical integrals of the same electron density
 //! profiles used in the distance/height view.
+use crate::i18n::tr;
 use super::{Raster, TrayzersApp};
 use crate::{
     geo::LatLon,
@@ -105,7 +106,7 @@ impl Heights {
 
     fn ui(&mut self, ui: &mut egui::Ui, bounds: Self) {
         self.clamp(bounds);
-        ui.small("Height (km)");
+        ui.small(tr("Height (km)"));
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 112.).max(70.);
             super::range_slider::show(
@@ -431,18 +432,18 @@ impl TrayzersApp {
         });
         slider.response.on_hover_ui(|ui| {
             if bounds.is_none() {
-                ui.small("Waiting for the density profile…");
+                ui.small(tr("Waiting for the density profile…"));
                 return;
             }
             ui.small(if heights.low == heights.high {
-                "Electron density · el/m³"
+                tr("Electron density · el/m³")
             } else {
-                "Vertical electron content · TECU"
+                tr("Vertical electron content · TECU")
             });
             if let Some(job) = self.raster_density.jobs.get(&key) {
                 match &job.work {
                     Work::Sampling(_) => {
-                        ui.small("Sampling density…");
+                        ui.small(tr("Sampling density…"));
                     }
                     Work::Failed(message) => {
                         ui.colored_label(ui.visuals().warn_fg_color, message);

@@ -6,6 +6,7 @@
 //! (choosing a station, fetching terrain), so the window never reaches into
 //! the map state.
 
+use crate::i18n::tr;
 use crate::antenna::store::{AntennaStore, SolveQueue};
 use crate::antenna::view::{self, Orientation, View3d};
 use crate::antenna::Pattern;
@@ -613,7 +614,7 @@ impl CloudForm {
     /// The form's point-cloud rows.
     fn section(&mut self, ui: &mut egui::Ui, position: Option<LatLon>) {
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Point cloud").strong());
+        ui.label(egui::RichText::new(tr("Point cloud")).strong());
         if self.import_rows(ui) {
             if let Some(v) = &self.view {
                 ui.small(cloud_summary(&v.meta));
@@ -639,8 +640,8 @@ impl CloudForm {
                         .desired_width(260.0)
                         .show_percentage(),
                 );
-                ui.small("reading the scan…");
-                if ui.button("Cancel").clicked() {
+                ui.small(tr("reading the scan…"));
+                if ui.button(tr("Cancel")).clicked() {
                     job.cancel();
                 }
             });
@@ -654,22 +655,22 @@ impl CloudForm {
         ui.horizontal(|ui| {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.path)
-                    .hint_text("path to a .laz file")
+                    .hint_text(tr("path to a .laz file"))
                     .desired_width(300.0),
             );
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui
-                .button("Open…")
-                .on_hover_text("Browse for a .laz or .las file and import it")
+                .button(tr("Open…"))
+                .on_hover_text(tr("Browse for a .laz or .las file and import it"))
                 .clicked()
             {
                 picked = rfd::FileDialog::new()
-                    .set_title("Choose a LiDAR scan")
+                    .set_title(tr("Choose a LiDAR scan"))
                     .add_filter("LiDAR scan", &["laz", "las", "LAZ", "LAS"])
                     .pick_file();
             }
-            go = (ui.button("Import").clicked() || enter) && !self.path.trim().is_empty();
-            if self.saved && ui.button("Keep the saved one").clicked() {
+            go = (ui.button(tr("Import")).clicked() || enter) && !self.path.trim().is_empty();
+            if self.saved && ui.button(tr("Keep the saved one")).clicked() {
                 // Look the saved cloud up again.
                 self.checked = false;
             }
@@ -683,9 +684,9 @@ impl CloudForm {
             self.path.clear();
         }
         ui.small(if self.saved {
-            "This location's point cloud will be deleted when you save. Import another to replace it."
+            tr("This location's point cloud will be deleted when you save. Import another to replace it.")
         } else {
-            "A LiDAR scan as a .laz (or .las) file; one per location. A file dropped on the window is imported too. After the import, line it up with the map and save."
+            tr("A LiDAR scan as a .laz (or .las) file; one per location. A file dropped on the window is imported too. After the import, line it up with the map and save.")
         });
         false
     }
@@ -716,20 +717,20 @@ impl CloudForm {
 
     /// "View 2D 3D" and, for 3-D, its camera and point-size controls.
     fn view_choice(&mut self, ui: &mut egui::Ui, points: bool) {
-        ui.label("View");
+        ui.label(tr("View"));
         ui.selectable_value(&mut self.show_3d, false, "2D")
-            .on_hover_text("The map seen from above");
+            .on_hover_text(tr("The map seen from above"));
         ui.selectable_value(&mut self.show_3d, true, "3D")
-            .on_hover_text("The map and the scan's points in 3-D, with the location's position marked");
+            .on_hover_text(tr("The map and the scan's points in 3-D, with the location's position marked"));
         if self.show_3d {
-            if ui.button("Reset view").clicked() {
+            if ui.button(tr("Reset view")).clicked() {
                 self.cam = None;
             }
             if points {
-                ui.label("Point size");
+                ui.label(tr("Point size"));
                 ui.add(egui::Slider::new(&mut self.point_scale, 0.3..=4.0).show_value(false));
             }
-            ui.small("drag to orbit · Shift-drag or right-drag to slide · scroll to zoom · double-click to reset");
+            crate::i18n::small(ui, "drag to orbit · Shift-drag or right-drag to slide · scroll to zoom · double-click to reset");
         }
     }
 
@@ -740,9 +741,9 @@ impl CloudForm {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.move_mode, "Move the point cloud")
-                .on_hover_text("When ticked, dragging on the map moves the point cloud and Shift-dragging turns it. Untick to pan the map.");
-            ui.label("Turn");
+            ui.checkbox(&mut self.move_mode, tr("Move the point cloud"))
+                .on_hover_text(tr("When ticked, dragging on the map moves the point cloud and Shift-dragging turns it. Untick to pan the map."));
+            ui.label(tr("Turn"));
             ui.add(
                 egui::DragValue::new(&mut v.meta.align.rotation_deg)
                     .speed(0.05)
@@ -750,22 +751,22 @@ impl CloudForm {
                     .fixed_decimals(2)
                     .suffix("°"),
             )
-            .on_hover_text("Bearing of the scan's northing axis, clockwise from true north");
-            ui.label("Scale");
+            .on_hover_text(tr("Bearing of the scan's northing axis, clockwise from true north"));
+            ui.label(tr("Scale"));
             ui.add(
                 egui::DragValue::new(&mut v.meta.align.m_per_unit)
                     .speed(0.0005)
                     .range(0.001..=1000.0)
                     .fixed_decimals(4)
-                    .suffix(" m/unit"),
+                    .suffix(tr(" m/unit")),
             )
-            .on_hover_text("Metres on the ground per unit of the file: 1 for metres, 0.3048 for feet");
-            ui.label("Opacity");
+            .on_hover_text(tr("Metres on the ground per unit of the file: 1 for metres, 0.3048 for feet"));
+            ui.label(tr("Opacity"));
             ui.add(egui::Slider::new(&mut self.opacity, 0.1..=1.0).show_value(false));
             if let Some(g) = v.meta.georef {
                 if ui
-                    .add_enabled(v.meta.align != g, egui::Button::new("Use the file's position"))
-                    .on_hover_text("Put the scan back where its own coordinate system places it")
+                    .add_enabled(v.meta.align != g, egui::Button::new(tr("Use the file's position")))
+                    .on_hover_text(tr("Put the scan back where its own coordinate system places it"))
                     .clicked()
                 {
                     v.meta.align = g;
@@ -773,14 +774,14 @@ impl CloudForm {
             }
             if let Some(p) = position {
                 if ui
-                    .button("Centre on the position")
-                    .on_hover_text("Move the middle of the scan to the location's position")
+                    .button(tr("Centre on the position"))
+                    .on_hover_text(tr("Move the middle of the scan to the location's position"))
                     .clicked()
                 {
                     v.meta.align.center = p;
                 }
             }
-            if with_delete && ui.button("Delete point cloud").clicked() {
+            if with_delete && ui.button(tr("Delete point cloud")).clicked() {
                 delete = true;
             }
         });
@@ -789,7 +790,7 @@ impl CloudForm {
             (true, false) => "The file's coordinate system was not read, so the scan was put at the position. Drag it onto the map's buildings and roads (Shift-drag turns it), then Save.",
             (false, _) => "Saved with this location. Changes to its place on the map are kept when you Save.",
         };
-        ui.small(hint);
+        ui.small(tr(hint));
         if delete {
             self.delete();
         }
@@ -1592,7 +1593,7 @@ fn picker<T>(
         let field = ui.add(
             egui::TextEdit::singleline(query)
                 .id(id)
-                .hint_text(hint)
+                .hint_text(tr(hint))
                 .desired_width(width),
         );
         // A painted triangle: the bundled fonts have no arrow glyphs.
@@ -1601,7 +1602,7 @@ fn picker<T>(
             ui.painter()
                 .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.bg_fill);
         }
-        (field, arrow.on_hover_text("Show the list"))
+        (field, arrow.on_hover_text(tr("Show the list")))
     });
     let (field, arrow) = row.inner;
     let popup_id = egui::Popup::default_response_id(&field);
@@ -1636,7 +1637,7 @@ fn picker<T>(
             ui.set_min_width(ui.available_width());
             let matches = search(query);
             if matches.is_empty() {
-                ui.small("No match.");
+                ui.small(tr("No match."));
                 if enter {
                     ui.close();
                 }
@@ -1911,34 +1912,34 @@ impl Library {
         let mut actions = Vec::new();
         ui.horizontal(|ui| {
             if ui
-                .button("Back")
-                .on_hover_text("Return to the map")
+                .button(tr("Back"))
+                .on_hover_text(tr("Return to the map"))
                 .clicked()
             {
                 self.open = false;
             }
             ui.separator();
-            ui.heading("Library");
+            ui.heading(tr("Library"));
             ui.separator();
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Locations,
-                format!("Locations ({})", shared.locations.len()),
+                crate::i18n::msg("Locations ({0})", &[&shared.locations.len()]),
             );
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Antennas,
-                format!("Antennas ({})", shared.antennas.len()),
+                crate::i18n::msg("Antennas ({0})", &[&shared.antennas.len()]),
             );
             ui.selectable_value(
                 &mut self.tab,
                 Tab::IonoModels,
-                format!("Ionosphere models ({})", shared.iono.len()),
+                crate::i18n::msg("Ionosphere models ({0})", &[&shared.iono.len()]),
             );
-            ui.selectable_value(&mut self.tab, Tab::Benchmark, "Benchmark");
+            ui.selectable_value(&mut self.tab, Tab::Benchmark, tr("Benchmark"));
             if shared.solver.running_count() > 0 {
                 ui.spinner();
-                ui.small(format!("solving {}", shared.solver.running_count()));
+                ui.small(crate::i18n::msg("solving {0}", &[&shared.solver.running_count()]));
             }
         });
         ui.separator();
@@ -1964,11 +1965,11 @@ impl Library {
             ui.vertical(|ui| {
                 ui.set_width(list_w);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Locations").strong());
+                    ui.label(egui::RichText::new(tr("Locations")).strong());
                     let adding = self.loc_form.as_ref().is_some_and(|f| f.editing.is_none());
                     if ui
-                        .add_enabled(!adding, egui::Button::new("Add new"))
-                        .on_hover_text("Fill in a name and a position, or click the map, then save")
+                        .add_enabled(!adding, egui::Button::new(tr("Add new")))
+                        .on_hover_text(tr("Fill in a name and a position, or click the map, then save"))
                         .clicked()
                     {
                         self.loc_form = Some(LocForm::blank(shared.map_center));
@@ -1978,14 +1979,14 @@ impl Library {
                 ui.add_space(4.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.loc_query)
-                        .hint_text("search locations")
+                        .hint_text(tr("search locations"))
                         .desired_width(list_w - 8.0),
                 );
                 let matches = shared.locations.search(&self.loc_query);
                 if shared.locations.is_empty() {
-                    ui.small("No saved locations yet.");
+                    ui.small(tr("No saved locations yet."));
                 } else if matches.is_empty() {
-                    ui.small("No match.");
+                    ui.small(tr("No match."));
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("lib_locations")
@@ -2067,21 +2068,21 @@ impl Library {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(match &editing {
-                    Some(e) => format!("Location of {}", e.name),
-                    None => "New location".to_owned(),
+                    Some(e) => crate::i18n::msg("Location of {0}", &[&e.name]),
+                    None => tr("New location").to_owned(),
                 })
                 .strong(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button(tr("Cancel")).clicked();
                 let (label, hover) = if new {
                     ("Save", "Add this location")
                 } else {
                     ("Use this position", "Go back to the location's page with this position; Save there keeps it")
                 };
                 save = ui
-                    .add_enabled(can_save, egui::Button::new(label))
-                    .on_hover_text(hover)
+                    .add_enabled(can_save, egui::Button::new(tr(label)))
+                    .on_hover_text(tr(hover))
                     .clicked();
             });
         });
@@ -2102,14 +2103,14 @@ impl Library {
                          hint: &str,
                          hover: &str,
                          field: Option<PosField>| {
-            field_label(ui, label);
+            field_label(ui, tr(label));
             let mut resp = ui.add(
                 egui::TextEdit::singleline(text)
-                    .hint_text(hint)
+                    .hint_text(tr(hint))
                     .desired_width(190.0),
             );
             if !hover.is_empty() {
-                resp = resp.on_hover_text(hover);
+                resp = resp.on_hover_text(tr(hover));
             }
             if resp.changed() && field.is_some() {
                 changed = field;
@@ -2279,7 +2280,7 @@ impl Library {
             .and_then(|id| shared.locations.find_id(id));
         if selected.is_none() {
             self.loc_draft = None;
-            ui.small("Select a location, or create one.");
+            ui.small(tr("Select a location, or create one."));
             notice(ui, &self.loc_notice);
             return;
         }
@@ -2300,8 +2301,8 @@ impl Library {
                     return;
                 };
                 if ui
-                    .button("Copy location")
-                    .on_hover_text("Make a second location like this one as it is saved: the same position, settings, antenna placements, terrain profile and point cloud (the scan's files are shared, not copied)")
+                    .button(tr("Copy location"))
+                    .on_hover_text(tr("Make a second location like this one as it is saved: the same position, settings, antenna placements, terrain profile and point cloud (the scan's files are shared, not copied)"))
                     .clicked()
                 {
                     match shared.locations.duplicate(idx) {
@@ -2335,7 +2336,7 @@ impl Library {
         // As the page shows it: unsaved placements and settings included.
         let entry = draft.effective(&shared.locations.items()[idx]);
         let moved = entry.center != shared.locations.items()[idx].center;
-        ui.label(egui::RichText::new("Location view").strong());
+        ui.label(egui::RichText::new(tr("Location view")).strong());
         let ctx = ViewCtx {
             locations: shared.locations,
             antennas: shared.antennas,
@@ -2424,14 +2425,14 @@ impl Library {
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(6.0)), |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Location view").strong());
-                ui.selectable_value(slot, 0, "Station A");
+                ui.label(egui::RichText::new(tr("Location view")).strong());
+                ui.selectable_value(slot, 0, tr("Station A"));
                 if have_b {
-                    ui.selectable_value(slot, 1, "Station B");
+                    ui.selectable_value(slot, 1, tr("Station B"));
                 }
                 ui.small(match saved {
                     Some(_) => entry.name.clone(),
-                    None => format!("{}°, {}°, not saved", fmt_deg(entry.center.lat), fmt_deg(entry.center.lon)),
+                    None => crate::i18n::msg("{0}°, {1}°, not saved", &[&fmt_deg(entry.center.lat), &fmt_deg(entry.center.lon)]),
                 });
             });
             location_viewer(
@@ -2517,7 +2518,7 @@ impl Library {
                             .sense(Sense::click()),
                     )
                     .on_hover_cursor(egui::CursorIcon::Text)
-                    .on_hover_text("Click to rename");
+                    .on_hover_text(tr("Click to rename"));
                 if resp.clicked() {
                     draft.renaming = true;
                     draft.focus_name = true;
@@ -2525,16 +2526,16 @@ impl Library {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 delete = ui
-                    .button("Delete")
-                    .on_hover_text("Delete this location, its placements and its terrain profile")
+                    .button(tr("Delete"))
+                    .on_hover_text(tr("Delete this location, its placements and its terrain profile"))
                     .clicked();
                 save = ui
-                    .add_enabled(can_save, egui::Button::new("Save"))
-                    .on_hover_text("Keep the changes to the name, the position, the default height, the soil and noise settings, the antenna placements and the point cloud")
-                    .on_disabled_hover_text("Nothing has changed")
+                    .add_enabled(can_save, egui::Button::new(tr("Save")))
+                    .on_hover_text(tr("Keep the changes to the name, the position, the default height, the soil and noise settings, the antenna placements and the point cloud"))
+                    .on_disabled_hover_text(tr("Nothing has changed"))
                     .clicked();
                 if dirty {
-                    ui.small(egui::RichText::new("unsaved changes").color(Color32::from_rgb(255, 200, 80)));
+                    ui.small(egui::RichText::new(tr("unsaved changes")).color(Color32::from_rgb(255, 200, 80)));
                 }
             });
         });
@@ -2547,34 +2548,34 @@ impl Library {
                 geo::h3::encode(position, 9).unwrap_or_default()
             ));
             edit_position = ui
-                .small_button("Edit location")
-                .on_hover_text("Change the latitude and longitude")
+                .small_button(tr("Edit location"))
+                .on_hover_text(tr("Change the latitude and longitude"))
                 .clicked();
         });
         ui.horizontal(|ui| {
-            ui.label("Default height");
+            ui.label(tr("Default height"));
             ui.add(
                 egui::DragValue::new(&mut draft.height)
                     .speed(0.5)
                     .range(0.0..=10_000.0)
                     .suffix(" m"),
             )
-            .on_hover_text("Antenna height used when no placement is selected");
+            .on_hover_text(tr("Antenna height used when no placement is selected"));
         });
         ui.horizontal(|ui| {
-            ui.label("Point cloud");
+            ui.label(tr("Point cloud"));
             if let Some(v) = &draft.cloud.view {
                 ui.small(cloud_summary(&v.meta));
                 if draft.cloud.job.is_none()
                     && ui
-                        .small_button("Delete")
-                        .on_hover_text("Take the point cloud off this location; it is deleted when you save")
+                        .small_button(tr("Delete"))
+                        .on_hover_text(tr("Take the point cloud off this location; it is deleted when you save"))
                         .clicked()
                 {
                     draft.cloud.delete();
                 }
             } else if draft.cloud.job.is_none() && !draft.cloud.saved {
-                ui.small("none");
+                ui.small(tr("none"));
             }
         });
         draft.cloud.import_rows(ui);
@@ -2586,15 +2587,15 @@ impl Library {
             let mut answer = None;
             let modal = egui::Modal::new(egui::Id::unique("confirm_delete_location")).show(ui.ctx(), |ui| {
                 ui.set_width(360.0);
-                ui.heading(format!("Delete {}?", entry.name));
+                ui.heading(crate::i18n::msg("Delete {0}?", &[&entry.name]));
                 ui.add_space(4.0);
-                ui.label("Are you sure? The location, its antenna placements, its noise and soil settings and its terrain profile are deleted. This cannot be undone.");
+                ui.label(tr("Are you sure? The location, its antenna placements, its noise and soil settings and its terrain profile are deleted. This cannot be undone."));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Delete").clicked() {
+                    if ui.button(tr("Delete")).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -2702,38 +2703,38 @@ impl Library {
             });
         };
         ui.horizontal(|ui| {
-            ui.label("Terrain");
+            ui.label(tr("Terrain"));
             match &state {
                 TerrainState::Saved if moved => {
                     ui.small(
-                        egui::RichText::new("downloaded for the new position; kept when you save")
+                        egui::RichText::new(tr("downloaded for the new position; kept when you save"))
                             .color(Color32::from_rgb(140, 200, 140)),
                     );
                 }
                 TerrainState::Saved => {
-                    ui.small(egui::RichText::new("profile saved").color(Color32::from_rgb(140, 200, 140)));
+                    ui.small(egui::RichText::new(tr("profile saved")).color(Color32::from_rgb(140, 200, 140)));
                 }
                 TerrainState::Fetching(p) => {
                     ui.spinner();
                     ui.small(if moved {
-                        format!("downloading for the new position: {p}")
+                        crate::i18n::msg("downloading for the new position: {0}", &[&p])
                     } else {
                         p.clone()
                     });
                 }
                 TerrainState::Queued => {
-                    ui.small("queued for download");
+                    ui.small(tr("queued for download"));
                 }
                 TerrainState::Missing => {
                     // Downloaded without being asked.
-                    ui.small("download starting…");
+                    ui.small(tr("download starting…"));
                     fetch_terrain(actions);
                 }
                 TerrainState::Failed => {
-                    ui.small(egui::RichText::new("download failed").color(Color32::from_rgb(255, 140, 120)));
+                    ui.small(egui::RichText::new(tr("download failed")).color(Color32::from_rgb(255, 140, 120)));
                     if ui
-                        .small_button("Fetch")
-                        .on_hover_text("Try the terrain download again (about 650 tiles the first time)")
+                        .small_button(tr("Fetch"))
+                        .on_hover_text(tr("Try the terrain download again (about 650 tiles the first time)"))
                         .clicked()
                     {
                         fetch_terrain(actions);
@@ -2742,9 +2743,9 @@ impl Library {
             }
         });
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Antenna placements").strong());
+        ui.label(egui::RichText::new(tr("Antenna placements")).strong());
         if entry.placements.is_empty() {
-            ui.small("None yet. Pick an antenna from the library and add it here.");
+            crate::i18n::small(ui, "None yet. Pick an antenna from the library and add it here.");
         }
         let mut remove: Option<usize> = None;
         let mut update: Option<(usize, Placement)> = None;
@@ -2769,31 +2770,31 @@ impl Library {
                             self.rotate_last = None;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text("Remove this placement").clicked() {
+                            if ui.small_button("×").on_hover_text(tr("Remove this placement")).clicked() {
                                 remove = Some(pi);
                             }
                             ui.small(match &state {
-                                TerrainState::Saved => "terrain analysed",
-                                TerrainState::Fetching(_) => "terrain downloading…",
-                                TerrainState::Queued => "terrain queued",
-                                TerrainState::Missing => "no terrain",
-                                TerrainState::Failed => "terrain download failed",
+                                TerrainState::Saved => tr("terrain analysed"),
+                                TerrainState::Fetching(_) => tr("terrain downloading…"),
+                                TerrainState::Queued => tr("terrain queued"),
+                                TerrainState::Missing => tr("no terrain"),
+                                TerrainState::Failed => tr("terrain download failed"),
                             })
-                            .on_hover_text("The terrain around the location is downloaded and saved when a placement is saved, and analysed for the placement's height. It is downloaded again when the location moves.");
+                            .on_hover_text(tr("The terrain around the location is downloaded and saved when a placement is saved, and analysed for the placement's height. It is downloaded again when the location moves."));
                         });
                     });
                     if is_open {
                         let mut edited = p.clone();
                         ui.indent(p.id.as_str(), |ui| {
                             ui.horizontal(|ui| {
-                                ui.label("Height");
+                                ui.label(tr("Height"));
                                 ui.add(
                                     egui::DragValue::new(&mut edited.height_agl_m)
                                         .speed(0.5)
                                         .range(0.0..=10_000.0)
                                         .suffix(" m AGL"),
                                 );
-                                ui.label("Model +x bearing");
+                                ui.label(tr("Model +x bearing"));
                                 let mut az = edited.azimuth_deg;
                                 if ui
                                     .add(
@@ -2807,12 +2808,12 @@ impl Library {
                                 {
                                     edited.azimuth_deg = az.rem_euclid(360.0);
                                 }
-                                ui.small("(drag the plot to rotate)");
-                                ui.label("Map");
-                                if ui.small_button("−").on_hover_text("Zoom the street map out").clicked() {
+                                ui.small(tr("(drag the plot to rotate)"));
+                                ui.label(tr("Map"));
+                                if ui.small_button("−").on_hover_text(tr("Zoom the street map out")).clicked() {
                                     self.placement_map_zoom = (self.placement_map_zoom - 1.0).max(10.0);
                                 }
-                                if ui.small_button("+").on_hover_text("Zoom the street map in").clicked() {
+                                if ui.small_button("+").on_hover_text(tr("Zoom the street map in")).clicked() {
                                     self.placement_map_zoom = (self.placement_map_zoom + 1.0).min(crate::slippy::MAX_ZOOM);
                                 }
                             });
@@ -2844,7 +2845,7 @@ impl Library {
                             painter.text(
                                 rect.right_bottom() + Vec2::new(-3.0, -2.0),
                                 egui::Align2::RIGHT_BOTTOM,
-                                "© OpenStreetMap contributors",
+                                tr("© OpenStreetMap contributors"),
                                 egui::FontId::proportional(9.0),
                                 Color32::from_gray(210),
                             );
@@ -2873,7 +2874,7 @@ impl Library {
                                     painter.text(
                                         rect.left_top() + Vec2::new(4.0, 2.0),
                                         egui::Align2::LEFT_TOP,
-                                        format!("az cut, {el:.0}° el, north up"),
+                                        crate::i18n::msg("az cut, {0}° el, north up", &[&format_args!("{:.0}", el)]),
                                         egui::FontId::proportional(10.0),
                                         Color32::from_gray(170),
                                     );
@@ -2882,7 +2883,7 @@ impl Library {
                                     painter.text(
                                         rect.center(),
                                         egui::Align2::CENTER_CENTER,
-                                        if shared.solver.is_running(&p.antenna_id) { "solving…" } else { "no pattern yet" },
+                                        if shared.solver.is_running(&p.antenna_id) { tr("solving…") } else { tr("no pattern yet") },
                                         egui::FontId::proportional(12.0),
                                         Color32::from_gray(150),
                                     );
@@ -2963,9 +2964,9 @@ impl Library {
                                         rect3.left_top() + Vec2::new(4.0, 2.0),
                                         egui::Align2::LEFT_TOP,
                                         if horizon.is_some() {
-                                            "3D over terrain: grey is below the terrain horizon, brown rim is the terrain  ·  drag to orbit, scroll to zoom"
+                                            tr("3D over terrain: grey is below the terrain horizon, brown rim is the terrain  ·  drag to orbit, scroll to zoom")
                                         } else {
-                                            "3D, no terrain profile for this location yet  ·  drag to orbit, scroll to zoom"
+                                            tr("3D, no terrain profile for this location yet  ·  drag to orbit, scroll to zoom")
                                         },
                                         egui::FontId::proportional(10.0),
                                         Color32::from_gray(170),
@@ -2975,7 +2976,7 @@ impl Library {
                                     painter3.text(
                                         rect3.center(),
                                         egui::Align2::CENTER_CENTER,
-                                        "no pattern yet",
+                                        tr("no pattern yet"),
                                         egui::FontId::proportional(12.0),
                                         Color32::from_gray(150),
                                     );
@@ -2985,10 +2986,7 @@ impl Library {
                                 let e = &shared.antennas.items()[i];
                                 ui.small(format!("{} · {}", e.format, e.status()));
                                 if let Some((eps_r, sigma)) = entry.ground() {
-                                    ui.small(format!(
-                                        "Plots above are over this location's ground ({}); the line above is the antenna over its model's own ground.",
-                                        crate::soil::ground_label(eps_r, sigma)
-                                    ));
+                                    ui.small(crate::i18n::msg("Plots above are over this location's ground ({0}); the line above is the antenna over its model's own ground.", &[&crate::soil::ground_label(eps_r, sigma)]));
                                 }
                             }
                         });
@@ -3011,10 +3009,10 @@ impl Library {
         }
         // Add a placement.
         ui.horizontal(|ui| {
-            ui.label("Add");
+            ui.label(tr("Add"));
             let ants = shared.antennas.items();
             if ants.is_empty() {
-                ui.small("import an antenna first");
+                ui.small(tr("import an antenna first"));
             } else {
                 if self
                     .new_placement_antenna
@@ -3044,7 +3042,7 @@ impl Library {
                         .range(0.0..=10_000.0)
                         .suffix(" m AGL"),
                 );
-                if ui.button("Add placement").clicked() {
+                if ui.button(tr("Add placement")).clicked() {
                     if let Some(aid) = self.new_placement_antenna.clone() {
                         if let Some(d) = self.loc_draft.as_mut() {
                             let pid = crate::antenna::store::new_id("placement");
@@ -3073,8 +3071,8 @@ impl Library {
             ui.vertical(|ui| {
                 ui.set_width(list_w);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Import").strong());
-                    if ui.button("Choose files…").clicked() {
+                    ui.label(egui::RichText::new(tr("Import")).strong());
+                    if ui.button(tr("Choose files…")).clicked() {
                         let mut extensions = formats::EXTENSIONS.to_vec();
                         extensions.extend_from_slice(formats::field::EXTENSIONS);
                         if let Some(paths) = rfd::FileDialog::new()
@@ -3091,38 +3089,38 @@ impl Library {
                 ui.horizontal(|ui| {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.ant_import_path)
-                            .hint_text("Project or pattern path")
+                            .hint_text(tr("Project or pattern path"))
                             .desired_width(list_w - 64.0),
                     );
                     let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Import").clicked() || submit) && !self.ant_import_path.trim().is_empty() {
+                    if (ui.button(tr("Import")).clicked() || submit) && !self.ant_import_path.trim().is_empty() {
                         let path = expand_home(self.ant_import_path.trim());
                         let ctx = ui.ctx().clone();
                         self.import_files(&[path], shared, &ctx);
                         self.ant_import_path.clear();
                     }
                 });
-                ui.small("Drop wire models or 3D far-field files here.");
-                ui.menu_button("File formats and settings…", |ui| {
+                ui.small(tr("Drop wire models or 3D far-field files here."));
+                ui.menu_button(tr("File formats and settings…"), |ui| {
                     ui.set_width(310.);
-                    ui.small("EZNEC .ez · AutoEZ .weq · MMANA-GAL .maa · VE3KSM .json");
-                    ui.small("4nec2, xnec2c, AN-SOF and NEC 1–5 wire decks · .nec, .inp, .nec1–5 · NEC patterns .out");
-                    ui.small("FEKO .ffe · CST .ffs or ASCII · HFSS .ffd or CSV · openEMS NF2FF .h5");
-                    ui.small("AN-SOF and COMSOL RF · export a table of theta, phi and total gain in dBi. Include all azimuths and the upper hemisphere.");
+                    crate::i18n::small(ui, "EZNEC .ez · AutoEZ .weq · MMANA-GAL .maa · VE3KSM .json");
+                    crate::i18n::small(ui, "4nec2, xnec2c, AN-SOF and NEC 1–5 wire decks · .nec, .inp, .nec1–5 · NEC patterns .out");
+                    crate::i18n::small(ui, "FEKO .ffe · CST .ffs or ASCII · HFSS .ffd or CSV · openEMS NF2FF .h5");
+                    crate::i18n::small(ui, "AN-SOF and COMSOL RF · export a table of theta, phi and total gain in dBi. Include all azimuths and the upper hemisphere.");
                     ui.horizontal(|ui| {
-                        ui.label("Missing MHz");
-                        ui.add(egui::TextEdit::singleline(&mut self.ant_default_mhz).hint_text("optional").desired_width(82.));
+                        ui.label(tr("Missing MHz"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_default_mhz).hint_text(tr("optional")).desired_width(82.));
                     });
                     ui.horizontal(|ui| {
-                        ui.label("HFSS accepted W");
-                        ui.add(egui::TextEdit::singleline(&mut self.ant_accepted_w).hint_text("optional").desired_width(68.));
+                        ui.label(tr("HFSS accepted W"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_accepted_w).hint_text(tr("optional")).desired_width(68.));
                     });
-                    ui.small("Without accepted power, FFD imports use directivity from the full sphere. External patterns stay fixed across soil and frequency changes.");
+                    crate::i18n::small(ui, "Without accepted power, FFD imports use directivity from the full sphere. External patterns stay fixed across soil and frequency changes.");
                 });
                 ui.add_space(6.0);
                 let mut add: Vec<catalog::Kind> = Vec::new();
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Standard antennas").strong());
+                    ui.label(egui::RichText::new(tr("Standard antennas")).strong());
                     egui::ComboBox::from_id_salt("std_band")
                         .selected_text(catalog::BANDS[self.std_band].name)
                         .width(70.0)
@@ -3136,8 +3134,8 @@ impl Library {
                             }
                         });
                     if ui
-                        .small_button("Add all")
-                        .on_hover_text("Add every standard antenna for this band")
+                        .small_button(tr("Add all"))
+                        .on_hover_text(tr("Add every standard antenna for this band"))
                         .clicked()
                     {
                         add.extend(catalog::Kind::ALL);
@@ -3145,13 +3143,13 @@ impl Library {
                 });
                 for kind in catalog::Kind::ALL {
                     ui.horizontal(|ui| {
-                        if ui.small_button("Add").clicked() {
+                        if ui.small_button(tr("Add")).clicked() {
                             add.push(kind);
                         }
-                        ui.label(kind.label()).on_hover_text(kind.describe());
+                        ui.label(tr(kind.label())).on_hover_text(kind.describe());
                     });
                 }
-                ui.small("Common HF antennas over average ground, tuned to resonance for the chosen band when added.");
+                crate::i18n::small(ui, "Common HF antennas over average ground, tuned to resonance for the chosen band when added.");
                 if !add.is_empty() {
                     let band = catalog::BANDS[self.std_band];
                     let mut added = 0;
@@ -3193,14 +3191,14 @@ impl Library {
                 ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ant_query)
-                        .hint_text("search antennas")
+                        .hint_text(tr("search antennas"))
                         .desired_width(list_w - 8.0),
                 );
                 let matches = shared.antennas.search(&self.ant_query);
                 if shared.antennas.is_empty() {
-                    ui.small("No antennas yet.");
+                    ui.small(tr("No antennas yet."));
                 } else if matches.is_empty() {
-                    ui.small("No match.");
+                    ui.small(tr("No match."));
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("lib_antennas")
@@ -3244,7 +3242,7 @@ impl Library {
             .as_deref()
             .and_then(|id| shared.antennas.find(id))
         else {
-            ui.small("Select an antenna, or import one.");
+            ui.small(tr("Select an antenna, or import one."));
             notice(ui, &self.ant_notice);
             return;
         };
@@ -3256,7 +3254,7 @@ impl Library {
             ui.add(egui::TextEdit::singleline(&mut self.ant_rename).desired_width(220.0));
             let changed = self.ant_rename.trim() != entry.name;
             if ui
-                .add_enabled(changed, egui::Button::new("Rename"))
+                .add_enabled(changed, egui::Button::new(tr("Rename")))
                 .clicked()
             {
                 match shared.antennas.rename(idx, &self.ant_rename) {
@@ -3266,8 +3264,8 @@ impl Library {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Delete")
-                    .on_hover_text("Delete the antenna and every placement that uses it")
+                    .button(tr("Delete"))
+                    .on_hover_text(tr("Delete the antenna and every placement that uses it"))
                     .clicked()
                 {
                     let removed = shared.locations.remove_antenna(&entry.id).unwrap_or(0);
@@ -3294,8 +3292,8 @@ impl Library {
                 }
                 let running = shared.solver.is_running(&entry.id);
                 if entry.fixed_components.is_none() && ui
-                    .add_enabled(!running, egui::Button::new("Re-solve"))
-                    .on_hover_text("Run the method-of-moments solver again")
+                    .add_enabled(!running, egui::Button::new(tr("Re-solve")))
+                    .on_hover_text(tr("Run the method-of-moments solver again"))
                     .clicked()
                 {
                     if let Some(model) = shared.antennas.model(idx) {
@@ -3315,12 +3313,7 @@ impl Library {
             return;
         };
         let entry = shared.antennas.items()[idx].clone();
-        ui.small(format!(
-            "{} · from {} · imported {}",
-            entry.format,
-            entry.source_file,
-            entry.imported_at.replace('T', " ").trim_end_matches('Z')
-        ));
+        ui.small(crate::i18n::msg("{0} · from {1} · imported {2}", &[&entry.format, &entry.source_file, &entry.imported_at.replace('T', " ").trim_end_matches('Z')]));
         ui.small(&entry.summary);
         if let Some(model) = shared.antennas.model(idx) {
             let (r, h) = model.extent_m();
@@ -3334,18 +3327,18 @@ impl Library {
         let running = shared.solver.is_running(&entry.id);
         match (&entry.solved, &entry.error, running) {
             _ if entry.fixed_components.is_some() => {
-                ui.small(format!("Fixed at {} MHz. Placements use this pattern for every frequency and soil.",entry.freq_mhz));
+                ui.small(crate::i18n::msg("Fixed at {0} MHz. Placements use this pattern for every frequency and soil.", &[&entry.freq_mhz]));
                 if let Some(note)=entry.notes.iter().find(|s|s.contains("100% radiation")){
                     ui.colored_label(ui.visuals().warn_fg_color,note);
                 }
                 if shared.antennas.pattern(idx).is_none(){
-                    ui.colored_label(ui.visuals().error_fg_color,"Pattern file unavailable. Import the original file again.");
+                    ui.colored_label(ui.visuals().error_fg_color,tr("Pattern file unavailable. Import the original file again."));
                 }
             }
             (_, _, true) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.small("Solving the currents and far field…");
+                    ui.small(tr("Solving the currents and far field…"));
                 });
             }
             (Some(s), _, _) => {
@@ -3361,11 +3354,11 @@ impl Library {
             }
             (None, Some(e), _) => {
                 ui.small(
-                    egui::RichText::new(format!("Solve failed: {e}")).color(Color32::LIGHT_RED),
+                    egui::RichText::new(crate::i18n::msg("Solve failed: {0}", &[&e])).color(Color32::LIGHT_RED),
                 );
             }
             (None, None, false) => {
-                ui.small("Not solved yet.");
+                ui.small(tr("Not solved yet."));
             }
         }
         let notes: Vec<&String> = entry
@@ -3374,7 +3367,7 @@ impl Library {
             .chain(entry.solved.iter().flat_map(|s| s.notes.iter()))
             .collect();
         if !notes.is_empty() {
-            egui::CollapsingHeader::new(format!("Notes ({})", notes.len()))
+            egui::CollapsingHeader::new(crate::i18n::msg("Notes ({0})", &[&notes.len()]))
                 .id_salt(("ant_notes", &entry.id))
                 .default_open(false)
                 .show(ui, |ui| {
@@ -3395,28 +3388,28 @@ impl Library {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Far field").strong());
-            ui.selectable_value(&mut self.three_d, false, "2D cuts");
+            ui.label(egui::RichText::new(tr("Far field")).strong());
+            ui.selectable_value(&mut self.three_d, false, tr("2D cuts"));
             ui.selectable_value(&mut self.three_d, true, "3D");
             if self.three_d {
-                if ui.small_button("Reset view").clicked() {
+                if ui.small_button(tr("Reset view")).clicked() {
                     self.view3d = View3d::default();
                 }
-                ui.small("drag to rotate, scroll to zoom");
+                ui.small(tr("drag to rotate, scroll to zoom"));
             } else {
-                ui.label("Azimuth cut at");
+                ui.label(tr("Azimuth cut at"));
                 ui.add(
                     egui::DragValue::new(&mut self.cut_el)
                         .speed(0.5)
                         .range(pattern.el_min_deg as f32..=90.0)
-                        .suffix("° el"),
+                        .suffix(tr("° el")),
                 );
-                ui.label("Elevation cut at");
+                ui.label(tr("Elevation cut at"));
                 ui.add(
                     egui::DragValue::new(&mut self.cut_az)
                         .speed(1.0)
                         .range(0.0..=359.0)
-                        .suffix("° az"),
+                        .suffix(tr("° az")),
                 );
             }
         });
@@ -3468,7 +3461,7 @@ impl Library {
             painter.text(
                 half.left_top() + Vec2::new(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
-                format!("azimuth cut, {:.0}° elevation", self.cut_el),
+                crate::i18n::msg("azimuth cut, {0}° elevation", &[&format_args!("{:.0}", self.cut_el)]),
                 egui::FontId::proportional(11.0),
                 Color32::from_gray(170),
             );
@@ -3485,11 +3478,7 @@ impl Library {
             painter.text(
                 other.left_top() + Vec2::new(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
-                format!(
-                    "elevation cut, model azimuth {:.0}° (left: {:.0}°)",
-                    self.cut_az,
-                    (self.cut_az + 180.0).rem_euclid(360.0)
-                ),
+                crate::i18n::msg("elevation cut, model azimuth {0}° (left: {1}°)", &[&format_args!("{:.0}", self.cut_az), &format_args!("{:.0}", (self.cut_az + 180.0).rem_euclid(360.0))]),
                 egui::FontId::proportional(11.0),
                 Color32::from_gray(170),
             );
@@ -3504,29 +3493,29 @@ impl Library {
         let mut n = entry.noise.clone();
         let mut open_map = false;
         ui.horizontal(|ui| {
-            ui.label("Noise mode");
+            ui.label(tr("Noise mode"));
             egui::ComboBox::from_id_salt("noise_mode")
-                .selected_text(n.mode.label())
+                .selected_text(tr(n.mode.label()))
                 .show_ui(ui, |ui| {
                     for m in Mode::ALL {
-                        ui.selectable_value(&mut n.mode, m, m.label());
+                        ui.selectable_value(&mut n.mode, m, tr(m.label()));
                     }
                 });
             match n.mode {
                 Mode::Ignore => {}
                 Mode::Defaults => {
                     egui::ComboBox::from_id_salt("noise_class")
-                        .selected_text(n.class.label())
+                        .selected_text(tr(n.class.label()))
                         .show_ui(ui, |ui| {
                             for c in Class::ALL {
-                                ui.selectable_value(&mut n.class, c, c.label())
+                                ui.selectable_value(&mut n.class, c, tr(c.label()))
                                     .on_hover_text(c.describe());
                             }
                         });
                     ui.small(n.class.describe());
                 }
                 Mode::Specify => {
-                    ui.label("measured in");
+                    ui.label(tr("measured in"));
                     ui.add(
                         egui::DragValue::new(&mut n.floor_bw_hz)
                             .speed(10.0)
@@ -3534,36 +3523,33 @@ impl Library {
                             .max_decimals(0)
                             .suffix(" Hz"),
                     )
-                    .on_hover_text("Receiver bandwidth the noise floor was read in: about 2400 Hz for SSB, 500 Hz for CW");
+                    .on_hover_text(tr("Receiver bandwidth the noise floor was read in: about 2400 Hz for SSB, 500 Hz for CW"));
                 }
                 Mode::Dataset => {
                     egui::ComboBox::from_id_salt("noise_dataset")
-                        .selected_text(n.dataset.label())
+                        .selected_text(tr(n.dataset.label()))
                         .show_ui(ui, |ui| {
                             for d in Dataset::ALL {
-                                ui.selectable_value(&mut n.dataset, d, d.label());
+                                ui.selectable_value(&mut n.dataset, d, tr(d.label()));
                             }
                         });
                     if n.dataset == Dataset::Voacap {
                         egui::ComboBox::from_id_salt("noise_voacap_area")
-                            .selected_text(n.voacap.label())
+                            .selected_text(tr(n.voacap.label()))
                             .show_ui(ui, |ui| {
                                 for a in VoacapArea::ALL {
-                                    ui.selectable_value(&mut n.voacap, a, a.label())
-                                        .on_hover_text(format!("{:.1} dBW in 1 Hz at 3 MHz", a.dbw_3mhz()));
+                                    ui.selectable_value(&mut n.voacap, a, tr(a.label()))
+                                        .on_hover_text(crate::i18n::msg("{0} dBW in 1 Hz at 3 MHz", &[&format_args!("{:.1}", a.dbw_3mhz())]));
                                 }
                             });
                     } else if shared.noise_fetch.is_running(&entry.id) {
                         ui.spinner();
-                        ui.small("asking…");
+                        ui.small(tr("asking…"));
                     } else {
                         let have = n.estimate_for(entry.center).is_some();
                         if ui
-                            .button(if have { "Fetch again" } else { "Fetch" })
-                            .on_hover_text(format!(
-                                "The location's coordinates, rounded to 0.001°, are sent to {}.",
-                                n.dataset.host().unwrap_or("the dataset's server")
-                            ))
+                            .button(if have { tr("Fetch again") } else { tr("Fetch") })
+                            .on_hover_text(crate::i18n::msg("The location's coordinates, rounded to 0.001°, are sent to {0}.", &[&n.dataset.host().unwrap_or("the dataset's server")]))
                             .clicked()
                         {
                             let ctx = ui.ctx().clone();
@@ -3575,14 +3561,10 @@ impl Library {
                     }
                 }
                 Mode::Annotate => {
-                    if ui.button("Open noise map…").clicked() {
+                    if ui.button(tr("Open noise map…")).clicked() {
                         open_map = true;
                     }
-                    ui.small(format!(
-                        "{} source{} drawn",
-                        n.sources.len(),
-                        if n.sources.len() == 1 { "" } else { "s" }
-                    ));
+                    ui.small(crate::i18n::msg("{0} source{1} drawn", &[&n.sources.len(), &if n.sources.len() == 1 { "" } else { "s" }]));
                 }
             }
         });
@@ -3597,40 +3579,30 @@ impl Library {
                             .max_decimals(1)
                             .suffix(" dBm"),
                     )
-                    .on_hover_text(format!(
-                        "Noise floor on {band} with the antenna connected: {}. S9 is −73 dBm and each S-unit is 6 dB.",
-                        noise::s_units(n.floor_dbm[i])
-                    ));
+                    .on_hover_text(crate::i18n::msg("Noise floor on {0} with the antenna connected: {1}. S9 is −73 dBm and each S-unit is 6 dB.", &[&band, &noise::s_units(n.floor_dbm[i])]));
                 }
             });
         }
         match n.mode {
             Mode::Ignore => {
-                ui.small("No noise profile here: the propagation models assume rural man-made noise.");
+                crate::i18n::small(ui, "No noise profile here: the propagation models assume rural man-made noise.");
             }
             Mode::Specify => {
-                ui.small("Enter the floor your receiver shows on each band. It is taken as all the noise at the antenna, so the model adds no atmospheric or galactic noise on top.");
+                crate::i18n::small(ui, "Enter the floor your receiver shows on each band. It is taken as all the noise at the antenna, so the model adds no atmospheric or galactic noise on top.");
             }
             Mode::Dataset if n.dataset == Dataset::Voacap => {
-                ui.small(format!(
-                    "VOACAP's own man-made noise for a {} area: {:.1} dBW in 1 Hz at 3 MHz, carried to other frequencies along the CCIR Report 258 slope. A table of typical levels, not a measurement of this place; nothing is fetched.",
-                    n.voacap.label().to_lowercase(),
-                    n.voacap.dbw_3mhz()
-                ));
+                ui.small(crate::i18n::msg("VOACAP's own man-made noise for a {0} area: {1} dBW in 1 Hz at 3 MHz, carried to other frequencies along the CCIR Report 258 slope. A table of typical levels, not a measurement of this place; nothing is fetched.", &[&n.voacap.label().to_lowercase(), &format_args!("{:.1}", n.voacap.dbw_3mhz())]));
             }
             Mode::Dataset => match n.estimate_for(entry.center) {
                 Some(e) => {
-                    ui.small(format!(
-                        "{}: {:.2} per hectare, between the ITU-R P.372 noise categories by that density. An estimate of how built-up the area is, not a noise measurement.",
-                        e.detail, e.per_ha
-                    ));
+                    ui.small(crate::i18n::msg("{0}: {1} per hectare, between the ITU-R P.372 noise categories by that density. An estimate of how built-up the area is, not a noise measurement.", &[&e.detail, &format_args!("{:.2}", e.per_ha)]));
                 }
                 None => {
-                    ui.small("Not fetched yet. Housing units per hectare of the census tract; United States only.");
+                    crate::i18n::small(ui, "Not fetched yet. Housing units per hectare of the census tract; United States only.");
                 }
             },
             Mode::Annotate => {
-                ui.small("Noise is modelled from the sources drawn on the map and how far each one is, on top of a quiet background.");
+                crate::i18n::small(ui, "Noise is modelled from the sources drawn on the map and how far each one is, on top of a quiet background.");
             }
             Mode::Defaults => {}
         }
@@ -3645,13 +3617,10 @@ impl Library {
                     .collect::<Vec<_>>()
                     .join("  ·  ");
                 ui.small(
-                    egui::RichText::new(format!(
-                        "{} noise here, in 2.4 kHz: {text}",
-                        if p.total { "Total" } else { "Man-made" }
-                    ))
+                    egui::RichText::new(crate::i18n::msg("{0} noise here, in 2.4 kHz: {1}", &[&if p.total { "Total" } else { "Man-made" }, &text]))
                     .color(Color32::from_rgb(140, 200, 140)),
                 )
-                .on_hover_text("Used by the propagation models when this location is the receiving station. Man-made noise has the atmospheric and galactic noise added to it by the model; a specified floor is used as it is.");
+                .on_hover_text(tr("Used by the propagation models when this location is the receiving station. Man-made noise has the atmospheric and galactic noise added to it by the model; a specified floor is used as it is."));
                 // The whole spectrum, to hover over and click.
                 let id = egui::Id::unique("lib_noise_probe_mhz");
                 let mut probe = ui.data(|d| d.get_temp::<f64>(id)).unwrap_or(7.1);
@@ -3660,14 +3629,11 @@ impl Library {
                 ui.data_mut(|d| d.insert_temp(id, probe));
                 if let Some(fa) = n.fa_at(entry.center, probe) {
                     let dbm = noise::fa_to_dbm(fa, 2400.0);
-                    ui.small(format!(
-                        "At {probe:.2} MHz: {dbm:.0} dBm ({}) in 2.4 kHz. Hover the plot to read a frequency; click to hold one.",
-                        noise::s_units(dbm)
-                    ));
+                    ui.small(crate::i18n::msg("At {0} MHz: {1} dBm ({2}) in 2.4 kHz. Hover the plot to read a frequency; click to hold one.", &[&format_args!("{:.2}", probe), &format_args!("{:.0}", dbm), &noise::s_units(dbm)]));
                 }
             }
             None if n.mode != Mode::Ignore => {
-                ui.small("No profile yet: the propagation models assume rural man-made noise.");
+                crate::i18n::small(ui, "No profile yet: the propagation models assume rural man-made noise.");
             }
             None => {}
         }
@@ -3729,21 +3695,21 @@ impl Library {
         };
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new(format!("Noise sources around {}", entry.name))
+                egui::RichText::new(crate::i18n::msg("Noise sources around {0}", &[&entry.name]))
                     .strong()
                     .size(16.0),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .button("Done")
-                    .on_hover_text("Back to the location's page. Its Save button keeps the changes made here.")
+                    .button(tr("Done"))
+                    .on_hover_text(tr("Back to the location's page. Its Save button keeps the changes made here."))
                     .clicked()
                 {
                     close = true;
                 }
                 if n != saved.noise {
                     ui.small(
-                        egui::RichText::new("not saved yet: Save on the location's page")
+                        egui::RichText::new(tr("not saved yet: Save on the location's page"))
                             .color(Color32::from_rgb(255, 200, 80)),
                     );
                 }
@@ -3759,23 +3725,23 @@ impl Library {
             )
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("Add");
+            ui.label(tr("Add"));
             egui::ComboBox::from_id_salt("noise_add_kind")
-                .selected_text(nm.add_kind.label())
+                .selected_text(tr(nm.add_kind.label()))
                 .height(420.0)
                 .show_ui(ui, |ui| {
                     for k in Kind::ALL {
-                        ui.selectable_value(&mut nm.add_kind, k, k.label());
+                        ui.selectable_value(&mut nm.add_kind, k, tr(k.label()));
                     }
                 });
             match nm.tool {
                 None => {
                     if ui
-                        .button("Place on map")
+                        .button(tr("Place on map"))
                         .on_hover_text(if nm.add_kind.is_line() {
-                            "Click points along the line on the map"
+                            tr("Click points along the line on the map")
                         } else {
-                            "Click the map where it is"
+                            tr("Click the map where it is")
                         })
                         .clicked()
                     {
@@ -3792,15 +3758,15 @@ impl Library {
                     }
                     if kind.is_line() {
                         if ui
-                            .add_enabled(nm.line.len() >= 2, egui::Button::new("Finish line"))
+                            .add_enabled(nm.line.len() >= 2, egui::Button::new(tr("Finish line")))
                             .clicked()
                             || (enter && !typing && nm.line.len() >= 2)
                         {
                             finish_line(nm, &mut n);
                         }
                         if ui
-                            .add_enabled(!nm.line.is_empty(), egui::Button::new("Undo point"))
-                            .on_hover_text("Take back the last point (Backspace)")
+                            .add_enabled(!nm.line.is_empty(), egui::Button::new(tr("Undo point")))
+                            .on_hover_text(tr("Take back the last point (Backspace)"))
                             .clicked()
                             || (backspace && !typing)
                         {
@@ -3808,8 +3774,8 @@ impl Library {
                         }
                     }
                     if ui
-                        .button("Stop placing")
-                        .on_hover_text("Esc: drops the line being drawn, or stops placing")
+                        .button(tr("Stop placing"))
+                        .on_hover_text(tr("Esc: drops the line being drawn, or stops placing"))
                         .clicked()
                     {
                         nm.tool = None;
@@ -3826,10 +3792,10 @@ impl Library {
             ui.separator();
             if shared.noise_fetch.is_running(&entry.id) {
                 ui.spinner();
-                ui.small("asking OpenStreetMap…");
+                ui.small(tr("asking OpenStreetMap…"));
             } else if ui
-                .button("Import from OpenStreetMap")
-                .on_hover_text("Bring in the power lines, substations, transformers, solar arrays and electrified railways OpenStreetMap has within 1.5 km, and buildings within 150 m as houses. A new import replaces the last one; sources you placed stay. The location's coordinates, rounded to 0.001°, are sent to overpass-api.de.")
+                .button(tr("Import from OpenStreetMap"))
+                .on_hover_text(tr("Bring in the power lines, substations, transformers, solar arrays and electrified railways OpenStreetMap has within 1.5 km, and buildings within 150 m as houses. A new import replaces the last one; sources you placed stay. The location's coordinates, rounded to 0.001°, are sent to overpass-api.de."))
                 .clicked()
             {
                 let ctx = ui.ctx().clone();
@@ -3838,34 +3804,34 @@ impl Library {
                     .start_sources(&entry.id, center, move || ctx.request_repaint());
             }
             ui.separator();
-            ui.label("Background");
+            ui.label(tr("Background"));
             egui::ComboBox::from_id_salt("noise_background")
-                .selected_text(n.background.label())
+                .selected_text(tr(n.background.label()))
                 .show_ui(ui, |ui| {
                     for c in Class::ALL {
-                        ui.selectable_value(&mut n.background, c, c.label())
+                        ui.selectable_value(&mut n.background, c, tr(c.label()))
                             .on_hover_text(c.describe());
                     }
                 })
                 .response
-                .on_hover_text("Noise before any drawn source is added. Leave it on Wilderness when the sources around you are all drawn.");
+                .on_hover_text(tr("Noise before any drawn source is added. Leave it on Wilderness when the sources around you are all drawn."));
             if draft.cloud.view.is_some() {
                 ui.checkbox(&mut nm.show_lidar, "LiDAR")
-                    .on_hover_text("Lay the location's point cloud over the map, to place sources on the buildings and lines it shows");
+                    .on_hover_text(tr("Lay the location's point cloud over the map, to place sources on the buildings and lines it shows"));
             }
-            if ui.small_button("−").on_hover_text("Zoom out").clicked() {
+            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() {
                 nm.map.zoom_by(-1.0);
             }
-            if ui.small_button("+").on_hover_text("Zoom in").clicked() {
+            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() {
                 nm.map.zoom_by(1.0);
             }
         });
         ui.small(match nm.tool {
             Some(kind) if kind.is_line() => {
-                "Click along the line. Double-click, click the last point again or press Enter to finish it; Backspace takes back a point; Esc drops the line."
+                tr("Click along the line. Double-click, click the last point again or press Enter to finish it; Backspace takes back a point; Esc drops the line.")
             }
-            Some(_) => "Click the map to place one; click again for another. Esc stops placing.",
-            None => "Click a source to select it; drag one of its points to move it; Delete removes the selected one.",
+            Some(_) => tr("Click the map to place one; click again for another. Esc stops placing."),
+            None => tr("Click a source to select it; drag one of its points to move it; Delete removes the selected one."),
         });
         notice(ui, &self.loc_notice);
 
@@ -3887,26 +3853,22 @@ impl Library {
                 .id_salt("noise_sources")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Man-made noise at the location").strong());
-                    ui.small("The noise the placed sources and the background add up to, in 2.4 kHz, from 0 to 60 MHz. The propagation models add atmospheric and galactic noise. Hover to read a frequency; click to list the sources at it.");
+                    ui.label(egui::RichText::new(tr("Man-made noise at the location")).strong());
+                    crate::i18n::small(ui, "The noise the placed sources and the background add up to, in 2.4 kHz, from 0 to 60 MHz. The propagation models add atmospheric and galactic noise. Hover to read a frequency; click to list the sources at it.");
                     let width = ui.available_width();
                     noise_spectrum_plot(ui, &model, center, &mut nm.probe_mhz, Vec2::new(width, 230.0));
                     let bg = noise::man_made_fa(n.background.c(), f_mhz);
                     ui.small(
-                        egui::RichText::new(format!(
-                            "At {f_mhz:.2} MHz: {}, {:+.0} dB over the background.",
-                            level(total),
-                            total - bg
-                        ))
+                        egui::RichText::new(crate::i18n::msg("At {0} MHz: {1}, {2} dB over the background.", &[&format_args!("{:.2}", f_mhz), &level(total), &format_args!("{:+.0}", total - bg)]))
                         .color(Color32::from_rgb(140, 200, 140)),
                     );
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(format!("Sources, loudest first at {f_mhz:.2} MHz")).strong(),
+                        egui::RichText::new(crate::i18n::msg("Sources, loudest first at {0} MHz", &[&format_args!("{:.2}", f_mhz)])).strong(),
                     );
                     if n.sources.is_empty() {
-                        ui.small("No sources yet. Pick a kind above and place it on the map, or import what OpenStreetMap has.");
+                        crate::i18n::small(ui, "No sources yet. Pick a kind above and place it on the map, or import what OpenStreetMap has.");
                     }
                     let mut order: Vec<usize> = (0..n.sources.len()).collect();
                     order.sort_by(|a, b| {
@@ -3930,7 +3892,7 @@ impl Library {
                                 nm.selected = if nm.selected == Some(i) { None } else { Some(i) };
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("×").on_hover_text("Remove this source").clicked() {
+                                if ui.small_button("×").on_hover_text(tr("Remove this source")).clicked() {
                                     remove = Some(i);
                                 }
                             });
@@ -3938,11 +3900,7 @@ impl Library {
                         // Within 6 dB of the total: one of the sources that set the floor.
                         let loud = fa >= total - 6.0;
                         ui.small(
-                            egui::RichText::new(format!(
-                                "      {:.0} m away  ·  {}",
-                                s.distance_m(center),
-                                level(fa)
-                            ))
+                            egui::RichText::new(crate::i18n::msg("      {0} m away  ·  {1}", &[&format_args!("{:.0}", s.distance_m(center)), &level(fa)]))
                             .color(if loud {
                                 Color32::from_rgb(255, 150, 120)
                             } else {
@@ -3951,7 +3909,7 @@ impl Library {
                         );
                     }
                     ui.add_space(4.0);
-                    ui.small("Each kind of source is a typical broad-band spectrum that falls with frequency and distance, not a measurement: real ones differ by tens of dB.");
+                    crate::i18n::small(ui, "Each kind of source is a typical broad-band spectrum that falls with frequency and distance, not a measurement: real ones differ by tens of dB.");
                 });
         });
 
@@ -4287,23 +4245,23 @@ impl Library {
         use crate::soil::{self, Dataset, Mode, SoilClass};
         let mut s = entry.soil.clone();
         ui.horizontal(|ui| {
-            ui.label("Soil conductivity mode");
+            ui.label(tr("Soil conductivity mode"));
             egui::ComboBox::from_id_salt("soil_mode")
-                .selected_text(s.mode.label())
+                .selected_text(tr(s.mode.label()))
                 .show_ui(ui, |ui| {
                     for m in Mode::ALL {
-                        ui.selectable_value(&mut s.mode, m, m.label());
+                        ui.selectable_value(&mut s.mode, m, tr(m.label()));
                     }
                 });
             match s.mode {
                 Mode::Ignore => {}
                 Mode::Defaults => {
                     egui::ComboBox::from_id_salt("soil_class")
-                        .selected_text(s.class.label())
+                        .selected_text(tr(s.class.label()))
                         .show_ui(ui, |ui| {
                             for c in SoilClass::ALL {
                                 let (sigma, eps_r) = c.values();
-                                ui.selectable_value(&mut s.class, c, c.label()).on_hover_text(format!(
+                                ui.selectable_value(&mut s.class, c, tr(c.label())).on_hover_text(format!(
                                     "{}: {}",
                                     c.describe(),
                                     soil::ground_label(eps_r, sigma)
@@ -4323,7 +4281,7 @@ impl Library {
                                 .max_decimals(3)
                                 .suffix(" mS/m"),
                         )
-                        .on_hover_text("Conductivity. 1 mS/m is 0.001 S/m; sea water is about 5000 mS/m.")
+                        .on_hover_text(tr("Conductivity. 1 mS/m is 0.001 S/m; sea water is about 5000 mS/m."))
                         .changed()
                     {
                         s.sigma = ms / 1000.0;
@@ -4335,14 +4293,14 @@ impl Library {
                             .range(1.0..=100.0)
                             .max_decimals(1),
                     )
-                    .on_hover_text("Relative permittivity (dielectric constant)");
+                    .on_hover_text(tr("Relative permittivity (dielectric constant)"));
                 }
                 Mode::Dataset => {
                     egui::ComboBox::from_id_salt("soil_dataset")
-                        .selected_text(s.dataset.label())
+                        .selected_text(tr(s.dataset.label()))
                         .show_ui(ui, |ui| {
                             for d in Dataset::ALL {
-                                ui.selectable_value(&mut s.dataset, d, d.label());
+                                ui.selectable_value(&mut s.dataset, d, tr(d.label()));
                             }
                         });
                     match s.dataset {
@@ -4352,20 +4310,20 @@ impl Library {
                                 .show_ui(ui, |ui| {
                                     for (i, (label, _, eps_r)) in soil::P832_VALUES.iter().enumerate() {
                                         ui.selectable_value(&mut s.p832, i, *label)
-                                            .on_hover_text(format!("paired with εr {eps_r} (ITU-R P.368)"));
+                                            .on_hover_text(crate::i18n::msg("paired with εr {0} (ITU-R P.368)", &[&eps_r]));
                                     }
                                 });
-                            ui.hyperlink_to("open the atlas", soil::P832_URL);
+                            ui.hyperlink_to(tr("open the atlas"), soil::P832_URL);
                         }
                         Dataset::SoilGrids => {
                             if shared.soil_fetch.is_running(&entry.id) {
                                 ui.spinner();
-                                ui.small("asking SoilGrids…");
+                                ui.small(tr("asking SoilGrids…"));
                             } else {
                                 let have = s.soilgrids_for(entry.center).is_some();
                                 if ui
-                                    .button(if have { "Fetch again" } else { "Fetch" })
-                                    .on_hover_text("Ask ISRIC SoilGrids for the soil at this location. The location's coordinates, rounded to 0.001°, are sent to rest.isric.org.")
+                                    .button(if have { tr("Fetch again") } else { tr("Fetch") })
+                                    .on_hover_text(tr("Ask ISRIC SoilGrids for the soil at this location. The location's coordinates, rounded to 0.001°, are sent to rest.isric.org."))
                                     .clicked()
                                 {
                                     let ctx = ui.ctx().clone();
@@ -4382,40 +4340,32 @@ impl Library {
         // What the choice means, in small print under the row.
         match (s.mode, s.dataset) {
             (Mode::Ignore, _) => {
-                ui.small("Antennas placed here keep the ground of their own models.");
+                crate::i18n::small(ui, "Antennas placed here keep the ground of their own models.");
             }
             (Mode::Dataset, Dataset::ItuP832) => {
-                ui.small("The ITU-R P.832 atlas is published only as printed maps, so it cannot be looked up automatically: read the conductivity for this location off the atlas and pick it here. The permittivity is the one ITU-R P.368 uses with that conductivity.");
+                crate::i18n::small(ui, "The ITU-R P.832 atlas is published only as printed maps, so it cannot be looked up automatically: read the conductivity for this location off the atlas and pick it here. The permittivity is the one ITU-R P.368 uses with that conductivity.");
             }
             (Mode::Dataset, Dataset::SoilGrids) => match s.soilgrids_for(entry.center) {
                 Some(e) => {
-                    ui.small(format!(
-                        "SoilGrids, top metre: water content {:.0} %, clay {:.0} %, sand {:.0} %. Estimate, not a measurement: εr from the water content (Topp), σ as ITU-R P.368 pairs with that εr.",
-                        e.water * 100.0,
-                        e.clay_pct,
-                        e.sand_pct
-                    ));
+                    ui.small(crate::i18n::msg("SoilGrids, top metre: water content {0} %, clay {1} %, sand {2} %. Estimate, not a measurement: εr from the water content (Topp), σ as ITU-R P.368 pairs with that εr.", &[&format_args!("{:.0}", e.water * 100.0), &format_args!("{:.0}", e.clay_pct), &format_args!("{:.0}", e.sand_pct)]));
                 }
                 None if s.soilgrids.is_some() => {
-                    ui.small("The location has moved since SoilGrids was asked: fetch again.");
+                    crate::i18n::small(ui, "The location has moved since SoilGrids was asked: fetch again.");
                 }
                 None => {
-                    ui.small("Not fetched yet. SoilGrids has no conductivity layer: the ground is estimated from its soil water content.");
+                    crate::i18n::small(ui, "Not fetched yet. SoilGrids has no conductivity layer: the ground is estimated from its soil water content.");
                 }
             },
             _ => {}
         }
         if let Some((eps_r, sigma)) = s.ground(entry.center) {
             ui.small(
-                egui::RichText::new(format!(
-                    "Ground for antennas placed here: {}",
-                    soil::ground_label(eps_r, sigma)
-                ))
+                egui::RichText::new(crate::i18n::msg("Ground for antennas placed here: {0}", &[&soil::ground_label(eps_r, sigma)]))
                 .color(Color32::from_rgb(140, 200, 140)),
             )
-            .on_hover_text("Each placement's pattern is re-solved over this ground. Antennas modelled in free space are left as they are.");
+            .on_hover_text(tr("Each placement's pattern is re-solved over this ground. Antennas modelled in free space are left as they are."));
         } else if s.mode != Mode::Ignore {
-            ui.small("No ground yet: antennas placed here keep the ground of their own models.");
+            crate::i18n::small(ui, "No ground yet: antennas placed here keep the ground of their own models.");
         }
         if s != entry.soil {
             if let Some(d) = self.loc_draft.as_mut() {
@@ -4501,19 +4451,19 @@ fn location_viewer(
     let hidden = &mut vs.hidden;
     let mut marks = Vec::new();
     ui.horizontal_wrapped(|ui| {
-        ui.label("Show");
+        ui.label(tr("Show"));
         if form.cloud.show_3d {
-            ui.checkbox(&mut layers.map, "Map")
-                .on_hover_text("The street map as the ground of the 3-D view");
+            ui.checkbox(&mut layers.map, tr("Map"))
+                .on_hover_text(tr("The street map as the ground of the 3-D view"));
             ui.checkbox(&mut layers.dem, "DEM")
-                .on_hover_text("The ground's elevation for a few kilometres around the position, from Mapzen terrain tiles at zoom 14 (10 m data in the United States, about 30 m elsewhere), drawn as a shaded surface. It is downloaded once and kept for every location near here.");
+                .on_hover_text(tr("The ground's elevation for a few kilometres around the position, from Mapzen terrain tiles at zoom 14 (10 m data in the United States, about 30 m elsewhere), drawn as a shaded surface. It is downloaded once and kept for every location near here."));
             if layers.dem && !dem_saved {
                 if ctx.dem.is_running(position) {
                     ui.spinner();
-                    ui.small("downloading the elevation…");
+                    ui.small(tr("downloading the elevation…"));
                 } else if ctx.dem.failed(position) {
-                    ui.small(egui::RichText::new("elevation download failed").color(Color32::from_rgb(255, 140, 120)));
-                    if let (true, Some(dir)) = (ui.small_button("Retry").clicked(), &dem_dir) {
+                    ui.small(egui::RichText::new(tr("elevation download failed")).color(Color32::from_rgb(255, 140, 120)));
+                    if let (true, Some(dir)) = (ui.small_button(tr("Retry")).clicked(), &dem_dir) {
                         let c = ui.ctx().clone();
                         ctx.dem.start(dir, position, true, move || c.request_repaint());
                     }
@@ -4522,22 +4472,22 @@ fn location_viewer(
                 }
             }
         }
-        ui.checkbox(&mut layers.ring, "Azimuth ring")
-            .on_hover_text("A compass ring on the ground around the position");
+        ui.checkbox(&mut layers.ring, tr("Azimuth ring"))
+            .on_hover_text(tr("A compass ring on the ground around the position"));
         if horizon.is_some() {
-            ui.checkbox(&mut layers.terrain, "Terrain")
-                .on_hover_text("The terrain horizon around the position from its terrain profile: in 3D a wall on the ring whose top is at the horizon's angle, in 2D a band outside the ring");
+            ui.checkbox(&mut layers.terrain, tr("Terrain"))
+                .on_hover_text(tr("The terrain horizon around the position from its terrain profile: in 3D a wall on the ring whose top is at the horizon's angle, in 2D a band outside the ring"));
         }
         if !entry.noise.sources.is_empty() {
-            ui.checkbox(&mut layers.noise, "Noise sources")
-                .on_hover_text("The noise sources drawn on this location's noise map");
+            ui.checkbox(&mut layers.noise, tr("Noise sources"))
+                .on_hover_text(tr("The noise sources drawn on this location's noise map"));
         }
         if has_cloud {
             ui.checkbox(&mut layers.lidar, "LiDAR")
-                .on_hover_text("The location's point cloud");
+                .on_hover_text(tr("The location's point cloud"));
             if form.cloud.show_3d && layers.lidar {
-                ui.checkbox(&mut layers.flat, "LiDAR flat on the map")
-                    .on_hover_text("Ignore the heights of the scan's points and lay them directly on the map, so the ring and the sources drawn on the map line up with what the scan shows");
+                ui.checkbox(&mut layers.flat, tr("LiDAR flat on the map"))
+                    .on_hover_text(tr("Ignore the heights of the scan's points and lay them directly on the map, so the ring and the sources drawn on the map line up with what the scan shows"));
             }
         }
         // One box per antenna placed here.
@@ -4548,7 +4498,7 @@ fn location_viewer(
             let mut shown = !hidden.contains(&p.id);
             if ui
                 .checkbox(&mut shown, egui::RichText::new(&name).color(color))
-                .on_hover_text("This antenna: a mast to its height (3D) and its azimuth pattern, drawn to the ring's scale")
+                .on_hover_text(tr("This antenna: a mast to its height (3D) and its azimuth pattern, drawn to the ring's scale"))
                 .changed()
             {
                 if shown {
@@ -5053,14 +5003,14 @@ fn wam_capture_panel(
     let stamp = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%d %H:%M UTC").to_string();
     let times = |ui: &mut egui::Ui, init, valid, profile: Option<chrono::DateTime<chrono::Utc>>| {
         egui::Grid::new(ui.scope_id().with("wam_times")).num_columns(2).spacing([22., 5.]).show(ui, |ui| {
-            ui.label("Init time");
+            ui.label(tr("Init time"));
             ui.monospace(stamp(init));
             ui.end_row();
-            ui.label("Valid time");
+            ui.label(tr("Valid time"));
             ui.monospace(stamp(valid));
             ui.end_row();
             if let Some(t) = profile.filter(|&t| t != valid) {
-                ui.label("Density valid time");
+                ui.label(tr("Density valid time"));
                 ui.monospace(stamp(t));
                 ui.end_row();
             }
@@ -5069,16 +5019,16 @@ fn wam_capture_panel(
     ui.add_space(8.);
     if let Some(c) = saved {
         if let Some(w) = &c.capture {
-            ui.strong(format!("Saved capture · {} · {}", w.source, w.density.label));
+            ui.strong(crate::i18n::msg("Saved capture · {0} · {1}", &[&w.source, &w.density.label]));
             ui.push_id("capture", |ui| times(ui, w.init, w.valid, Some(w.density.valid)));
-            ui.small("Renaming or duplicating keeps this snapshot. Use Add new to capture a later nowcast.");
+            crate::i18n::small(ui, "Renaming or duplicating keeps this snapshot. Use Add new to capture a later nowcast.");
         } else {
-            ui.colored_label(CHANGED, "The capture file is missing or unreadable. Restore it from backup or add a new capture.");
+            ui.colored_label(CHANGED, tr("The capture file is missing or unreadable. Restore it from backup or add a new capture."));
         }
         ui.add_space(6.);
         ui.separator();
     }
-    ui.strong("Latest downloaded nowcast");
+    ui.strong(tr("Latest downloaded nowcast"));
     if let Some(w) = latest {
         ui.small(format!("{} · {}", w.source, w.now_label));
         if let Some(valid) = w.now.valid {
@@ -5091,16 +5041,16 @@ fn wam_capture_panel(
                 ui.small(note);
             }
         } else if saved.is_none() {
-            ui.colored_label(Color32::from_rgb(140, 200, 140), "Ready to save · 8 raster layers and the full 3D electron density grid");
-            ui.small("Use this capture in maps, slices, raytraces and benchmarks.");
+            ui.colored_label(Color32::from_rgb(140, 200, 140), tr("Ready to save · 8 raster layers and the full 3D electron density grid"));
+            crate::i18n::small(ui, "Use this capture in maps, slices, raytraces and benchmarks.");
         }
     } else {
-        ui.label("Waiting for the app to download a WAM-IPE nowcast…");
+        ui.label(tr("Waiting for the app to download a WAM-IPE nowcast…"));
     }
     let (_, error, fetching) = feed.status();
     if let Some(error) = error {
         ui.colored_label(CHANGED, error);
-        if !fetching && ui.button("Retry download").clicked() {
+        if !fetching && ui.button(tr("Retry download")).clicked() {
             feed.retry();
         }
     }
@@ -5133,13 +5083,13 @@ fn sami3_controls(
                         .text(stage),
                 );
                 if ui
-                    .add_enabled(!cancelling, egui::Button::new("Cancel run"))
+                    .add_enabled(!cancelling, egui::Button::new(tr("Cancel run")))
                     .clicked()
                 {
                     runs.cancel();
                 }
             } else if let Some(i) = store.find_id(id) {
-                ui.small(format!("SAMI3 is running for “{}”.", store.items()[i].name));
+                ui.small(crate::i18n::msg("SAMI3 is running for “{0}”.", &[&store.items()[i].name]));
             }
         } else {
             let label = if last.is_some() {
@@ -5148,30 +5098,24 @@ fn sami3_controls(
                 "Generate model"
             };
             generate = ui
-                .add_enabled(!form.name.trim().is_empty(), egui::Button::new(label))
-                .on_disabled_hover_text("Give the config a name first.")
+                .add_enabled(!form.name.trim().is_empty(), egui::Button::new(tr(label)))
+                .on_disabled_hover_text(tr("Give the config a name first."))
                 .on_hover_text(
-                    "Run locally in the background. You can leave the Library while it runs.",
+                    tr("Run locally in the background. You can leave the Library while it runs."),
                 )
                 .clicked();
             if dirty {
-                ui.small("Generating saves these settings.");
+                ui.small(tr("Generating saves these settings."));
             }
         }
         match last {
             Some(s) => {
-                ui.small(format!(
-                    "Last successful run · {} UTC",
-                    s.completed_at.format("%Y-%m-%d %H:%M:%S")
-                ));
-                ui.small(format!(
-                    "Model time · {} UTC",
-                    s.valid_at.format("%Y-%m-%d %H:%M:%S")
-                ));
+                ui.small(crate::i18n::msg("Last successful run · {0} UTC", &[&s.completed_at.format("%Y-%m-%d %H:%M:%S")]));
+                ui.small(crate::i18n::msg("Model time · {0} UTC", &[&s.valid_at.format("%Y-%m-%d %H:%M:%S")]));
                 ui.small(s.sampling_note());
             }
             None => {
-                ui.small("No successful run yet.");
+                ui.small(tr("No successful run yet."));
             }
         }
     });
@@ -5199,9 +5143,7 @@ fn sami3_controls(
     } else {
         HINT_GRAY
     };
-    ui.small(egui::RichText::new(format!(
-        "{status} in Raster layers and Slice layers · foF2, NmF2, hmF2, TEC, foE, hmE, foF1, hmF1, density at 300 km and E/F bands."
-    )).color(color));
+    ui.small(egui::RichText::new(crate::i18n::msg("{0} in Raster layers and Slice layers · foF2, NmF2, hmF2, TEC, foE, hmE, foF1, hmF1, density at 300 km and E/F bands.", &[&status])).color(color));
     generate
 }
 
@@ -5223,27 +5165,28 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
             ui.add_space(indent);
             match (&opt.kind, &mut val) {
                 (Kind::Toggle, Val::Toggle(b)) => {
-                    ui.checkbox(b, opt.label);
+                    ui.checkbox(b, tr(opt.label));
                 }
                 (Kind::Choice(choices), Val::Choice(k)) => {
-                    ui.label(egui::RichText::new(opt.label).color(label_color));
-                    let shown = opt.choice_label(k).unwrap_or("?");
+                    ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
+                    let shown = tr(opt.choice_label(k).unwrap_or("?"));
                     egui::ComboBox::from_id_salt(("iono_opt", model.key(), opt.key))
                         .selected_text(shown)
                         .width(250.0)
                         .show_ui(ui, |ui| {
                             for (ck, cl) in choices {
+                                let cl = tr(cl);
                                 let mark = if Val::Choice((*ck).to_owned()) == opt.default {
-                                    format!("{cl}  (default)")
+                                    format!("{cl}  ({})", tr("default"))
                                 } else {
-                                    (*cl).to_owned()
+                                    cl.to_owned()
                                 };
                                 ui.selectable_value(k, (*ck).to_owned(), mark);
                             }
                         });
                 }
                 (Kind::Number { min, max, step, decimals, unit }, Val::Number(x)) => {
-                    ui.label(egui::RichText::new(opt.label).color(label_color));
+                    ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
                     let mut drag = egui::DragValue::new(x)
                         .speed(*step)
                         .range(*min..=*max)
@@ -5254,16 +5197,16 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
                     ui.add(drag);
                 }
                 (Kind::Text { empty }, Val::Text(t)) => {
-                    ui.label(egui::RichText::new(opt.label).color(label_color));
+                    ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
                     ui.add(egui::TextEdit::singleline(t).hint_text(*empty).desired_width(330.0));
                 }
                 _ => {}
             }
             if val != opt.default {
-                ui.small(egui::RichText::new("changed").color(CHANGED));
+                ui.small(egui::RichText::new(tr("changed")).color(CHANGED));
                 if ui
-                    .small_button("default")
-                    .on_hover_text(format!("Back to the default: {}", opt.show(&opt.default)))
+                    .small_button(tr("default"))
+                    .on_hover_text(crate::i18n::msg("Back to the default: {0}", &[&opt.show(&opt.default)]))
                     .clicked()
                 {
                     val = opt.default.clone();
@@ -5271,18 +5214,18 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.small(egui::RichText::new(opt.doc).monospace().color(Color32::from_gray(125)))
-                    .on_hover_text("What the model's own documentation calls this option");
+                    .on_hover_text(tr("What the model's own documentation calls this option"));
             });
         });
     });
     egui::Frame::new()
         .inner_margin(egui::Margin { left: (indent as i8) + 22, right: 0, top: 0, bottom: 5 })
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(opt.hint).small().color(HINT_GRAY));
+            ui.label(egui::RichText::new(tr(opt.hint)).small().color(HINT_GRAY));
             if !used {
                 if let Some(why) = ionoconfig::unmet(model, opt, values) {
                     ui.label(
-                        egui::RichText::new(format!("Not used now: it applies only while {why}."))
+                        egui::RichText::new(crate::i18n::msg("Not used now: it applies only while {0}.", &[&why]))
                             .small()
                             .italics()
                             .color(Color32::from_gray(130)),
@@ -5301,10 +5244,16 @@ fn iono_option_matches(opt: &ionoconfig::Opt, tokens: &[String]) -> bool {
         return true;
     }
     let mut hay = format!("{} {} {} {}", opt.group, opt.label, opt.doc, opt.hint).to_lowercase();
+    for label in [opt.group, opt.label, opt.hint] {
+        hay.push(' ');
+        hay.push_str(&crate::i18n::logical(label).to_lowercase());
+    }
     if let ionoconfig::Kind::Choice(c) = &opt.kind {
         for (_, l) in c {
             hay.push(' ');
             hay.push_str(&l.to_lowercase());
+            hay.push(' ');
+            hay.push_str(&crate::i18n::logical(l).to_lowercase());
         }
     }
     tokens.iter().all(|t| hay.contains(t.as_str()))
@@ -5352,11 +5301,11 @@ impl Library {
             ui.vertical(|ui| {
                 ui.set_width(list_w);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Model configs").strong());
+                    ui.label(egui::RichText::new(tr("Model configs")).strong());
                     let adding = self.iono_form.as_ref().is_some_and(|f| f.editing.is_none());
                     if ui
-                        .add_enabled(!adding, egui::Button::new("Add new"))
-                        .on_hover_text("Name it, pick the model type, set the options, then save")
+                        .add_enabled(!adding, egui::Button::new(tr("Add new")))
+                        .on_hover_text(tr("Name it, pick the model type, set the options, then save"))
                         .clicked()
                     {
                         self.iono_selected = None;
@@ -5367,14 +5316,14 @@ impl Library {
                 ui.add_space(4.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.iono_query)
-                        .hint_text("search configs")
+                        .hint_text(tr("search configs"))
                         .desired_width(list_w - 8.0),
                 );
                 let matches = shared.iono.search(&self.iono_query);
                 if shared.iono.is_empty() {
-                    ui.small("No ionosphere model configs yet.");
+                    ui.small(tr("No ionosphere model configs yet."));
                 } else if matches.is_empty() {
-                    ui.small("No match.");
+                    ui.small(tr("No match."));
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("lib_iono")
@@ -5394,13 +5343,13 @@ impl Library {
                             ui.small(egui::RichText::new(detail).color(Color32::from_gray(150)));
                             if matches!(c.model, ModelType::Archive(_)) {
                                 if let Some(t) = c.snapshot_time() {
-                                    ui.small(format!("Valid {} UTC", t.format("%Y-%m-%d %H:%M")));
-                                } else { ui.colored_label(CHANGED, "Archive unavailable"); }
+                                    ui.small(crate::i18n::msg("Valid {0} UTC", &[&t.format("%Y-%m-%d %H:%M")]));
+                                } else { ui.colored_label(CHANGED, tr("Archive unavailable")); }
                             } else if c.model == ModelType::WamCapture {
                                 if let Some(w) = &c.capture {
-                                    ui.small(format!("Valid {} UTC", w.valid.format("%Y-%m-%d %H:%M")));
+                                    ui.small(crate::i18n::msg("Valid {0} UTC", &[&w.valid.format("%Y-%m-%d %H:%M")]));
                                 } else {
-                                    ui.colored_label(CHANGED, "Capture unavailable");
+                                    ui.colored_label(CHANGED, tr("Capture unavailable"));
                                 }
                             } else if c.model == ModelType::Sami3 {
                                 let status = if shared.iono.runs.active_id() == Some(&c.id) {
@@ -5445,7 +5394,7 @@ impl Library {
             }
         }
         let Some(form) = &mut self.iono_form else {
-            ui.small("Select a config, or add a new one.");
+            ui.small(tr("Select a config, or add a new one."));
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
@@ -5491,63 +5440,63 @@ impl Library {
             ui.label(egui::RichText::new(title).strong().size(16.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if saved.is_some() {
-                    delete = ui.add_enabled(!running, egui::Button::new("Delete"))
-                        .on_disabled_hover_text("Cancel the running simulation first.")
-                        .on_hover_text("Delete this config").clicked();
+                    delete = ui.add_enabled(!running, egui::Button::new(tr("Delete")))
+                        .on_disabled_hover_text(tr("Cancel the running simulation first."))
+                        .on_hover_text(tr("Delete this config")).clicked();
                     duplicate = ui
-                        .add_enabled(!dirty, egui::Button::new("Duplicate"))
-                        .on_hover_text("Make a copy to change: the way to get a variant of the same model type")
-                        .on_disabled_hover_text("Save or revert the changes first")
+                        .add_enabled(!dirty, egui::Button::new(tr("Duplicate")))
+                        .on_hover_text(tr("Make a copy to change: the way to get a variant of the same model type"))
+                        .on_disabled_hover_text(tr("Save or revert the changes first"))
                         .clicked();
                     revert = ui
-                        .add_enabled(dirty, egui::Button::new("Revert"))
-                        .on_hover_text("Drop the unsaved changes")
+                        .add_enabled(dirty, egui::Button::new(tr("Revert")))
+                        .on_hover_text(tr("Drop the unsaved changes"))
                         .clicked();
                 } else {
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(tr("Cancel")).clicked();
                 }
                 save = ui
-                    .add_enabled(can_save, egui::Button::new("Save"))
-                    .on_hover_text(if capturing { "Save the displayed nowcast for offline reuse" } else { "Save this configuration" })
+                    .add_enabled(can_save, egui::Button::new(tr("Save")))
+                    .on_hover_text(if capturing { tr("Save the displayed nowcast for offline reuse") } else { tr("Save this configuration") })
                     .on_disabled_hover_text(if downloading {
-                        "Download a grid to save this config"
+                        tr("Download a grid to save this config")
                     } else if running {
-                        "Wait for generation or cancel it first"
+                        tr("Wait for generation or cancel it first")
                     } else if waiting {
-                        "Wait for the matching nowcast maps and density profile"
+                        tr("Wait for the matching nowcast maps and density profile")
                     } else if form.model.is_none() {
-                        "Pick the model type first"
+                        tr("Pick the model type first")
                     } else if form.name.trim().is_empty() {
-                        "Give the config a name first"
+                        tr("Give the config a name first")
                     } else {
-                        "Nothing has changed"
+                        tr("Nothing has changed")
                     })
                     .clicked();
                 if dirty && saved.is_some() {
-                    ui.small(egui::RichText::new("unsaved changes").color(CHANGED));
+                    ui.small(egui::RichText::new(tr("unsaved changes")).color(CHANGED));
                 }
             });
         });
         ui.add_space(2.0);
         egui::Grid::new("iono_head").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            ui.label("Name");
+            ui.label(tr("Name"));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut form.name)
-                    .hint_text("a name for this config")
+                    .hint_text(tr("a name for this config"))
                     .desired_width(320.0),
             );
             if std::mem::take(&mut form.focus_name) {
                 resp.request_focus();
             }
             ui.end_row();
-            ui.label("Type");
+            ui.label(tr("Type"));
             ui.horizontal(|ui| {
                 if saved.is_some() {
                     let m = form.model.expect("a saved config has a type");
-                    ui.label(egui::RichText::new(m.label()).strong())
+                    ui.label(egui::RichText::new(tr(m.label())).strong())
                         .on_hover_text(m.full_name());
                     ui.small(
-                        egui::RichText::new("fixed: a saved config keeps its type. Add a new config for another model.")
+                        egui::RichText::new(tr("fixed: a saved config keeps its type. Add a new config for another model."))
                             .color(HINT_GRAY),
                     );
                 } else {
@@ -5557,7 +5506,7 @@ impl Library {
                         .width(242.0)
                         .show_ui(ui, |ui| {
                             for m in ModelType::ALL {
-                                ui.selectable_value(&mut form.model, Some(m), m.label())
+                                ui.selectable_value(&mut form.model, Some(m), tr(m.label()))
                                     .on_hover_text(m.full_name());
                             }
                         });
@@ -5567,7 +5516,7 @@ impl Library {
                         form.values = form.model.map(ModelType::defaults).unwrap_or_default();
                         form.filter.clear();
                     }
-                    ui.small(egui::RichText::new("cannot be changed once the config is saved").color(HINT_GRAY));
+                    ui.small(egui::RichText::new(tr("cannot be changed once the config is saved")).color(HINT_GRAY));
                 }
             });
             ui.end_row();
@@ -5584,7 +5533,7 @@ impl Library {
             ui.add_space(6.);
             egui::ScrollArea::vertical().id_salt("wam_capture").show(ui, |ui| {
                 ui.set_max_width(720.);
-                ui.label(model.about());
+                ui.label(tr(model.about()));
                 ui.small(model.sources());
                 wam_capture_panel(ui, saved.as_ref(), latest.as_deref(), shared.wam);
             });
@@ -5629,37 +5578,34 @@ impl Library {
                 let list = off.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
                 ui.label(
                     egui::RichText::new(if differs.is_empty() {
-                        format!("Switches set false: JF({list}), all others true. This is the IRI-2026 standard set.")
+                        crate::i18n::msg("Switches set false: JF({0}), all others true. This is the IRI-2026 standard set.", &[&list])
                     } else {
-                        format!(
-                            "Switches set false: JF({list}), all others true. Differs from the IRI-2026 standard in {}.",
-                            differs.join(", ")
-                        )
+                        crate::i18n::msg("Switches set false: JF({0}), all others true. Differs from the IRI-2026 standard in {1}.", &[&list, &differs.join(", ")])
                     })
                     .small()
                     .color(if differs.is_empty() { HINT_GRAY } else { CHANGED }),
                 )
-                .on_hover_text("The IRI authors ask that results made with other than the standard switches say so.");
+                .on_hover_text(tr("The IRI authors ask that results made with other than the standard switches say so."));
             }
             ui.add_space(4.0);
             let opts = model.options();
             let n_changed = ionoconfig::changed(model, &form.values);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Options").strong());
+                ui.label(egui::RichText::new(tr("Options")).strong());
                 // Value fields count too, as they do among the changed ones.
                 ui.small(match n_changed {
-                    0 => format!("{} in all, every one at its default", opts.len()),
-                    n => format!("{} in all, {n} changed from the default", opts.len()),
+                    0 => crate::i18n::msg("{0} in all, every one at its default", &[&opts.len()]),
+                    n => crate::i18n::msg("{0} in all, {1} changed from the default", &[&opts.len(), &n]),
                 });
                 if ui
-                    .add_enabled(n_changed > 0, egui::Button::new("Reset all to defaults").small())
+                    .add_enabled(n_changed > 0, egui::Button::new(tr("Reset all to defaults")).small())
                     .clicked()
                 {
                     form.values = model.defaults();
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut form.filter)
-                        .hint_text("search options")
+                        .hint_text(tr("search options"))
                         .desired_width(180.0),
                 );
             });
@@ -5684,11 +5630,11 @@ impl Library {
                 .show(ui, |ui| {
                     ui.set_max_width(860.0);
                     if groups.is_empty() {
-                        ui.small("No option matches.");
+                        ui.small(tr("No option matches."));
                     }
                     for (name, list) in groups {
                         let mut header =
-                            egui::CollapsingHeader::new(egui::RichText::new(name).strong())
+                            egui::CollapsingHeader::new(egui::RichText::new(tr(name)).strong())
                         .id_salt(("iono_group", model.key(), name))
                         .default_open(true);
                         if !tokens.is_empty() {
@@ -5703,7 +5649,7 @@ impl Library {
                 });
         } else {
             ui.add_space(6.0);
-            ui.small("Pick the model type to see its options.");
+            ui.small(tr("Pick the model type to see its options."));
         }
 
         // Apply what was clicked, now that the form is no longer borrowed.
@@ -5763,27 +5709,24 @@ impl Library {
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("confirm_delete_iono")).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
-            ui.heading(format!("Delete {}?", c.name));
+            ui.heading(crate::i18n::msg("Delete {0}?", &[&c.name]));
             ui.add_space(4.0);
             if c.sami3.is_some() {
-                ui.label("This also removes the saved SAMI3 run.");
+                ui.label(tr("This also removes the saved SAMI3 run."));
             }
             if matches!(c.model, ModelType::Archive(_)) {
-                ui.label("This permanently deletes this config’s original files and saved density grid.");
+                ui.label(tr("This permanently deletes this config’s original files and saved density grid."));
             } else if c.model == ModelType::WamCapture {
-                ui.label("This permanently deletes the saved nowcast and its electron density grid.");
+                ui.label(tr("This permanently deletes the saved nowcast and its electron density grid."));
             } else {
-                ui.label(format!(
-                    "Are you sure? This {} config and its option settings are deleted. This cannot be undone.",
-                    c.model.label()
-                ));
+                ui.label(crate::i18n::msg("Are you sure? This {0} config and its option settings are deleted. This cannot be undone.", &[&crate::i18n::logical(c.model.label())]));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Delete").clicked() {
+                if ui.button(tr("Delete")).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     answer = Some(false);
                 }
             });

@@ -1,4 +1,5 @@
 //! One persistent policy, captured when a benchmark or interactive job starts.
+use crate::i18n::tr;
 use hf_raytracers::Backend;
 use sami_rust::sami3::acceleration::{Accelerator, Backend as SamiBackend};
 use serde::{Deserialize, Serialize};
@@ -36,7 +37,7 @@ pub fn current() -> ComputeBackend {
     *CURRENT.read().unwrap()
 }
 
-// The cache control shares this file. Preserve other settings on either edit.
+// Backend, language and cache controls all share this file.
 pub fn save_setting(key: &str, value: Value) -> Result<(), String> {
     let dir = crate::locations::config_dir().ok_or("No settings folder is available.")?;
     update(&dir, key, value).map_err(|e| format!("Could not save Settings. {e}"))
@@ -94,15 +95,15 @@ impl ComputeBackend {
 pub fn controls(ui: &mut egui::Ui, error: &mut Option<String>) {
     let before = current();
     let mut selected = before;
-    ui.horizontal(|ui| {
-        ui.strong("Compute Backend");
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(tr("Compute Backend"));
         egui::ComboBox::from_id_salt("compute_backend")
-            .selected_text(before.label())
-            .width(128.)
+            .selected_text(tr(before.label()))
+            .width(178.)
             .show_ui(ui, |ui| {
                 use ComputeBackend::*;
                 for b in [Auto, ForceGpu, ForceCpu] {
-                    ui.selectable_value(&mut selected, b, b.label());
+                    ui.selectable_value(&mut selected, b, tr(b.label()));
                 }
             });
     });
@@ -115,18 +116,15 @@ pub fn controls(ui: &mut egui::Ui, error: &mut Option<String>) {
             Err(e) => *error = Some(e),
         }
     }
-    ui.small("Applies to new raytraces, maps, benchmarks and SAMI3 runs. Display rendering is unchanged.");
+    crate::i18n::small(ui, "Applies to new raytraces, maps, benchmarks and SAMI3 runs. Display rendering is unchanged.");
     let backend = current();
-    ui.small(match backend {
+    crate::i18n::small(ui, match backend {
         ComputeBackend::Auto => "Auto tries the GPU and falls back to the CPU when needed.",
         ComputeBackend::ForceGpu => "GPU acceleration is required. If it fails, the operation stops. CPU-only stages still run on the CPU.",
         ComputeBackend::ForceCpu => "Run calculations on the CPU without using GPU acceleration.",
     });
     if backend == ComputeBackend::Auto && backend.rays() != Backend::Auto {
-        ui.small(format!(
-            "Raytracing environment override active · {:?}",
-            backend.rays()
-        ));
+        ui.small(crate::i18n::msg("Raytracing environment override active · {0}", &[&format_args!("{:?}", backend.rays())]));
     }
 }
 
@@ -143,6 +141,7 @@ mod tests {
         assert_eq!(load(&dir), ComputeBackend::Auto);
         update(&dir, "cache_limit_mb", 512.into()).unwrap();
         update(&dir, "other", true.into()).unwrap();
+        update(&dir, "language", "ja".into()).unwrap();
         for backend in [
             ComputeBackend::ForceGpu,
             ComputeBackend::ForceCpu,
@@ -154,6 +153,7 @@ mod tests {
                 serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
             assert_eq!(json["cache_limit_mb"], 512);
             assert_eq!(json["other"], true);
+            assert_eq!(json["language"], "ja");
             update(&dir, "cache_limit_mb", 512.into()).unwrap();
             assert_eq!(load(&dir), backend);
         }

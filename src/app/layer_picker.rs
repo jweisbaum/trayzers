@@ -1,4 +1,5 @@
 //! Field search, autocomplete and keyboard navigation shared by layer pickers.
+use crate::i18n::tr;
 use egui::{Key, Modifiers, Ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,24 +65,26 @@ impl<K> Item<K> {
         units: &'static str,
         hint: impl Into<String>,
     ) -> Self {
-        let mut label = parameter.to_owned();
+        let translated = crate::i18n::logical(parameter);
+        let mut label = translated.to_owned();
         if !dataset.is_empty() {
             label.push_str(&format!(" ({dataset})"));
         }
         if !units.is_empty() {
-            label.push_str(&format!(" {units}"));
+            label.push_str(&format!(" {}", crate::i18n::logical(units)));
         }
         let hint = hint.into();
+        let translated_hint = crate::i18n::logical(&hint);
         Self {
             key,
-            free_text: normalized(&format!("{label} {hint}")),
-            label,
-            hint,
+            free_text: normalized(&format!("{label} {translated_hint} {parameter} {units} {hint}")),
+            label: crate::i18n::display(&label),
+            hint: tr(&hint).to_owned(),
             dataset: dataset.into(),
             units,
-            parameter: parameter.into(),
+            parameter: translated.into(),
             dataset_search: normalized(dataset),
-            parameter_search: normalized(parameter),
+            parameter_search: normalized(&format!("{parameter} {translated}")),
         }
     }
 
@@ -165,7 +168,7 @@ pub(super) fn completions<K>(query: &str, results: &[&Item<K>]) -> Vec<Completio
             .map(|v| {
                 let value = if v.contains(' ') { format!("\"{v}\"") } else { v.to_owned() };
                 Completion {
-                    label: v.to_owned(),
+                    label: crate::i18n::display(v),
                     query: format!("{base}{}{value} ", field.prefix()),
                 }
             })
@@ -251,7 +254,7 @@ impl Popup {
             .id(edit_id)
             .lock_focus(true)
             .desired_width(f32::INFINITY)
-            .hint_text(hint)
+            .hint_text(tr(hint))
             .show(ui);
         if opening {
             edit.response.request_focus();
@@ -323,7 +326,7 @@ impl Results {
         let Self { edit, reset, up, down, enter } = self;
         let count = choices.len();
         if count == 0 {
-            ui.weak(empty);
+            ui.weak(tr(empty));
             state.cursor = None;
             return;
         }
@@ -356,6 +359,23 @@ impl Results {
                     edit.request_focus();
                 }
             }
+        });
+    }
+}
+
+#[test]
+fn translated_search_preserves_original_names_and_user_data() {
+    for code in ["fr", "ja", "ar", "he"] {
+        crate::i18n::with_language(code, || {
+            let items = [Item::layer((), "Electron density", "My site", "el/m³", "")];
+            let translated = crate::i18n::logical("Electron density");
+            assert_ne!(translated, "Electron density");
+            for name in ["Electron density", translated] {
+                assert_eq!(matches(&items, name).len(), 1);
+                assert_eq!(matches(&items, &format!("parameter:\"{name}\"")).len(), 1);
+            }
+            assert_eq!(items[0].dataset, "My site");
+            assert!(items[0].label.contains("My site"));
         });
     }
 }

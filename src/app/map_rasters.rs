@@ -1,5 +1,6 @@
 //! Resolve the same source grids for individual overlays and raster algebra.
 //! One cache serves both map projections. Zoom and pan only reproject the result.
+use crate::i18n::tr;
 use super::{
     raster_algebra::Operation, raster_histogram::HistogramLayer, raster_picker::Choice,
     wamipe_maps, Layers, ModelMaps, Raster, TrayzersApp,
@@ -55,13 +56,13 @@ impl Appearance {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, bounds: Option<ValueRange>, unit: Option<&str>) {
-        ui.add(egui::Slider::new(&mut self.transparency, 0..=100).suffix("%").text("Transparency"));
+        ui.add(egui::Slider::new(&mut self.transparency, 0..=100).suffix("%").text(tr("Transparency")));
         let Some(unit) = unit else { return };
         let mut enabled = self.threshold.is_some();
         let label = if unit.is_empty() || unit == "unitless" {
-            "Threshold".to_owned()
+            tr("Threshold").to_owned()
         } else {
-            format!("Threshold ({unit})")
+            crate::i18n::msg("Threshold ({0})", &[&unit])
         };
         if ui
             .add_enabled(bounds.is_some() || enabled, egui::Checkbox::new(&mut enabled, label))

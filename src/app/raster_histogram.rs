@@ -1,6 +1,7 @@
 //! Circular histograms of native raster samples grouped by H3 index.
 //! Bin boundaries are shared across the map. Each cell scales its own peak
 //! to the available radius, with sector area proportional to frequency.
+use crate::i18n::tr;
 use crate::{
     geo::{LatLon, EARTH_RADIUS_KM},
     layers::{self, Alt, MapView},
@@ -65,17 +66,17 @@ impl HistogramLayer {
 
     pub fn legend(&self, ui: &mut egui::Ui, level: u8, unit: &str) {
         if self.level != Some(level) || self.pending.is_some() {
-            ui.small("Grouping raster samples…");
+            ui.small(tr("Grouping raster samples…"));
         } else if let Some(hist) = &self.data {
-            ui.strong(format!("{} H3 cells", hist.cells.len()));
-            ui.small(format!("{} samples", hist.total.iter().sum::<u32>()));
+            ui.strong(crate::i18n::msg("{0} H3 cells", &[&hist.cells.len()]));
+            ui.small(crate::i18n::msg("{0} samples", &[&hist.total.iter().sum::<u32>()]));
             let range = hist.range(0, hist.bins());
             ui.small(format!("{range} {unit}"));
             if hist.bins() > 1 {
-                ui.small("Low to high clockwise from the top");
+                ui.small(tr("Low to high clockwise from the top"));
             }
         } else {
-            ui.small("No valid raster samples.");
+            ui.small(tr("No valid raster samples."));
         }
     }
 }

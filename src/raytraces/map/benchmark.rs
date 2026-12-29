@@ -1,4 +1,5 @@
 //! Adapter for the Library's isolated interactive map panel.
+use crate::i18n::tr;
 use super::*;
 use crate::raytraces::benchmark::{Plan, Step};
 
@@ -187,11 +188,11 @@ impl MapPreview {
         let rasters = &run.methods[0].1;
         let mut choice = state.current.unwrap().2;
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Map layer");
+            ui.strong(tr("Map layer"));
             egui::ComboBox::from_id_salt("saved_raster")
                 .width(238.)
                 .height(360.)
-                .selected_text(rasters[choice].metric.label())
+                .selected_text(tr(rasters[choice].metric.label()))
                 .show_ui(ui, |ui| {
                     for (i, r) in rasters.iter().enumerate() {
                         let name = if r.has_data() {
@@ -203,7 +204,7 @@ impl MapPreview {
                             .on_hover_text(&r.note);
                     }
                 });
-            ui.checkbox(&mut self.rings, "Distance rings");
+            ui.checkbox(&mut self.rings, tr("Distance rings"));
         });
         if state.current != Some((1, 0, choice)) {
             state.current = Some((1, 0, choice));
@@ -277,9 +278,6 @@ impl MapPreview {
         if let Some(point) = response.hover_pos().and_then(|p| view.unproject(p)) {
             state.hover(&response, point, center, true);
         }
-        ui.small(format!(
-            "North up · Station A at center · {:.1}° radius · Hover for cell values",
-            radius
-        ));
+        ui.small(crate::i18n::msg("North up · Station A at center · {0}° radius · Hover for cell values", &[&format_args!("{:.1}", radius)]));
     }
 }

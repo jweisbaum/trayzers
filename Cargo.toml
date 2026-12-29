@@ -1,12 +1,13 @@
 [package]
 name = "Trayzers"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Trayzers radio propagation maps and ionospheric raytracing"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
 egui = "0.38"
+unicode-bidi = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rayon = "1.12"
 # All builds include both compute backends. Hardware is optional at runtime.

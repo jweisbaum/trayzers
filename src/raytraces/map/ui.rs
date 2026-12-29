@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use super::super::ui::MapControls;
 use super::*;
 use crate::ionoconfig::IonoConfig;
@@ -46,7 +47,7 @@ impl State {
                 ui.spinner();
                 ui.label(format!("{:.1} s", job.started.elapsed().as_secs_f32()));
                 if !self.profile.is_enabled() && ui
-                    .add_enabled(!job.ctl.cancelled(), egui::Button::new("Cancel"))
+                    .add_enabled(!job.ctl.cancelled(), egui::Button::new(tr("Cancel")))
                     .clicked()
                 {
                     job.ctl.cancel();
@@ -54,20 +55,20 @@ impl State {
             });
             let progress = job.progress.lock().unwrap();
             ui.small(if job.ctl.cancelled() {
-                "Cancelling…"
+                tr("Cancelling…")
             } else {
                 &progress.task
             });
             if progress.total > 1 {
                 ui.add(
                     egui::ProgressBar::new(progress.done as f32 / progress.total as f32)
-                        .text(format!("{} / {} passes", progress.done, progress.total)),
+                        .text(crate::i18n::msg("{0} / {1} passes", &[&progress.done, &progress.total])),
                 );
             }
         }
         // Keep the populated, read-only controls visible during a benchmark.
         if self.job.is_none() || (self.profile.is_enabled() && !ui.is_enabled()) {
-            if self.editor.is_none() && ui.button("+ Add raytrace map…").clicked() {
+            if self.editor.is_none() && ui.button(tr("+ Add raytrace map…")).clicked() {
                 let mut ed = Editor::default();
                 if wam.is_none() {
                     ed.settings.options.source_id = configs
@@ -84,9 +85,9 @@ impl State {
                     let settings = &mut ed.settings;
                     let editing = ed.replace.is_some();
                     ui.strong(if editing {
-                        "Edit raytrace map"
+                        tr("Edit raytrace map")
                     } else {
-                        "New raytrace map"
+                        tr("New raytrace map")
                     });
                     settings.options.picker(ui, true);
                     settings.geometry_ui(ui);
@@ -105,7 +106,7 @@ impl State {
                     if !has_terrain && settings.options.terrain {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
-                            "Download terrain at station A for the blockage map.",
+                            tr("Download terrain at station A for the blockage map."),
                         );
                     }
                     let adjustable_grid = config.is_some_and(|c| c.snapshot_time().is_none());
@@ -132,12 +133,12 @@ impl State {
                             .or_else(|| settings.frequencies().err())
                     };
                     if let Some(err) = problem.as_ref().or(self.error.as_ref()) {
-                        ui.colored_label(ui.visuals().warn_fg_color, err);
+                        ui.colored_label(ui.visuals().warn_fg_color, tr(err));
                     }
                     ui.horizontal(|ui| {
                         let label = if editing { "Run again" } else { "Run map" };
                         if ui
-                            .add_enabled(problem.is_none(), egui::Button::new(label))
+                            .add_enabled(problem.is_none(), egui::Button::new(tr(label)))
                             .clicked()
                             || (submit && problem.is_none())
                         {
@@ -154,7 +155,7 @@ impl State {
                                 replace: ed.replace,
                             });
                         }
-                        close = !self.profile.is_enabled() && ui.button("Cancel").clicked();
+                        close = !self.profile.is_enabled() && ui.button(tr("Cancel")).clicked();
                     });
                 });
                 if close {
@@ -182,10 +183,10 @@ impl State {
             };
             ui.push_id(("map_run", run.id), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{name} · Map #{}", run.id)).strong())
+                    ui.label(egui::RichText::new(crate::i18n::msg("{0} · Map #{1}", &[&name, &run.id])).strong())
                         .on_hover_text(&run.caption);
                     if ui
-                        .add_enabled(self.editor.is_none(), egui::Button::new("Edit").small())
+                        .add_enabled(self.editor.is_none(), egui::Button::new(tr("Edit")).small())
                         .clicked()
                     {
                         self.editor = Some(Editor {
@@ -202,14 +203,14 @@ impl State {
                                 .is_some_and(|e| e.replace == Some(run.id)),
                             egui::Button::new("×").small(),
                         )
-                        .on_hover_text("Delete this run and its raster layers.")
+                        .on_hover_text(tr("Delete this run and its raster layers."))
                         .clicked()
                     {
                         remove = Some(run.id);
                     }
                 });
                 if !enabled {
-                    ui.small("Station A moved. Edit and run again to update.");
+                    crate::i18n::small(ui, "Station A moved. Edit and run again to update.");
                 }
                 if !selected || !enabled {
                     return;
@@ -224,43 +225,43 @@ impl State {
                 }
                 ui.small(&raster.note);
                 if raster.metric == Metric::Failure && coverage.is_some() {
-                    ui.collapsing("Failure counts by reason", |ui| {
+                    ui.collapsing(tr("Failure counts by reason"), |ui| {
                         for (reason, count) in failure::Reason::counts(raster) {
                             ui.horizontal(|ui| {
                                 ui.colored_label(display::category_color(raster, reason as usize), "■");
                                 ui.label(format!("{} · {count}", reason.label()));
-                            }).response.on_hover_text(reason.hint());
+                            }).response.on_hover_text(tr(reason.hint()));
                         }
                     });
                 }
                 if !rasters.iter().any(|r| r.metric == Metric::Snr && r.has_data()) {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "No unblocked ray reached a receiver at the operating frequency. Check the path, frequency and hop limit.",
+                        tr("No unblocked ray reached a receiver at the operating frequency. Check the path, frequency and hop limit."),
                     );
                 }
                 if coverage.is_none() {
                     match raster.metric {
                         Metric::Blocked | Metric::TerrainPct => {} // The layer note explains the horizon.
                         Metric::GroundBounces => {
-                            ui.small("No intermediate ground reflections in this area.");
+                            crate::i18n::small(ui, "No intermediate ground reflections in this area.");
                         }
                         Metric::SkyBounces => {
-                            ui.small("No qualifying turning points in this area.");
+                            ui.small(tr("No qualifying turning points in this area."));
                         }
                         Metric::Failure => {
-                            ui.small("No cells missed the target.");
+                            ui.small(tr("No cells missed the target."));
                         }
                         Metric::LongAdvantage => {
-                            ui.small("No cell had both a short and long return.");
+                            ui.small(tr("No cell had both a short and long return."));
                         }
                         Metric::IonoPct | Metric::SignalPct => {
-                            ui.small("No sampled frequencies missed the target.");
+                            ui.small(tr("No sampled frequencies missed the target."));
                         }
                         _ => {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
-                                "No data for this layer in the completed run.",
+                                tr("No data for this layer in the completed run."),
                             );
                         }
                     }
@@ -276,12 +277,12 @@ impl State {
 impl Settings {
     fn geometry_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label("Geometry");
+            ui.label(tr("Geometry"));
             ui.radio_value(&mut self.geometry, Geometry::Sweep, "2.5D")
-                .on_hover_text("Sweep vertical great-circle planes around station A.");
+                .on_hover_text(tr("Sweep vertical great-circle planes around station A."));
             if ui
                 .radio_value(&mut self.geometry, Geometry::Volume, "3D")
-                .on_hover_text("Trace rays through the full geographic density volume.")
+                .on_hover_text(tr("Trace rays through the full geographic density volume."))
                 .changed()
             {
                 self.off_gc.policy = PathPolicy::Automatic;
@@ -291,11 +292,11 @@ impl Settings {
         if !spatial {
             self.off_gc.policy = PathPolicy::GreatCircleOnly;
         }
-        ui.label("Paths to each cell");
+        ui.label(tr("Paths to each cell"));
         let choices = [
-            (PathPolicy::GreatCircleOnly, "Great-circle only"),
-            (PathPolicy::OffGreatCircleOnly, "Non-great-circle only"),
-            (PathPolicy::Automatic, "Either"),
+            (PathPolicy::GreatCircleOnly, tr("Great-circle only")),
+            (PathPolicy::OffGreatCircleOnly, tr("Non-great-circle only")),
+            (PathPolicy::Automatic, tr("Either")),
         ];
         ui.add_enabled_ui(spatial, |ui| {
             ComboBox::from_id_salt("map_path_policy")
@@ -315,59 +316,59 @@ impl Settings {
         });
         if spatial {
             ui.horizontal(|ui| {
-                ui.label("Cross-track threshold");
+                ui.label(tr("Cross-track threshold"));
                 let threshold = DragValue::new(&mut self.off_gc.threshold_km)
                     .speed(0.5).range(0.01..=2000.).suffix(" km");
-                ui.add(threshold).on_hover_text("A path is off the great circle if its maximum sideways excursion reaches this distance.");
+                ui.add(threshold).on_hover_text(tr("A path is off the great circle if its maximum sideways excursion reaches this distance."));
             });
             if self.options.requires_endpoint() || self.options.ensemble || self.refine {
-                ui.collapsing("3D bearing search", |ui| {
+                ui.collapsing(tr("3D bearing search"), |ui| {
                     for (label, v) in [
                         ("Initial span", &mut self.off_gc.initial_span_deg),
                         ("Maximum span", &mut self.off_gc.max_span_deg),
                         ("Azimuth step", &mut self.off_gc.az_step_deg),
                     ] {
                         ui.horizontal(|ui| {
-                            ui.label(label);
+                            ui.label(tr(label));
                             ui.add(DragValue::new(v).range(0.1..=180.).suffix("°"));
                         });
                     }
                     self.off_gc.initial_span_deg =
                         self.off_gc.initial_span_deg.min(self.off_gc.max_span_deg);
-                    ui.checkbox(&mut self.off_gc.adaptive, "Refine bearings");
+                    ui.checkbox(&mut self.off_gc.adaptive, tr("Refine bearings"));
                 });
             }
         } else {
-            ui.small("Choose 3D for non-great-circle paths.");
+            ui.small(tr("Choose 3D for non-great-circle paths."));
         }
         ui.horizontal(|ui| {
-            ui.radio_value(&mut self.long_path, false, "Short path");
-            ui.radio_value(&mut self.long_path, true, "Long path");
+            ui.radio_value(&mut self.long_path, false, tr("Short path"));
+            ui.radio_value(&mut self.long_path, true, tr("Long path"));
         });
         if self.options.max_hops < 5 {
-            ui.small("Long paths often need many hops. The advantage map requires a return on both arcs.");
-            if self.long_path && ui.small_button("Set max hops to 16").clicked() {
+            crate::i18n::small(ui, "Long paths often need many hops. The advantage map requires a return on both arcs.");
+            if self.long_path && ui.small_button(tr("Set max hops to 16")).clicked() {
                 self.options.max_hops = 16;
             }
         }
         if self.options.ensemble {
-            ui.small("F and J use endpoint searches. The other fourteen methods launch fans.");
+            crate::i18n::small(ui, "F and J use endpoint searches. The other fourteen methods launch fans.");
         } else if self.options.requires_endpoint() {
-            ui.small("This method searches for paths to each receiver automatically.");
+            crate::i18n::small(ui, "This method searches for paths to each receiver automatically.");
         }
     }
 
     fn sweep_ui(&mut self, ui: &mut Ui) {
-        ui.strong("Frequency sweep");
+        ui.strong(tr("Frequency sweep"));
         ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut self.sweep, Sweep::Off, "Off")
-                .on_hover_text("Trace only the operating frequency.");
-            ui.radio_value(&mut self.sweep, Sweep::HfBands, "HF bands")
+            ui.radio_value(&mut self.sweep, Sweep::Off, tr("Off"))
+                .on_hover_text(tr("Trace only the operating frequency."));
+            ui.radio_value(&mut self.sweep, Sweep::HfBands, tr("HF bands"))
                 .on_hover_text(
-                "Sample 160 through 10 metres, plus the fixed operating frequency when selected.",
+                tr("Sample 160 through 10 metres, plus the fixed operating frequency when selected."),
             );
-            ui.radio_value(&mut self.sweep, Sweep::Custom, "Custom")
-                .on_hover_text("Test both endpoints and every step in between. The sample budget depends on available memory.");
+            ui.radio_value(&mut self.sweep, Sweep::Custom, tr("Custom"))
+                .on_hover_text(tr("Test both endpoints and every step in between. The sample budget depends on available memory."));
         });
         if self.sweep == Sweep::Custom {
             egui::Grid::new("map_sweep").show(ui, |ui| {
@@ -375,29 +376,29 @@ impl Settings {
             });
         }
         if self.scanned() {
-            ui.checkbox(&mut self.best_frequency, "Use best frequency per cell")
-                .on_hover_text("Use the highest-SNR frequency at each receiver for signal, path and reliability maps.");
+            ui.checkbox(&mut self.best_frequency, tr("Use best frequency per cell"))
+                .on_hover_text(tr("Use the highest-SNR frequency at each receiver for signal, path and reliability maps."));
             if self.best_frequency() {
-                ui.small("Each receiver uses the frequency with the highest SNR.");
+                crate::i18n::small(ui, "Each receiver uses the frequency with the highest SNR.");
             } else {
-                ui.small("Signal and path maps use the operating frequency. The sweep supplies MUF, FOT, best band and usable window.");
+                crate::i18n::small(ui, "Signal and path maps use the operating frequency. The sweep supplies MUF, FOT, best band and usable window.");
             }
         } else {
-            ui.small("Single frequency. Only layers for this frequency will appear.");
+            crate::i18n::small(ui, "Single frequency. Only layers for this frequency will appear.");
         }
     }
 
     fn analysis_ui(&mut self, ui: &mut Ui, radius_deg: f64, adjustable_grid: bool) {
         let o = &mut self.options;
         egui::Grid::new("map_radio").show(ui, |ui| {
-            ui.label("Target reliability");
+            ui.label(tr("Target reliability"));
             ui.add(
                 DragValue::new(&mut o.ranges.target_pct)
                     .range(1..=99)
                     .suffix("%"),
             );
             ui.end_row();
-            ui.label("Required SNR");
+            ui.label(tr("Required SNR"));
             ui.add(
                 DragValue::new(&mut o.ranges.required_snr_db)
                     .speed(0.5)
@@ -407,18 +408,18 @@ impl Settings {
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            ui.label("Remote power");
+            ui.label(tr("Remote power"));
             ui.add(
                 DragValue::new(&mut self.reverse_w)
                     .range(0.001..=1500.)
                     .speed(1.)
                     .suffix(" W"),
             )
-            .on_hover_text("Used for the return signal in the asymmetry estimate.");
+            .on_hover_text(tr("Used for the return signal in the asymmetry estimate."));
         });
-        ui.strong("Raster grid");
+        ui.strong(tr("Raster grid"));
         let endpoints = o.requires_endpoint() || o.ensemble;
-        ui.checkbox(&mut self.auto_grid, "Automatic grid size");
+        ui.checkbox(&mut self.auto_grid, tr("Automatic grid size"));
         if self.auto_grid {
             (self.columns, self.ranges) = if endpoints { (8, 4) } else { (48, 48) };
         }
@@ -427,19 +428,19 @@ impl Settings {
                 ui.add(
                     DragValue::new(&mut self.columns)
                         .range(4..=360)
-                        .suffix(" bearings"),
+                        .suffix(tr(" bearings")),
                 );
                 ui.label("×");
                 ui.add(
                     DragValue::new(&mut self.ranges)
                         .range(1..=240)
-                        .suffix(" ranges"),
+                        .suffix(tr(" ranges")),
                 );
             });
         });
         if adjustable_grid {
             ui.horizontal(|ui| {
-                ui.label("Density grid");
+                ui.label(tr("Density grid"));
                 ComboBox::from_id_salt("density_spacing")
                     .selected_text(format!("{}°", self.spacing_deg))
                     .show_ui(ui, |ui| {
@@ -456,23 +457,17 @@ impl Settings {
                 2 * o.max_hops
             };
             if let Ok(g) = self.grid(radius_deg) {
-                ui.small(format!(
-                    "{} launches per fan · {:.2}° between bearings",
-                    g.elevations.len() * g.bearings,
-                    360. / g.bearings as f64,
-                ));
+                ui.small(crate::i18n::msg("{0} launches per fan · {1}° between bearings", &[&(g.elevations.len() * g.bearings), &format_args!("{:.2}", 360. / g.bearings as f64)]));
                 let extra = self.sampling(&g).max_extra;
                 if extra > 0 {
-                    ui.small(format!(
-                        "Adaptive sampling can add up to {extra} launches per fan."
-                    ));
+                    ui.small(crate::i18n::msg("Adaptive sampling can add up to {0} launches per fan.", &[&extra]));
                 }
                 if (g.elevations.len() * g.bearings + extra) * legs > 500_000 {
-                    ui.colored_label(ui.visuals().warn_fg_color, "This fan can use several GB of memory. Fewer bearings, wider launch intervals or lower hop and leg limits reduce memory use.");
+                    ui.colored_label(ui.visuals().warn_fg_color, tr("This fan can use several GB of memory. Fewer bearings, wider launch intervals or lower hop and leg limits reduce memory use."));
                 }
             }
             if self.refine {
-                ui.small("Gap refinement adds receiver searches near fan returns.");
+                crate::i18n::small(ui, "Gap refinement adds receiver searches near fan returns.");
             }
         }
         let cells = self.columns * self.ranges;
@@ -490,7 +485,7 @@ impl Settings {
                 if passes == 1 { "pass" } else { "passes" }
             ));
             if endpoints {
-                ui.small("Endpoint searches run at each cell and can take much longer than fans.");
+                crate::i18n::small(ui, "Endpoint searches run at each cell and can take much longer than fans.");
             }
         }
     }
