@@ -64,8 +64,8 @@ fn selects_each_new_tracer_from_the_dropdown() {
     let ctx = Context::default();
     let mut state = State::default();
     let mut press = |label: &str| click(&ctx, &mut state, label);
-    press("+ Add raytrace map…");
-    let mut current = "C · Scalar Hamiltonian";
+    press("New raytrace raster");
+    let mut current = "K · PHaRLAP-like";
     for (label, expected) in [
         ("L · AU-Ray", Method::L),
         ("M · IONORT", Method::M),
@@ -86,8 +86,9 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     let ctx = Context::default();
     let mut state = State::default();
     let mut press = |label: &str| click(&ctx, &mut state, label);
-    press("+ Add raytrace map…");
+    press("New raytrace raster");
     let fan = press("Run map").unwrap().settings;
+    assert_eq!(fan.options.methods(), &[Method::K]);
     assert_eq!(fan.sweep, Sweep::Off);
     assert!(!fan.best_frequency() && !fan.refine && !fan.adaptive_launches);
     let frequencies = fan.frequencies().unwrap();
@@ -131,7 +132,7 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     assert_eq!(single.pass_count(1), 1);
     press("Non-great-circle only");
     press("Either");
-    press("C · Scalar Hamiltonian");
+    press("K · PHaRLAP-like");
     press("Ensemble");
     press("HF bands");
     let ranges = press("Run map").unwrap().settings;
@@ -157,8 +158,8 @@ fn map_editor_uses_endpoint_controls_only_where_needed() {
     let ctx = Context::default();
     let mut state = State::default();
     let mut press = |label: &str| click(&ctx, &mut state, label);
-    press("+ Add raytrace map…");
-    press("C · Scalar Hamiltonian");
+    press("New raytrace raster");
+    press("K · PHaRLAP-like");
     press("F · Stationary paths");
     for name in ["F · Stationary paths", "J · Airy diffraction"] {
         let s = press("Run map").unwrap().settings;
@@ -176,6 +177,7 @@ fn map_editor_uses_endpoint_controls_only_where_needed() {
     press("Adaptive launch sampling");
     press("Refine coverage gaps");
     let s = press("Run map").unwrap().settings;
+    assert_eq!(s.options.methods(), &[Method::C]);
     assert!(s.refine && s.adaptive_launches);
     assert_eq!((s.columns, s.ranges), (48, 48));
 }
@@ -190,6 +192,7 @@ fn maps() -> Maps {
         }))
     };
     Maps {
+        paths: vec![],
         id: 7,
         center: A,
         radius_deg: 10.,
@@ -217,6 +220,20 @@ impl State {
         state.install(run, chrono::DateTime::UNIX_EPOCH);
         state
     }
+}
+
+#[test]
+fn transfer_preserves_missing_cells_and_rejects_malformed_map_grids() {
+    let mut run = maps();
+    run.methods[0].1[0].values[1] = f32::NAN;
+    let bytes = serde_json::to_vec(&run).unwrap();
+    let mut decoded: Maps = serde_json::from_slice(&bytes).unwrap();
+    decoded.validate_result().unwrap();
+    assert!(decoded.methods[0].1[0].values[1].is_nan());
+    decoded.methods[0].1[0].values.pop();
+    assert!(decoded.validate_result().is_err());
+    run.settings.columns = usize::MAX;
+    assert!(run.validate_result().is_err());
 }
 
 #[test]

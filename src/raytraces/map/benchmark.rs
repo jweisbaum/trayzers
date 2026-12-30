@@ -161,6 +161,7 @@ impl MapResult {
             })
             .unwrap_or(0);
         let run = Maps {
+            paths: vec![],
             id: 1,
             center: LatLon::new(self.center[0], self.center[1]),
             radius_deg: self.radius,

@@ -403,12 +403,13 @@ mod tests {
         let t = time.timestamp();
         let flux = idx.flux(t, 81);
         let mut sami = crate::ionoconfig::ModelType::Sami3.defaults();
-        for value in sami.values_mut() {
-            if let crate::ionoconfig::Val::Source(src) = value {
-                *src = crate::ionoconfig::live::Source::Runtime;
+        for opt in crate::ionoconfig::ModelType::Sami3.options() {
+            if let crate::ionoconfig::Kind::Driver(field) = opt.kind {
+                let value = field.read(&idx, time).expect(opt.label);
+                sami.insert(opt.key.into(), crate::ionoconfig::Val::Source(value));
             }
         }
-        let resolved = crate::ionoconfig::live::sami_values(&sami, Some(&idx), time);
+        let resolved = crate::ionoconfig::live::sami_values(&sami);
         eprintln!(
             "SAMI3: {:?}",
             resolved.as_ref().map(|values| [

@@ -1110,6 +1110,40 @@ pub fn profile_url(c: &Candidate) -> (String, DateTime<Utc>) {
     )
 }
 
+// A spin-up needs the full ipe10 field at its start, even across midnight.
+// Hourly propagation slabs and ipe05 peak maps cannot initialize the solver.
+fn initial_candidate(candidates: &[Candidate], valid: DateTime<Utc>) -> Option<&Candidate> {
+    candidates
+        .iter()
+        .filter(|c| c.init() <= valid && profile_time(c.valid) == valid)
+        .max_by_key(|c| (c.init(), c.run))
+}
+
+pub(crate) fn initial_density(
+    start: DateTime<Utc>,
+    current: Option<Arc<Density>>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Arc<Density>, String> {
+    let valid = profile_time(start);
+    if let Some(d) = current.filter(|v| v.valid == valid) {
+        return Ok(d);
+    }
+    let stamp = valid.format("%Y-%m-%d %H:%M UTC");
+    crate::job_log::run(format!("SAMI3 · WAM-IPE density · {stamp}"), || {
+        let candidates = discover_nomads(start)
+            .map_err(|e| format!("Could not find WAM-IPE density for {stamp}. {e}"))?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Generation cancelled.".to_owned());
+        }
+        let c = initial_candidate(&candidates, valid)
+            .ok_or_else(|| format!("No WAM-IPE density available for {stamp}."))?;
+        let (url, _) = profile_url(c);
+        density::fetch(&url, valid, c.label(), &[])
+            .map(|(density, _)| Arc::new(density))
+            .map_err(|e| format!("Could not load WAM-IPE density for {stamp}. {e}"))
+    })
+}
+
 /// Current rasters and raytraces use the very same decoded ion densities.
 pub struct WamProfiles {
     pub now: Option<Arc<Profiles>>,
@@ -1276,6 +1310,21 @@ mod tests {
             cycle: t(cycle),
             valid: t(valid),
         }
+    }
+
+    #[test]
+    fn sami_initial_density_matches_start_across_midnight_and_never_uses_a_later_cycle() {
+        let candidates = [
+            cand(Run::Wrs, "20261229_180000", "20261229_235500"),
+            cand(Run::Wfs, "20261229_180000", "20261229_235000"),
+            cand(Run::Wfs, "20261230_000000", "20261229_235000"),
+            cand(Run::Wrs, "20261230_060000", "20261230_115000"),
+        ];
+        let start = t("20261230_115931") - Duration::hours(12);
+        let chosen = initial_candidate(&candidates, profile_time(start)).unwrap();
+        assert_eq!(chosen, &candidates[0]);
+        assert_eq!(profile_url(chosen).1, t("20261229_235000"));
+        assert!(initial_candidate(&candidates, t("20261229_234000")).is_none());
     }
 
     #[test]

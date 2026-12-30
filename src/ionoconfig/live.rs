@@ -127,7 +127,7 @@ impl Field {
             && values.iter().all(|v| (min..=max).contains(v))
     }
 
-    fn read(self, idx: &Indices, time: DateTime<Utc>) -> Option<Source> {
+    pub(crate) fn read(self, idx: &Indices, time: DateTime<Utc>) -> Option<Source> {
         let t = time.timestamp();
         let wind = |s: &crate::realtime::Series| {
             let (at, x) = s.at(t)?;
@@ -259,8 +259,9 @@ pub fn control(
     ui.horizontal_wrapped(|ui| {
         if model == ModelType::Sami3 {
             ui.selectable_value(src, Source::Manual, tr("Manual"));
+        } else {
+            ui.selectable_value(src, Source::Runtime, tr("Update at run time"));
         }
-        ui.selectable_value(src, Source::Runtime, tr("Update at run time"));
         let saved = matches!(src, Source::Captured { .. });
         if ui
             .add_enabled(
@@ -341,31 +342,53 @@ pub fn drivers(
     }
 }
 
-pub fn sami_values(
-    values: &Values,
-    idx: Option<&Indices>,
-    time: DateTime<Utc>,
-) -> Result<Values, String> {
+/// Retire legacy automatic bindings without replacing an already generated
+/// result's drivers with today's feed. Without a run, keep the saved numbers.
+pub(super) fn freeze_sami_inputs(
+    values: &mut Values,
+    used: Option<&std::collections::BTreeMap<String, f64>>,
+) {
+    for opt in ModelType::Sami3.options() {
+        let Kind::Driver(field) = opt.kind else {
+            continue;
+        };
+        if !matches!(values.get(opt.key), Some(Val::Source(Source::Runtime))) {
+            continue;
+        }
+        values.insert(opt.key.into(), Val::Source(Source::Manual));
+        let key = field.sami_key().unwrap();
+        if let Some(n) = used.and_then(|u| u.get(key)) {
+            if let Some(value) = ModelType::Sami3
+                .option(key)
+                .unwrap()
+                .checked(&Val::Number(*n))
+            {
+                values.insert(key.into(), value);
+            }
+        }
+    }
+}
+
+/// A generated SAMI3 run only uses settings that the user can see in the
+/// editor. Captured inputs must continue to work offline on regeneration.
+pub fn sami_values(values: &Values) -> Result<Values, String> {
     let mut resolved = values.clone();
     for opt in ModelType::Sami3.options() {
         let Kind::Driver(field) = opt.kind else {
             continue;
         };
-        if !super::applies(ModelType::Sami3, opt, values)
-            || matches!(
-                values.get(opt.key),
-                None | Some(Val::Source(Source::Manual))
-            )
-        {
+        if !super::applies(ModelType::Sami3, opt, values) {
             continue;
         }
-        let sample = lookup(field, values, idx, time).ok_or_else(|| {
-            format!(
-                "{} · Live data unavailable. Wait for the feed or choose Manual.",
-                opt.label
-            )
-        })?;
-        resolved.insert(field.sami_key().unwrap().into(), Val::Number(sample[0]));
+        match values.get(opt.key) {
+            None | Some(Val::Source(Source::Manual)) => {}
+            Some(Val::Source(src @ Source::Captured { values: sample, .. }))
+                if field.valid(src) =>
+            {
+                resolved.insert(field.sami_key().unwrap().into(), Val::Number(sample[0]));
+            }
+            _ => return Err(format!("{} · Choose Manual or Capture now.", opt.label)),
+        }
     }
     Ok(resolved)
 }
@@ -438,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn sami_uses_selected_sources_and_requires_only_active_solar_wind() {
+    fn sami_uses_fixed_inputs_even_when_weather_changes() {
         let time = Utc.with_ymd_and_hms(2026, 12, 29, 15, 0, 0).unwrap();
         let t = time.timestamp();
         let mut idx = Indices::default();
@@ -447,20 +470,46 @@ mod tests {
         idx.sw_by.push(t, 3.);
         idx.sw_speed.push(t, 500.);
         let mut values = ModelType::Sami3.defaults();
-        assert_eq!(sami_values(&values, None, time).unwrap(), values);
-        values.insert("live_previous".into(), Val::Source(Source::Runtime));
-        values.insert("live_by".into(), Val::Source(By.read(&idx, time).unwrap()));
-        values.insert("live_speed".into(), Val::Source(Source::Runtime));
+        assert_eq!(sami_values(&values).unwrap(), values);
+        for field in [Previous, By, Speed] {
+            values.insert(
+                field.info().0.into(),
+                Val::Source(field.read(&idx, time).unwrap()),
+            );
+        }
         idx.sw_by.push(t + 10, 8.);
         idx.sw_speed.push(t + 10, 580.);
-        let r = sami_values(&values, Some(&idx), time + chrono::Duration::seconds(10)).unwrap();
+        let r = sami_values(&values).unwrap();
         assert_eq!(r["f107"], Val::Number(150.));
         assert_eq!(r["by"], Val::Number(3.));
-        assert_eq!(r["speed"], Val::Number(580.));
-        let late = time + chrono::Duration::hours(1);
-        assert!(sami_values(&values, Some(&idx), late).is_err());
+        assert_eq!(r["speed"], Val::Number(500.));
+        values.insert("live_speed".into(), Val::Source(Source::Runtime));
+        assert!(sami_values(&values).is_err());
         values.insert("convection".into(), Val::Choice("none".into()));
-        assert!(sami_values(&values, Some(&idx), late).is_ok());
-        assert!(sami_values(&values, None, time).is_err());
+        assert!(sami_values(&values).is_ok());
+    }
+
+    #[test]
+    fn sami_offers_manual_and_capture_only() {
+        for (model, manual) in [(ModelType::Sami3, true), (ModelType::Iri2026, false)] {
+            let ctx = egui::Context::default();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let mut source = if manual {
+                    Source::Manual
+                } else {
+                    Source::Runtime
+                };
+                control(ui, model, Mean81, &mut source, None);
+            });
+            out.textures_delta.clear();
+            let shown = |label: &str| {
+                out.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == tr(label)),
+                )
+            };
+            assert_eq!(shown("Manual"), manual);
+            assert_eq!(shown("Update at run time"), !manual);
+            assert!(shown("Capture now"));
+        }
     }
 }

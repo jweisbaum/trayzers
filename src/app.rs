@@ -2,6 +2,7 @@
 
 use crate::i18n::tr;
 mod density;
+mod graphs;
 mod range_slider;
 mod layer_picker;
 mod find;
@@ -12,6 +13,7 @@ mod raster_algebra;
 mod raster_density;
 mod raster_histogram;
 mod map_rasters;
+mod map_rays;
 
 use raster_density::Source as DensitySource;
 
@@ -1023,8 +1025,6 @@ pub struct TrayzersApp {
     slice_target: Option<LatLon>,
     /// Distance along the slice path under the pointer in the slice panel (this frame).
     slice_hover_km: Option<f64>,
-    /// Pointer on the map, mapped to a distance along the slice path (last frame).
-    map_hover_km: Option<f64>,
 
     model: ModelSettings,
     /// Loaded WAM-IPE style model file and its UI state.
@@ -1044,6 +1044,7 @@ pub struct TrayzersApp {
     anom: Option<(AnomKey, u64, Arc<Anomalies>)>,
     models2: crate::models2::State,
     ray_maps: raytraces::map::State,
+    map_rays: map_rays::Overlay,
     slice_curved: bool,
     slice_height: HeightRange,
     slice_cache: Option<(SliceKey, SliceData)>,
@@ -1089,6 +1090,8 @@ pub struct TrayzersApp {
     /// Saved location ID for future launches, independent of the current station.
     default_station_a: Option<String>,
     job_log: crate::job_log::View,
+    graphs: graphs::Playground,
+    transfers: raytraces::transfer::Transfers,
     live_verify: raytraces::verify::Page,
     /// Size limit of the download cache, MB.
     cache_limit_mb: f64,
@@ -1284,12 +1287,11 @@ impl TrayzersApp {
                 c
             },
             spot_paths: Default::default(),
-            slice_open: startup.slice_az.is_some(),
+            slice_open: startup.slice_target.is_some(),
             slice_az_deg: startup.slice_az.unwrap_or(0.0).rem_euclid(360.0),
             slice_long_path: startup.slice_long,
             slice_target: startup.slice_target,
             slice_hover_km: None,
-            map_hover_km: None,
             model: ModelSettings::default(),
             models2_range_deg: startup.models2_range.unwrap_or(0.0).clamp(0.0, 180.0),
             models2_layer_tex: None,
@@ -1340,6 +1342,7 @@ impl TrayzersApp {
                 m
             },
             ray_maps: raytraces::map::State::default(),
+            map_rays: Default::default(),
             slice_curved: !startup.slice_flat,
             slice_height: HeightRange::Auto,
             slice_midpoints: startup.slice_midpoints,
@@ -1375,6 +1378,8 @@ impl TrayzersApp {
             settings_open: startup.settings,
             find: Default::default(),
             job_log: Default::default(),
+            graphs: graphs::Playground::new(startup.graphs),
+            transfers: Default::default(),
             live_verify: raytraces::verify::Page::new(startup.live_verify),
             cache_limit_mb,
             default_station_a,
@@ -1481,7 +1486,6 @@ impl TrayzersApp {
             if startup.slice_az.is_none() {
                 app.slice_az_deg = bearing(app.center, t);
             }
-            app.slice_open = true;
         }
         if !startup.import_antennas.is_empty() {
             app.import_antennas(&startup.import_antennas);
@@ -1579,9 +1583,7 @@ impl TrayzersApp {
             if let Some((_, name)) = spec.split_once('=')
                 .filter(|(key, _)| key.trim().eq_ignore_ascii_case("density"))
             {
-                if app.slice_density.select(name.trim(), app.iono_configs.items()) {
-                    app.slice_open = true;
-                } else {
+                if !app.slice_density.select(name.trim(), app.iono_configs.items()) {
                     log::warn!("--slice-layer: no electron density source '{name}'");
                 }
                 continue;
@@ -1976,7 +1978,6 @@ impl TrayzersApp {
         self.slice_target = None;
         self.slice_open = false;
         self.slice_hover_km = None;
-        self.map_hover_km = None;
         self.slice_b_terrain = None;
         self.terrain_gen += 1;
         self.slice_cache = None;
@@ -2219,6 +2220,7 @@ impl TrayzersApp {
             || self.library.point_cloud_importing()
             || !self.feeds_settled()
             || self.slice_density.sampling()
+            || self.graphs.sampling()
             || self.raster_density.sampling()
             || self.models2.pending
             || self.models2.running.is_some()
@@ -2594,18 +2596,27 @@ impl TrayzersApp {
             ui.set_height(22.0);
             // The utility buttons keep the right-hand end; tasks fill from the left.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(tr("Graph Playground")).selected(self.graphs.open)).clicked() {
+                    self.graphs.toggle();
+                    self.live_verify.open = false;
+                    self.job_log.open = false;
+                    self.library.open = false;
+                    self.settings_open = false;
+                }
+                self.transfers.buttons(ui);
                 if ui
-                    .add(egui::Button::new(tr("Log…")).selected(self.job_log.open))
+                    .add(egui::Button::new(tr("Log")).selected(self.job_log.open))
                     .on_hover_text(tr("Job log"))
                     .clicked()
                 {
                     self.job_log.open = !self.job_log.open;
                     self.live_verify.open = false;
                     self.library.open = false;
+                    self.graphs.open = false;
                     self.settings_open = false;
                 }
                 if ui
-                    .add(egui::Button::new(tr("Library…")).selected(self.library.open))
+                    .add(egui::Button::new(tr("Library")).selected(self.library.open))
                     .on_hover_text(
                         tr("Manage locations, antennas and ionosphere models"),
                     )
@@ -2614,13 +2625,15 @@ impl TrayzersApp {
                     self.library.open = !self.library.open;
                     self.live_verify.open = false;
                     self.job_log.open = false;
+                    self.graphs.open = false;
                     self.settings_open = false;
                 }
                 if ui
-                    .add(egui::Button::new(tr("Settings…")).selected(self.settings_open))
+                    .add(egui::Button::new(tr("Settings")).selected(self.settings_open))
                     .on_hover_text(tr("Language, compute backend and download cache"))
                     .clicked()
                 {
+                    self.graphs.open = false;
                     self.settings_open = !self.settings_open;
                     self.live_verify.open = false;
                     self.job_log.open = false;
@@ -2628,13 +2641,15 @@ impl TrayzersApp {
                 }
                 if ui.add(egui::Button::new(tr("Live Verify")).selected(self.live_verify.open)).clicked() {
                     self.live_verify.toggle();
+                    self.graphs.open = false;
                     self.settings_open = false;
                     self.job_log.open = false;
                     self.library.open = false;
                 }
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if tasks.is_empty() {
+                    let transferring = self.transfers.status(ui);
+                    if !transferring && tasks.is_empty() && ui.available_width() >= 145. {
                         ui.small(
                             egui::RichText::new(tr("No background downloads"))
                                 .color(Color32::from_gray(120)),
@@ -3171,17 +3186,6 @@ impl TrayzersApp {
         [(short_km, short_mid), (long_km, long_mid)]
     }
 
-    /// Map a point's distance and bearing from the centre onto the slice path.
-    fn path_distance_of(&self, d_km: f64, az_deg: f64) -> f64 {
-        let (az_path, _) = self.slice_path();
-        let off = ((az_deg - az_path + 180.0).rem_euclid(360.0) - 180.0).abs();
-        if self.slice_long_path && off > 90.0 {
-            2.0 * std::f64::consts::PI * EARTH_RADIUS_KM - d_km
-        } else {
-            d_km
-        }
-    }
-
     fn zoom_by(&mut self, factor: f64) {
         let new = (self.radius_deg * factor).clamp(MIN_RADIUS_DEG, MAX_RADIUS_DEG);
         if new != self.radius_deg {
@@ -3327,7 +3331,7 @@ impl TrayzersApp {
             }
         });
 
-        find::group(ui, "Slice", true, open, |ui| self.slice_section(ui));
+        find::slice_group(ui, self.slice_target.is_some(), open, |ui| self.slice_section(ui));
 
         find::group(ui, "Timeseries", true, open, |ui| {
             self.space_weather_section(ui)
@@ -3445,6 +3449,7 @@ impl TrayzersApp {
         find::group(ui, "Raster layers", false, open, |ui| {
             self.raster_section(ui);
         });
+        self.map_rays.ui(ui, open);
     }
 
     /// The slice view's settings and layers.
@@ -3587,6 +3592,40 @@ impl TrayzersApp {
             r if r.uses_glotec() => self.feeds.glotec.retry(),
             r if r.uses_wamipe() => self.feeds.wamipe.retry(),
             _ => {}
+        }
+    }
+
+    /// Only the explicit Show action moves stations or changes the active raster.
+    fn show_raytrace(&mut self, view: raytraces::transfer::View) {
+        use raytraces::transfer::View;
+        let center = match &view {
+            View::Slice(section, _) => section.center,
+            View::Map(center, ..) => *center,
+        };
+        if self.center != center || !self.center_set {
+            self.set_station_a_point(center);
+        }
+        match view {
+            View::Map(_, radius, output) => {
+                self.tx_is_a = true;
+                self.zoom_by(radius / self.radius_deg);
+                self.select_raster(raster_picker::Choice::Layer(Some(Raster::Raytrace(output))));
+            }
+            View::Slice(section, from_b) => {
+                let distance = section.max_km / EARTH_RADIUS_KM;
+                let b = geo::destination(center, section.az_deg, distance);
+                if !self.slice_target.is_some_and(|p| slice::coincident(p, b)) {
+                    self.set_station_b_point(b);
+                }
+                self.tx_is_a = !from_b;
+                self.slice_long_path = distance > std::f64::consts::PI;
+                self.slice_az_deg = if self.slice_long_path {
+                    (section.az_deg + 180.).rem_euclid(360.)
+                } else {
+                    section.az_deg
+                };
+                self.slice_open = true;
+            }
         }
     }
 
@@ -4346,9 +4385,10 @@ impl TrayzersApp {
     /// The foF2 anomaly maps for the layers that are on: each live map
     /// against the climatology for the time the live map is valid, at the
     /// climatology's R12. Recomputed when a live map or R12 changes.
-    fn anomaly_grids(&mut self) -> Option<(u64, Arc<Anomalies>)> {
+    fn anomaly_grids(&mut self, extra: &[Raster]) -> Option<(u64, Arc<Anomalies>)> {
         // The maps of the map view and of the slice together.
-        let (m, sl) = (self.raster_dependencies(), self.slice_l);
+        let (mut m, sl) = (self.raster_dependencies(), self.slice_l);
+        for r in extra { r.set(&mut m, true); }
         let l = &Layers {
             anom_glotec_ccir: m.anom_glotec_ccir || sl.anom_glotec_ccir,
             anom_glotec_ursi: m.anom_glotec_ursi || sl.anom_glotec_ursi,
@@ -4695,9 +4735,10 @@ impl TrayzersApp {
     /// The climatology maps for the layers that are on, recomputed when
     /// the time slot, R12 or the noise frequency changes, with a number
     /// that changes when they do.
-    fn climatology_grids(&mut self) -> Option<(u64, Arc<crate::climatology::Grids>)> {
+    fn climatology_grids(&mut self, extra: &[Raster]) -> Option<(u64, Arc<crate::climatology::Grids>)> {
         // The maps of the map view and of the slice together.
-        let (m, sl) = (self.raster_dependencies(), self.slice_l);
+        let (mut m, sl) = (self.raster_dependencies(), self.slice_l);
+        for r in extra { r.set(&mut m, true); }
         let l = &Layers {
             clim_ccir: m.clim_ccir || sl.clim_ccir,
             clim_ursi: m.clim_ursi || sl.clim_ursi,
@@ -4867,7 +4908,13 @@ impl TrayzersApp {
     /// The second map of the split view: the layers of the azimuthal map on a
     /// Mercator map or a globe that can be dragged and zoomed. It is for
     /// looking only: no click here changes a station or opens a menu.
-    fn alt_map_area(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, rect: Rect) {
+    fn alt_map_area(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        indicator: &mut slice::MapIndicator,
+    ) {
         use layers::Alt;
         use std::f64::consts::{PI, TAU};
         let half = rect.width().min(rect.height()) / 2.0 - DISC_MARGIN;
@@ -5088,6 +5135,26 @@ impl TrayzersApp {
         if self.layers.radials {
             layers::draw_radials_alt(&painter, &view, style, &mut labels, range_deg);
         }
+        // Keep the great-circle guide below the rays and the station markers above them.
+        let guide = (self.slice_target.is_some() && !self.coincident_stations())
+            .then(|| self.slice_path());
+        if let Some((az_path, max_km)) = guide {
+            // The whole path of the slice, as the great circle it is.
+            let n = ((max_km / 100.0).ceil() as usize).clamp(2, 400);
+            let path: Vec<LatLon> = (0..=n)
+                .map(|k| {
+                    geo::destination(a, az_path, max_km * k as f64 / n as f64 / EARTH_RADIUS_KM)
+                })
+                .collect();
+            let stroke = Stroke::new(2.5, Color32::from_rgba_unmultiplied(80, 220, 255, 230));
+            indicator.guide(
+                &painter,
+                &view,
+                response.hover_pos(),
+                layers::path_shapes(&view, &path, stroke, 1.0),
+            );
+        }
+        self.map_rays.draw(&painter, &view);
         if self.layers.locations {
             let b_id = self.stations[1].as_ref().map(|p| p.location.as_str());
             let marks: Vec<(LatLon, &str)> = self
@@ -5129,24 +5196,8 @@ impl TrayzersApp {
                 Color32::from_rgb(255, 230, 150),
             );
         }
-        // The path is drawn whenever there is a station B, slice view or not.
-        if (self.slice_open || self.slice_target.is_some()) && !self.coincident_stations() {
+        if let Some((az_path, max_km)) = guide {
             let cyan = Color32::from_rgb(80, 220, 255);
-            let (az_path, max_km) = self.slice_path();
-            // The whole path of the slice, as the great circle it is.
-            let n = ((max_km / 100.0).ceil() as usize).clamp(2, 400);
-            let path: Vec<LatLon> = (0..=n)
-                .map(|k| {
-                    geo::destination(a, az_path, max_km * k as f64 / n as f64 / EARTH_RADIUS_KM)
-                })
-                .collect();
-            layers::draw_path(
-                &painter,
-                &view,
-                &path,
-                Stroke::new(2.5, Color32::from_rgba_unmultiplied(80, 220, 255, 230)),
-                1.0,
-            );
             if let Some((t, tp)) = self
                 .slice_target
                 .and_then(|t| Some((t, view.to_screen(t)?)))
@@ -5248,9 +5299,6 @@ impl TrayzersApp {
             }
             let d_km = angular_distance(a, p) * EARTH_RADIUS_KM;
             let az = bearing(a, p);
-            if self.slice_open {
-                self.map_hover_km = Some(self.path_distance_of(d_km, az));
-            }
             layers::label(
                 &painter,
                 Pos2::new(rect.left() + 10.0, rect.bottom() - 8.0),
@@ -5434,7 +5482,12 @@ impl TrayzersApp {
         }
     }
 
-    fn map_area(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    fn map_area(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        indicator: &mut slice::MapIndicator,
+    ) {
         // The views that are on share the width equally, in their order.
         let full = ui.available_rect_before_wrap();
         let shown: Vec<ViewKind> = self
@@ -5867,6 +5920,53 @@ impl TrayzersApp {
         if self.layers.radials {
             layers::draw_radials(&painter, &view, style, &mut labels, self.layers.hops);
         }
+        // Keep the great-circle guide below the rays and the station markers above them.
+        let guide = (self.slice_target.is_some() && !self.coincident_stations())
+            .then(|| self.slice_path());
+        if let Some((az_path, _)) = guide {
+            let cyan = Color32::from_rgb(80, 220, 255);
+            let rim = center_px + view.dir(az_path) * radius_px;
+            let target_px = self.slice_target.and_then(|t| view.to_screen(t));
+            // Short path with a target ends at the target; the long path's first leg always reaches the rim.
+            let end = if self.slice_long_path {
+                rim
+            } else {
+                target_px.unwrap_or(rim)
+            };
+            let stroke = Stroke::new(2.5, Color32::from_rgba_unmultiplied(80, 220, 255, 230));
+            indicator.guide(
+                &painter,
+                &view,
+                response.hover_pos(),
+                [egui::Shape::line_segment([center_px, end], stroke)],
+            );
+            let kind = if self.slice_long_path {
+                "long path"
+            } else {
+                "slice"
+            };
+            layers::label(
+                &painter,
+                center_px + (end - center_px) * 0.5 + Vec2::new(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                &format!("{kind} {az_path:.2}°"),
+                &style.small_font,
+                cyan,
+            );
+            if self.slice_long_path {
+                // Past the antipode the path comes back in along the short-path radial.
+                let far_rim = center_px + view.dir(self.slice_az_deg) * radius_px;
+                let end = target_px.unwrap_or(far_rim);
+                let dashes = egui::Shape::dashed_line(
+                    &[far_rim, end],
+                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(80, 220, 255, 200)),
+                    6.0,
+                    4.0,
+                );
+                indicator.guide(&painter, &view, response.hover_pos(), dashes);
+            }
+        }
+        self.map_rays.draw(&ui.painter_at(disc), &view);
         if self.layers.locations {
             let b_id = self.stations[1].as_ref().map(|p| p.location.as_str());
             let marks: Vec<(LatLon, &str)> = self
@@ -5906,46 +6006,9 @@ impl TrayzersApp {
                 Color32::from_rgb(255, 230, 150),
             );
         }
-        // The path is drawn whenever there is a station B, slice view or not.
-        if (self.slice_open || self.slice_target.is_some()) && !self.coincident_stations() {
+        if let Some((az_path, max_km)) = guide {
             let cyan = Color32::from_rgb(80, 220, 255);
-            let (az_path, max_km) = self.slice_path();
-            let rim = center_px + view.dir(az_path) * radius_px;
             let target_px = self.slice_target.and_then(|t| view.to_screen(t));
-            // Short path with a target ends at the target; the long path's first leg always reaches the rim.
-            let end = if self.slice_long_path {
-                rim
-            } else {
-                target_px.unwrap_or(rim)
-            };
-            painter.line_segment(
-                [center_px, end],
-                Stroke::new(2.5, Color32::from_rgba_unmultiplied(80, 220, 255, 230)),
-            );
-            let kind = if self.slice_long_path {
-                "long path"
-            } else {
-                "slice"
-            };
-            layers::label(
-                &painter,
-                center_px + (end - center_px) * 0.5 + Vec2::new(6.0, 0.0),
-                Align2::LEFT_CENTER,
-                &format!("{kind} {az_path:.2}°"),
-                &style.small_font,
-                cyan,
-            );
-            if self.slice_long_path {
-                // Past the antipode the path comes back in along the short-path radial.
-                let far_rim = center_px + view.dir(self.slice_az_deg) * radius_px;
-                let end = target_px.unwrap_or(far_rim);
-                painter.add(egui::Shape::dashed_line(
-                    &[far_rim, end],
-                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(80, 220, 255, 200)),
-                    6.0,
-                    4.0,
-                ));
-            }
             if let Some(tp) = target_px {
                 painter.circle_stroke(tp, 6.0, Stroke::new(2.0, cyan));
                 painter.circle_stroke(tp, 6.0, Stroke::new(0.8, Color32::BLACK));
@@ -6110,7 +6173,6 @@ impl TrayzersApp {
         }
 
         // Cursor readout.
-        self.map_hover_km = None;
         if let Some(pos) = response.hover_pos() {
             if let Some(p) = view.unproject(pos) {
                 self.map_rasters.hover(&response, p);
@@ -6121,9 +6183,6 @@ impl TrayzersApp {
                 self.spot_tooltip(&response, &view, pos);
                 let d_km = angular_distance(self.center, p) * EARTH_RADIUS_KM;
                 let az = bearing(self.center, p);
-                if self.slice_open {
-                    self.map_hover_km = Some(self.path_distance_of(d_km, az));
-                }
                 let lp = (az + 180.0).rem_euclid(360.0);
                 let text = format!(
                     "{}°, {}°   {}   az {:.1}° (LP {:.1}°)   {:.0} km (LP {:.0} km)",
@@ -6202,7 +6261,7 @@ impl TrayzersApp {
             );
         }
         if let Some(right) = right {
-            self.alt_map_area(ctx, ui, right);
+            self.alt_map_area(ctx, ui, right, indicator);
         }
         if let Some(col) = location_rect {
             // The same square as the maps.
@@ -7813,7 +7872,7 @@ impl TrayzersApp {
         points
     }
 
-    fn slice_panel(&mut self, ui: &mut egui::Ui) {
+    fn slice_panel(&mut self, ui: &mut egui::Ui, indicator: &mut slice::MapIndicator) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         self.slice_hover_km = None;
@@ -7861,8 +7920,8 @@ impl TrayzersApp {
         let year = Wmm::decimal_year(now);
         let (az_path, max_km) = self.slice_path();
         let target_km = self.slice_target_km();
-        let clim = self.climatology_grids();
-        let anom = self.anomaly_grids();
+        let clim = self.climatology_grids(&[]);
+        let anom = self.anomaly_grids(&[]);
         let sl = self.slice_l;
         let b_terrain = self.station_b_terrain().filter(|_| self.slice_terrain_b);
         let models = self.models2_hops(az_path, max_km, target_km);
@@ -8092,9 +8151,14 @@ impl TrayzersApp {
             az_deg: az_path,
             max_km,
         };
+        self.raytraces.raster_slices.poll(ui.ctx(), &self.ray_maps, section);
         let traces = self.raytraces.visible(section);
         let half_width = slice::cross_track_extent(&traces);
-        self.slice_view.interact(&response, half_width.is_some());
+        // Keep the chosen camera while a new bearing range is loading.
+        self.slice_view.interact(
+            &response,
+            half_width.is_some() || self.raytraces.raster_slices.loading(),
+        );
         let half_width = self.slice_view.surface_width(half_width, max_km);
         slice::Surface::update(
             &mut self.slice_surface,
@@ -8113,7 +8177,7 @@ impl TrayzersApp {
                 self.slice_curved,
                 &self.style,
                 &mut hover,
-                self.map_hover_km,
+                Some(indicator),
                 &layer_views,
                 &self.models2_hops(az_path, max_km, target_km),
                 &traces,
@@ -8608,12 +8672,19 @@ fn slice_dock(available: f32) -> egui::Panel {
 }
 
 impl eframe::App for TrayzersApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl {
+            self.map_rays.destroy(gl);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
         self.sync_feeds();
         let ctx = ui.ctx().clone();
         self.raytraces.poll(&ctx);
         self.live_verify.poll(&ctx);
+        self.transfers.poll(&ctx, &mut self.raytraces, &mut self.ray_maps);
         let revision = self.ray_maps.revision();
         self.ray_maps.poll(&ctx);
         if revision != self.ray_maps.revision() {
@@ -8626,6 +8697,10 @@ impl eframe::App for TrayzersApp {
             }
         }
         self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
+        self.map_rays.poll(&ctx, &self.raytraces, &self.ray_maps);
+        if let Some(gl) = frame.gl() {
+            self.map_rays.release_unused(gl, self.interactive);
+        }
         // The benchmark is the sole input surface while it owns the UI.
         // Skip app shortcuts, drag/drop and other interactive windows.
         if self.library.benchmark.active() {
@@ -8715,6 +8790,14 @@ impl eframe::App for TrayzersApp {
         egui::Panel::bottom("utility")
             .resizable(false)
             .show(ui, |ui| self.utility_bar(ui));
+        if let Some(view) = self.transfers.dialog(&ctx, &mut self.raytraces, &self.ray_maps) {
+            self.graphs.open = false;
+            self.live_verify.open = false;
+            self.job_log.open = false;
+            self.library.open = false;
+            self.settings_open = false;
+            self.show_raytrace(view);
+        }
         self.find_shortcut(ui);
 
         // The cache is counted, and trimmed to its limit, now and then.
@@ -8785,10 +8868,17 @@ impl eframe::App for TrayzersApp {
             }
         }
         if library_shown {
+            self.graphs.open = false;
             self.live_verify.open = false;
             self.job_log.open = false;
             self.settings_open = false;
             ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        if self.graphs.open {
+            let mut graphs = std::mem::take(&mut self.graphs);
+            egui::CentralPanel::default().show(ui, |ui| graphs.show(ui, self));
+            self.graphs = graphs;
             return;
         }
         if self.live_verify.open {
@@ -8836,6 +8926,9 @@ impl eframe::App for TrayzersApp {
         // Hide can close the panel from within the callback.
         self.panel_open &= open;
 
+        // A saved location or an unsaved map point can supply station B.
+        let has_b = self.slice_target.is_some();
+        self.slice_open &= has_b;
         // Earlier bottom panels would otherwise consume the entire map before
         // the slice gets a chance to enforce its own minimum.
         let reserve = if self.slice_open {
@@ -8865,28 +8958,31 @@ impl eframe::App for TrayzersApp {
         }
 
         self.sync_slice_density(&ctx);
-        let mut slice_open = self.slice_open;
-        slice_dock(ui.available_height()).show_collapsible(ui, &mut slice_open, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            self.slice_panel(ui);
-            // Close button over the top-right corner, as on the space
-            // weather panel.
-            let x = Rect::from_min_size(
-                Pos2::new(rect.right() - 24.0, rect.top() + 2.0),
-                Vec2::splat(20.0),
-            );
-            let response = ui.allocate_rect(x, Sense::click());
-            if paint_close_button(ui, response, "Close slice view") {
-                self.slice_open = false;
-            }
-        });
-        if !slice_open {
-            self.slice_open = false;
+        let mut indicator = slice::MapIndicator::default();
+        // Skip the dock entirely without B, including its drag-to-open handle.
+        if has_b {
+            let mut slice_open = self.slice_open;
+            slice_dock(ui.available_height()).show_collapsible(ui, &mut slice_open, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                self.slice_panel(ui, &mut indicator);
+                let x = Rect::from_min_size(
+                    Pos2::new(rect.right() - 24.0, rect.top() + 2.0),
+                    Vec2::splat(20.0),
+                );
+                let response = ui.allocate_rect(x, Sense::click());
+                if paint_close_button(ui, response, "Close slice view") {
+                    self.slice_open = false;
+                }
+            });
+            self.slice_open &= slice_open;
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.map_area(&ctx, ui));
+            .show(ui, |ui| self.map_area(&ctx, ui, &mut indicator));
+        if let Some((_, data)) = &self.slice_cache {
+            indicator.paint(data, &self.style);
+        }
 
         // Keep the clock and terminator moving.
         ctx.request_repaint_after(Duration::from_secs(1));

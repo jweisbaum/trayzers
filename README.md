@@ -153,9 +153,10 @@ background every 5 minutes whether or not it is shown.
 
 ## Archived 3D electron density
 
-In **Library → Ionosphere models → Add new**, enter a name, choose the archive,
-select a date and UTC time and click **Download**. A successful download
-saves a fixed model config. The same volume is available in the map and
+In **Library → Ionosphere models → Add new**, enter a name and choose the
+archive. Pick a **Date** or click **Latest date**, then choose a **Valid time**
+in UTC. Changing the date clears the time. **Download** and **Use downloaded
+day** require an explicit time. A successful download saves a fixed model config. The same volume is available in the map and
 slice pickers, ray fans, homing, 2.5D and 3D maps, and every benchmark type.
 Use **Copy folder path** on the saved config to find the original files.
 
@@ -255,7 +256,7 @@ without rerunning the solver. Earlier recordings have no saved plots.
 ## Raytracer maps
 
 With **station A transmitting**, open **3D Raytracing** below **Map Layers**
-in the Trayzers side panel. Choose **+ Add raytrace map…**.
+in the Trayzers side panel. Choose **New raytrace raster**.
 Pick A–P or **Ensemble**, choose the density and ground conductivity sources,
 then click **Run map**. New maps start in **3D** with **Either** selected
 under **Paths to each cell**, on the short path at the operating frequency.
@@ -326,6 +327,22 @@ In **3D Raytracing**, use **Edit** to rerun a map or **×** to remove its
 outputs. Moving A or switching A to receive hides the affected maps. Runs
 last for this session.
 
+### Ray paths on the maps
+
+Open **Map Layers → Rays** below **Raster layers**. The section becomes
+available when a completed or imported run contains paths. Search by run
+number, dimension, solver or frequency. Check multiple results to compare
+their ground tracks on the azimuthal map, Mercator map or globe. Each
+result stays at its original coordinates, independent of the selected
+raster and slice. Use **×** to hide an overlay.
+
+Under **Ray options**, choose a color per layer or color rays by signal
+strength, path loss, absorption, group delay, launch angle, hop number or
+polarization. Gray indicates an unavailable value. Adjust the line width
+and transparency or toggle ground-return markers. Rays at different
+elevations can share the same ground track. Use a slice or Graph Playground
+to see their heights.
+
 ### GPU acceleration
 
 Use **Settings → Compute Backend** to choose how Trayzers runs raytracing,
@@ -340,7 +357,13 @@ keeps the same choice for all its steps.
   exact verification still run.
 - **Force CPU** skips GPU acceleration for these calculations.
 
-Rendering is unchanged. Existing SAMI3 snapshots keep their original data.
+The compute setting is independent of map rendering. With OpenGL 3.3
+or OpenGL ES 3.0 and later, the globe keeps ray paths on the GPU as you
+rotate and zoom. All three maps reuse the rendered ray overlay while the
+view and ray settings stay the same. If GPU drawing is unavailable,
+Trayzers projects the paths on a CPU worker.
+
+Existing SAMI3 snapshots keep their original data.
 Benchmark history records the requested setting and the devices used for
 each method. Expand a row to see raytracing and link scoring separately.
 Older runs without hardware measurements show **Unknown**.
@@ -396,10 +419,8 @@ GPU backends if only some kernels work through CubeCL.
   and frequency. The scalar C ray can also supply the center of E, G in
   a varying volume and the C substitutions of A, B and H. D and I can
   share matching mode histories. Each method scores its own results.
-- **3D maps** normally read the route samples in a single pass. To measure
-  a lower-bandwidth alternative, set `HF_MAP_COMPACT=1` before launch.
-  On short one-hop routes the GPU can return just the peak samples for
-  cross-track classification. This adds a second pass for returning rays.
+- **3D maps** read and store full trajectories for graphing and export.
+  The former `HF_MAP_COMPACT` override no longer applies to these runs.
   See the [GPU measurements](docs/sky-speedups.md) and the
   [original full-sky survey](docs/sky-bench.md).
 - **Numerical limits** apply to individual rays. The device uses single
@@ -518,8 +539,9 @@ individual checks, measured differences between runs and limitations.
 ## Slice view
 
 Set station B on the map or in the station picker to open the vertical
-profile from A to B. Clearing B also clears the map path and closes the
-slice. If the stations coincide, choose a different endpoint before tracing.
+profile from A to B and enable the **Slice** menu. Clearing B hides the
+panel, disables the menu and clears the map path. If the stations
+coincide, choose a different endpoint before tracing.
 The horizontal axis measures great-circle distance from A. Heights use
 station A’s ground as the reference. Choose *Curved* or *Flat* under *Earth*
 and use *Height range* to switch between automatic and fixed scaling.
@@ -572,14 +594,12 @@ Every layer that is on appears in the slice in the form that fits a profile:
 - from the terrain analysis: the terrain itself, the horizon ray for this
   azimuth and the take-off angle ray
 
-Clicking the map also sets a *target* point there, drawn as a cyan ring on the
-map and a tick in the slice; with a target the slice ends at it. The *Path*
-choice in the Slice section selects the short path (along the azimuth to the
-target, or to the map edge when no target is set) or the long path (along the
-reciprocal bearing, through the antipode, to the target or to the map edge);
-on the map the long path is the solid radial out plus a dashed return leg. In
-the curved slice a path keeps its true angle, so a long path wraps round the
-earth as a ring with the gap between its two ends at the bottom; the height
+A cyan ring marks station B on the map, and a tick marks it in the
+slice. Under **Slice → Path**, choose the short path to B or the long
+path through the antipode. The map shows the long path as a solid line
+out to the edge and a dashed return leg. In the curved slice a path
+keeps its true angle, so a long path wraps round the earth as a ring
+with the gap between its two ends at the bottom. The height
 exaggeration is reduced for such paths so the ring stays recognisable.
 
 *Path midpoints* marks the selected path’s midpoint on the map and in the
@@ -599,10 +619,11 @@ The two views track each other: hovering the slice puts a cyan dot on the path
 on the map at that distance, and hovering the map marks the corresponding
 distance along the path in the slice. The slice readout gives distance, height,
 ground height and the latitude, longitude and locator of that point.
-The *Show slice view* checkbox closes the panel.
-`--slice AZ` opens it at launch; `--slice-flat` selects the flat earth;
-`--slice-target LAT,LON` sets the target (and the azimuth, if `--slice` is
-absent) and `--slice-long` selects the long path.
+Use *Show slice view* to hide or reopen the panel while keeping station B.
+To open it at launch, set B with `--slice-target LAT,LON` or
+`--second NAME`. With `--slice-target`, use `--slice AZ` to override
+the bearing. Use `--slice-flat` for a flat earth and `--slice-long` for
+the long path.
 
 ### Electron density in the slice
 
@@ -624,11 +645,25 @@ At launch, use `--slice-layer density=wamipe` or
 
 ### Slice raytraces
 
-Under **Slice → 2D Raytracing**, choose **+ Add raytrace…**. Pick A–P or **Ensemble**,
+To display a completed or imported **3D** map run, use its original
+station A, set station B and open **Slice → Slice layers**. Search for
+**3D raster rays**. Check any combination of runs, solvers and frequencies.
+Use **Azimuth range** to include recorded rays launched on either side of
+the A–B bearing. The default is **±5°**. Each layer lists the actual launch
+bearing or the range and number of bearings found. Set the range to **0°**
+to use only the nearest recorded bearing within half the sampling interval.
+Runs without a matching launch or stored paths are omitted.
+
+Moving B or switching between **Short** and **Long** updates the selection
+without running the solver again. The plot clips rays at B and preserves
+their sideways displacement in the rotated view. A ray that crosses the
+edge of the plot may land beyond B.
+
+Under **Slice → 2D Raytracing**, choose **New raytrace slice**. Pick A–P or **Ensemble**,
 choose a mode, path type and electron density source, then click
 **Run raytrace**. Each successful run opens the slice and adds a checked,
 colour-coded layer. Repeat to compare methods, frequencies or profiles.
-The picker describes each method. C is a good first choice.
+New slices, raytrace rasters and Live Verify start with **K · PHaRLAP-like** selected.
 
 **Ensemble** shares one density snapshot across A–P and runs up to four
 methods concurrently at each frequency. Each method uses the same GPU
@@ -667,6 +702,15 @@ summary describes the winning frequency.
 | Great-circle only (default) | 2D | Rays constrained to the slice plane |
 | Non-great-circle only | 3D | Paths reaching the cross-track threshold on either side of the plane |
 | Either | 3D | All qualifying paths, including ones that stay in the plane |
+
+For a new **Ray fan** with either 3D path type, **Azimuth range** starts
+at the raster slice setting. **Azimuth step** controls the spacing between
+launches. At ±5° with a 1° step, each elevation is traced on 11 bearings.
+The fan always includes the center and both edges, even if the final
+interval is shorter. A wider fan takes longer to trace. Edit and rerun a
+saved slice fan to change its launch bearings. Hover over a ray to see its
+actual launch azimuth. The fan shows trajectories whether or not they
+reach B. Use homing to search specifically for arrivals at B.
 
 The **Cross-track threshold** defaults to 5 km. The solver measures the
 largest sideways displacement along the path, including intermediate hops.
@@ -708,8 +752,7 @@ and dense frequency scans can take longer, especially in Ensemble.
   A–E, G–I and K–P support this mode.
 - **Homing solver** traces from the selected transmitter to the receiver.
   If B transmits, the plot still measures distance from A and counts
-  hops from B. With no station B, the solver traces from A to the map
-  edge. Choose a point short of the exact antipode for an
+  hops from B. Choose a point short of the exact antipode for an
   unambiguous bearing. **Elevation start** and **Elevation stop** limit
   the takeoff angle at the transmitter (1° to 90° by default). Set them
   equal to try a single elevation. **Elevation increment** sets the initial
@@ -969,7 +1012,7 @@ more detail.
 
 ### Job log
 
-Open **Log…** to the right of **Library…** for this session’s background work.
+Open **Log** to the right of **Library** for this session’s background work.
 Running jobs appear first with live elapsed times. Each entry shows its status,
 UTC start and completion times, and duration. Search by job name or error, filter
 by status, or click a job name to read the full details. Downloads, refreshes,
@@ -977,11 +1020,101 @@ retries, raytraces and benchmark runs each have their own entries. The log
 opens as a full page like Library and Settings. Choose **Back** to return
 to the map. The history stays available until you quit the app.
 
+### Import and export raytraces
+
+Use **Import** and **Export** to the right of **Log**.
+
+- **Import** opens the file picker directly. Select one or more `.trz`
+  files. Each valid run gets a new ID in this session. Open the summary in
+  the bottom bar to see the status of each file. Choose **Show** next to
+  an imported result to view it at its original station coordinates.
+- **Export** opens a checklist of completed slice and map runs, including
+  hidden layers and runs at other locations. Check the runs you want, choose
+  **Export selected…**, and pick a destination folder. Each run gets one
+  `.trz` file with its settings and results. All methods
+  in an ensemble stay together. If a filename already exists, Trayzers
+  adds a number to the new filename.
+
+Keep the files to reopen results after you quit. Files contain the computed
+results, including location information, and can be viewed without rerunning
+the solver. They do not include the original model configurations, data
+downloads, or custom solvers. The compressed settings and results section
+has a 512 MiB limit after decompression. New 2.5D and 3D maps store the full-precision
+ray coordinates in separate binary streams within the same file. Large fans
+and frequency sweeps can use substantial temporary disk space while open
+and require additional space for export. Older raster-only files still
+open. Rerun those maps to collect individual rays.
+
+### Graph Playground
+
+Choose **Graph Playground** beside **Export** or launch with
+`--graph-playground`. Pick a graph type, search for sources by name, model
+or units, and choose **Add graph**. Hover over a disabled type to see what
+it needs. Add as many graphs as you like. Each graph has **Edit**, **Delete**
+and **Refresh** controls. **Back** returns to the map.
+
+Hover over a curve, point, bar or image cell for a readout. Scroll or pinch
+over the plot to zoom around the pointer. Drag to pan a flat plot or rotate
+a 3D scene. Shift-drag pans a 3D scene. Double-click to reset. Linked panels
+share a view. Scroll outside the plot to move between graphs.
+
+The app stores graph definitions in `graphs.json` in the settings folder.
+Live sources follow the latest available data. If a source is missing, the
+graph identifies it so you can restore it or choose a replacement. Export
+runs as `.trz` before quitting and import them again to reopen graphs that
+use those runs. Graphs use the underlying physical values, independent of
+the active raster, opacity, clipping and colour settings.
+
+- **3D rays** are available directly from a completed or imported 3D map.
+  Select a **3D rays** source by run, solver and frequency. Each tested
+  frequency has its own source. You can plot these rays without a slice
+  or station B. Filter by launch bearing and elevation, or hover over a
+  ray and enter its number under **Single launch** to follow its hops
+  and branches. Flat and curved sections use the nearest recorded bearing.
+  Large plots thin the displayed points while keeping each selected leg,
+  its endpoints and its sampled peak. Exports keep every recorded point.
+- **Ray paths** can share a density or plasma-frequency section, or appear
+  in separate panels. The first trace is purple unless you colour by mode.
+  Geographic views use the original 3D coordinates for map runs and
+  along-track and cross-track distances for slices. Slice range sweeps
+  retain paths at the winning frequency.
+  The four projections follow [AU-Ray, Fig. 4](https://doi.org/10.1029/2024RS008209).
+  Isoionic meshes use the first upward crossing of each plasma frequency.
+  The table reports sampled turning points and gives virtual heights only
+  for vertical, single-hop returns.
+- **Maps and distributions** use native rasters or a horizontal cut through
+  a density model. Polar coverage keeps the raster's original units and
+  shows missing cells in white. Azimuth wedges use the lowest first-hop
+  escape in each 45° sector. Older runs without recorded escapes cannot
+  supply those sectors.
+- **Validation** compares the first selected layer with matching quantities
+  and units. The map and histogram layout follows
+  [PyRayHF, Fig. 10](https://doi.org/10.1029/2026RS008702). Map errors use the nearest reference cell at each comparison
+  position. Percent errors omit zero references. The ±40% colour scale
+  leaves the histogram range unrestricted. MUF differences are test minus
+  reference in 0.5 MHz bins. For dual-axis delay plots like
+  [IONORT, Fig. 7](https://arxiv.org/pdf/1202.2079), select the reference
+  first at each frequency, followed by the test solvers in the same order.
+- **Soundings** use recorded returns or a vertical profile at the chosen
+  coordinates. A model-only sounding uses a collisionless, unmagnetized
+  vertical approximation with linear density interpolation. The real-height
+  curve is the plasma frequency at each altitude. Vertical virtual height
+  is half the two-way group path. Only delay axes accept oblique timing.
+- **Time and frequency** includes timestamped absorption and MUF by range.
+  **Ray measurements** offers only axis pairs recorded together on a ray.
+  Native inputs do not include measured ionogram images, h′F2 observations,
+  Doppler spectra, power flux density or reversibility trials. The six
+  graph types requiring those inputs stay disabled.
+
 ### Live Verify
 
-Open **Live Verify** just left of **Settings…** or start with `--live-verify`.
-Check one or more ionosphere models, raytracers and WSPR bands. Set
-**WSPR slots** to 1–5 for the most recent 2–10 minutes of completed
+Open **Live Verify** just left of **Settings** or start with `--live-verify`.
+Check one or more ionosphere models, raytracers and WSPR bands. Only
+models that can supply 3D electron density appear. Live WAM-IPE appears
+once its density grid is available. Saved simulations and archives need
+a matching density grid.
+
+Set **WSPR slots** to 1–5 for the most recent 2–10 minutes of completed
 transmissions. The default is five slots. **Verify** fetches the selected
 history once from [WSPR Live](https://wspr.live/). Every model and
 raytracer combination uses those same observations.
@@ -1026,20 +1159,19 @@ locations, self-reports and paths with no distinct bearing are excluded.
 Station totals count distinct callsigns, including stations that took
 both roles. Only transmissions heard by at least one reporter are visible.
 
-**Adaptive azimuths** samples listener bearings, interpolating across
-gaps of at most 6°. **Fixed increment** uses a grid from north in
-1°–90° steps. The last sector ends at north even when the increment
-doesn't divide 360°. Planar fans skip unused sectors. Set 0° to trace
-every distinct receiver bearing. Larger steps can speed up busy bands
-but can miss changes in coverage between bearings.
+Live Verify aims ray fans only at eligible listeners for each transmission.
+It traces isolated bearings directly and uses the outer listener bearings
+of a group to estimate coverage between them. The maximum group width
+narrows as path length increases. Bearings just east and west of north
+can share a group. Each listener is scored at its own distance.
 
 Each model snapshot is reused for all selected tracers. The fan tests
 short-path coverage for up to three hops, with 10 km of range tolerance.
 It refines near skip boundaries and interpolates between neighboring
-returns with matching hop and mode histories. The azimuth setting applies
-to fans. Stationary paths (F) and Airy diffraction (J) require receiver
-endpoints and can take longer. Any qualifying return predicts reception.
-Reported outcomes are never used to select the path.
+returns with matching hop and mode histories. Stationary paths (F) and
+Airy diffraction (J) require receiver endpoints and can take longer.
+Any qualifying return predicts reception. Reported outcomes are never
+used to select the path.
 
 Filter the **Results map** and accuracy ranking by band, model and
 raytracer. Each receiver's pie shows its mix of true positives, true
@@ -1282,7 +1414,7 @@ reported transmitter keeps its TX role in either order. A selected
 antenna placement stays with its location if it matches an endpoint.
 Other endpoints are unsaved points with isotropic antennas.
 
-Under **2D Raytracing**, **+ Add raytrace…** opens in homing mode for the
+Under **2D Raytracing**, **New raytrace slice** opens in homing mode for the
 loaded link. The frequency and reported transmit power are editable.
 WSPR uses the latest report's frequency and power, converted from dBm
 to watts. RBN and PSK Reporter supply SNR but no transmit power.
@@ -1707,9 +1839,9 @@ When station A has a placement with a non-isotropic antenna pattern,
 
 A thin utility bar along the bottom of the window shows a progress bar for
 every background download (map tiles, terrain, space-weather feeds) and
-antenna solve, and holds the *Library…* button at its right-hand end.
+antenna solve, and holds the *Library* button at its right-hand end.
 
-*Library…* replaces the map with a full-screen view (*Back*, top left, returns
+*Library* replaces the map with a full-screen view (*Back*, top left, returns
 to the map) with four tabs. Alongside Locations and Antennas, it includes
 [Ionosphere models](#ionosphere-model-configs) and [Benchmark](#raytracer-benchmarks).
 
@@ -1909,8 +2041,9 @@ configurations, WAM-IPE captures and [archived grids](#archived-3d-electron-dens
 Open **Library → Ionosphere models** and create or edit a config. For each
 eligible input, **Now** shows the available value or grid time in UTC.
 **Capture now** copies that value, history or grid into the config when you
-save. **Update at run time** reads the available feed for the model time
-each time a calculation starts. You can mix both choices in one config.
+save. For IRI-2026, NeQuick 2, E-CHAIM and NEDM, **Update at run time**
+reads the available feed for the model time each time a calculation starts.
+SAMI3 offers **Manual** and **Capture now** for its numeric inputs.
 A capture fixes the input while the model clock continues to advance.
 
 | Model | Available inputs |
@@ -1941,12 +2074,12 @@ first missing three-hour interval. E-CHAIM weights hourly Dst with the
 If a live value is unavailable, the editor disables capture. Automatic
 empirical models retain their fallback estimates when data is missing.
 These include R12 of 70, flux and IG12 estimated from R12, and quiet
-magnetic conditions. SAMI3 starts with manual inputs for compatibility.
-If an explicitly selected live input is unavailable, generation stops
-and identifies the missing input. **Generate model** or **Regenerate**
-resolves the inputs once and saves the numbers with the simulation.
-Reopening that result keeps its original conditions. Archived densities
-and saved WAM-IPE grids also keep their original data.
+magnetic conditions. SAMI3 starts with manual inputs. To refresh a captured
+value, click **Capture now** again before generating the model. Older SAMI3
+configs with automatic inputs open in **Manual** mode using the last
+successful run’s numbers when available, or the saved numeric settings
+otherwise. Reopening a result keeps its original conditions. Archived
+densities and saved WAM-IPE grids also keep their original data.
 
 ### Captures and simulations
 
@@ -2006,13 +2139,22 @@ back the simulation starts.
 **12 Hours** allow a longer spin-up. Solar, magnetic and solar wind
 inputs stay fixed throughout the run.
 
-*Initial density* defaults to **IRI-2026**. It supplies a geographic
-electron density profile at the start time using the configured solar
-flux. SAMI3 keeps its reference ion fractions and initial temperatures,
-then evolves the plasma for the selected duration. Short runs remain
-sensitive to the initial conditions. **SAMI3 reference** starts with
-the same profile everywhere, which can make short runs look nearly
-uniform. Regenerate older runs to use the new default.
+Choose the starting electron density under **Initial density**.
+
+- **IRI-2026** (default) calculates a geographic profile at the start time
+  using the configured solar flux.
+- **WAM-IPE** uses the full NOAA ipe10 density grid for the ten-minute
+  interval containing the simulation start. For example, a 12-hour run
+  ending at 09:37 UTC starts with the previous day’s 21:30 UTC grid.
+  Trayzers reuses matching live data or downloads that grid in the background.
+  The run records the WAM-IPE cycle and valid time. If the grid is
+  unavailable, generation stops and the previous successful result is kept.
+- **SAMI3 reference** starts with the same profile everywhere, which can
+  make short runs look nearly uniform.
+
+SAMI3 keeps its reference ion fractions and initial temperatures, then
+evolves the plasma for the selected duration. Where the WAM-IPE volume
+has no usable density, the solver retains the local reference density.
 
 The full grid uses several GB of RAM. See the bundled solver's
 [scientific limitations](https://github.com/jweisbaum/sami3_rust/blob/main/REFERENCE_DEVIATIONS.md).
@@ -2036,7 +2178,7 @@ For example, after
 generating a config named `My run`, try the following command.
 
 ```sh
-Trayzers --model-layer "My run/fof2" --slice 90 --slice-model "My run/tec" --slice-layer "F=My run"
+Trayzers --model-layer "My run/fof2" --slice-target 51,-1 --slice-model "My run/tec" --slice-layer "F=My run"
 ```
 
 **Maps from a saved config.** Find the generated SAMI3 maps and other
@@ -2198,7 +2340,7 @@ few minutes and after each terrain download, and the files changed longest
 ago are deleted until it fits. Saved locations (with their own terrain
 profile and scans) and antennas are not in the cache.
 
-Open **Settings…** at the bottom right. The header shows the app version.
+Open **Settings** at the bottom right. The header shows the app version.
 Choose a saved location under **Station A at startup** to load it and
 center the map there on future launches. Select **None** to start at
 0°, 0° with Station A unset. The default follows a renamed location.

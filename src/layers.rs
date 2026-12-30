@@ -338,7 +338,7 @@ impl Labeler {
 }
 
 /// Densify a geographic polyline so that no segment exceeds `step_deg` of arc.
-fn densify(pts: &[LatLon], step_deg: f64) -> Vec<LatLon> {
+pub(crate) fn densify(pts: &[LatLon], step_deg: f64) -> Vec<LatLon> {
     let mut out = Vec::with_capacity(pts.len() * 2);
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);

@@ -720,6 +720,16 @@ fn three_dimensional_ensemble_reuses_one_wam_snapshot() {
     settings.off_gc.adaptive = false;
     let map = wam_map(&density, settings);
     assert_eq!(map.methods.len(), Method::ALL.len(), "{:?}", map.warnings);
+    assert_eq!(map.paths.len(), map.methods.len());
+    for &method in &Method::ALL {
+        let a = map.paths.iter().find(|a| a.method == method).unwrap();
+        if uses_fan(method) {
+            assert!(
+                a.legs().iter().any(|leg| leg.count >= 2),
+                "{method:?} missing path vertices"
+            );
+        }
+    }
     for ((m, layers), method) in map.methods.iter().zip(Method::ALL) {
         assert_eq!(*m, method);
         assert_layers(layers, false, true);
@@ -916,4 +926,64 @@ fn below_target_return_still_reports_frequency_and_service() {
         display::value_text(layer(&layers, Failure), 0),
         "Insufficient SNR"
     );
+}
+
+// An actual geographic solver run, independent of the slice state and live feeds.
+impl State {
+    pub(crate) fn test_geographic_paths() -> Self {
+        Self::test_map_paths(Geometry::Volume)
+    }
+    pub(crate) fn test_map_paths(geometry: Geometry) -> Self {
+        let density = wam_snapshot();
+        let mut cfg = Settings {
+            geometry,
+            launch_bearings: 12,
+            columns: 4,
+            ranges: 3,
+            sweep: Sweep::Custom,
+            best_frequency: true,
+            adaptive_launches: true,
+            ..Default::default()
+        };
+        cfg.options.method = Method::C;
+        cfg.options.step_deg = 10.;
+        cfg.options.min_deg = 5.;
+        cfg.options.max_deg = 85.;
+        cfg.options.max_hops = 2;
+        cfg.options.ranges.start_mhz = 7.;
+        cfg.options.ranges.stop_mhz = 14.;
+        cfg.options.ranges.step_mhz = 7.;
+        let mut s = State::default();
+        s.install(wam_map(&density, cfg), density.valid);
+        s
+    }
+}
+
+#[test]
+fn geographic_paths_cover_every_frequency_bearing_and_launch() {
+    let state = State::test_geographic_paths();
+    let maps: Vec<_> = state.graph_paths().collect();
+    assert_eq!(
+        maps.iter().map(|m| m.archive.mhz).collect::<Vec<_>>(),
+        [7., 14.]
+    );
+    for m in maps {
+        let records = m.archive.legs();
+        let mut launches = std::collections::HashSet::new();
+        for (i, leg) in records.iter().enumerate() {
+            assert!(leg.count > 1, "no coordinates in {leg:?}");
+            if let Some(parent) = leg.parent {
+                assert!(parent < i);
+                assert_eq!(records[parent].launch, leg.launch);
+            }
+            launches.insert(leg.launch);
+        }
+        assert!(launches.len() >= 12 * 9);
+        if m.archive.mhz == 14. {
+            assert!(records.iter().any(|l| l.metrics.escaped));
+        } else {
+            assert!(records.iter().any(|l| l.parent.is_some()));
+        }
+        assert!(records.iter().any(|l| l.metrics.delay_ms.is_some()));
+    }
 }

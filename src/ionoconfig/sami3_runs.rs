@@ -45,7 +45,11 @@ impl Runs {
         }
     }
 
-    pub fn start(&mut self, c: &IonoConfig, indices: Option<&crate::realtime::Indices>) -> Result<(), String> {
+    pub fn start(
+        &mut self,
+        c: &IonoConfig,
+        wam: Option<&crate::wamipe::WamIpe>,
+    ) -> Result<(), String> {
         if c.model != ModelType::Sami3 || self.active.is_some() {
             return Err("Select a SAMI3 config and wait for any current run to finish.".into());
         }
@@ -54,18 +58,21 @@ impl Runs {
         let p = Arc::clone(&progress);
         let now = Utc::now();
         let activity = crate::job_log::Job::start(format!("SAMI3 · {}", c.name));
-        let values = match super::live::sami_values(&configured, indices, now) {
+        let values = match super::live::sami_values(&configured) {
             Ok(values) => values,
             Err(e) => {
                 activity.fail(&e);
                 return Err(e);
             }
         };
+        let density = wam
+            .filter(|_| values["initial"].as_key() == "wamipe")
+            .and_then(|w| w.profiles.as_ref()?.density.clone());
         let backend = crate::compute::current();
         let worker = std::thread::Builder::new()
             .name("sami3".into())
             .spawn(move || {
-                let mut snapshot = sami3::generate_on(values, now, &p, backend)?;
+                let mut snapshot = sami3::generate_on(values, now, &p, backend, density)?;
                 snapshot.values = configured;
                 Ok(snapshot)
             })
@@ -116,7 +123,8 @@ impl IonoConfigStore {
                 Ok(())
             })
         };
-        job.activity.complete(&status, job.progress.cancel.load(Relaxed));
+        job.activity
+            .complete(&status, job.progress.cancel.load(Relaxed));
         if let Err(msg) = status {
             self.runs.messages.insert(job.id, msg);
         }
@@ -130,7 +138,10 @@ impl IonoConfigStore {
             .filter(|c| c.model == ModelType::Sami3)
         {
             match load(dir, c) {
-                Ok(s) => c.sami3 = Some(Arc::new(s)),
+                Ok(mut s) => {
+                    super::live::freeze_sami_inputs(&mut s.values, Some(&s.used));
+                    c.sami3 = Some(Arc::new(s));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
                     self.runs.messages.insert(
@@ -139,6 +150,7 @@ impl IonoConfigStore {
                     );
                 }
             }
+            super::live::freeze_sami_inputs(&mut c.values, c.sami3.as_ref().map(|s| &s.used));
         }
     }
 
@@ -179,7 +191,7 @@ fn save(dir: &Path, c: &IonoConfig, s: &Snapshot) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let mut bytes = serde_json::to_vec(&json!({
         "version": 1, "config": c.to_json(),
-        "field_steps": s.field_steps, "used": s.used,
+        "field_steps": s.field_steps, "used": s.used, "wam_initial": s.wam_initial,
         "profile_backend": s.profile_backend.to_string(),
         "gpu_profiles": matches!(s.profile_backend, Backend::CubeCl | Backend::Wgpu),
         "valid_at": s.valid_at.to_rfc3339(), "completed_at": s.completed_at.to_rfc3339(),
@@ -274,6 +286,7 @@ fn load(dir: &Path, c: &IonoConfig) -> io::Result<Snapshot> {
             Some(v) => serde_json::from_value(v.clone()).map_err(|_| invalid())?,
             None => Default::default(),
         },
+        wam_initial: header["wam_initial"].as_str().map(str::to_owned),
         values: stored.values,
         valid_at: time("valid_at")?,
         completed_at: time("completed_at")?,
@@ -300,22 +313,76 @@ mod tests {
     }
 
     #[test]
+    fn wam_seed_is_used_and_recorded_in_the_saved_result() {
+        use chrono::TimeZone;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = IonoConfigStore::open(Some(dir.path().to_owned()));
+        let mut values = ModelType::Sami3.defaults();
+        values.insert("initial".into(), Val::Choice("wamipe".into()));
+        store.create("WAM seed", ModelType::Sami3, &values).unwrap();
+        let c = &store.items[0];
+        assert_eq!(c.values, values);
+        let level = |n: f32| crate::realtime::LatLonGrid {
+            nlat: 2,
+            nlon: 2,
+            lat0: -90.,
+            lon0: 0.,
+            dlat: 180.,
+            dlon: 180.,
+            values: vec![n, 3. * n, n, 3. * n],
+        };
+        let density = crate::wamipe::Density {
+            valid: Utc.with_ymd_and_hms(2026, 12, 29, 23, 50, 0).unwrap(),
+            label: "wrs 18z".into(),
+            heights: vec![85., 120., 300., 500., 1000., 2000.],
+            levels: [1e9, 1e10, 4e11, 8e10, 1e10, 1e9].map(level).into(),
+        };
+        let now = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 20).unwrap();
+        let snapshot = sami3::generate_on(
+            values,
+            now,
+            &Progress::default(),
+            crate::compute::ComputeBackend::ForceCpu,
+            Some(Arc::new(density)),
+        )
+        .unwrap();
+        save(dir.path(), c, &snapshot).unwrap();
+        let store = IonoConfigStore::open(Some(dir.path().to_owned()));
+        assert!(store.items[0].ready());
+        let run = store.items[0].sami3.as_ref().unwrap();
+        assert_eq!(run.valid_at, now);
+        assert!(run.note().contains("WAM-IPE initial density"));
+        assert!(run.note().contains("wrs 18z · 2026-12-29 23:50 UTC"));
+        let at = |lon| run.density(LatLon::new(30., lon), 300.);
+        assert!(
+            at(0.) > 0. && at(180.) > 1.5 * at(0.),
+            "{} vs {}",
+            at(180.),
+            at(0.)
+        );
+    }
+
+    #[test]
     fn run_restore_refresh_and_remove() {
         let dir = std::env::temp_dir().join(format!("trayzers_sami3_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut store = IonoConfigStore::open(Some(dir.clone()));
         let mut values = ModelType::Sami3.defaults();
-        values.insert("live_speed".into(), Val::Source(super::super::live::Source::Runtime));
-        let mut feed = crate::realtime::Indices::default();
-        feed.sw_speed.push(Utc::now().timestamp(), 410.);
+        values.insert(
+            "live_speed".into(),
+            Val::Source(super::super::live::Source::Captured {
+                at: Utc::now().timestamp(),
+                values: vec![410.],
+            }),
+        );
         store.create("Test run", ModelType::Sami3, &values).unwrap();
         let c = store.items[0].clone();
         ionomodel::sync(&store.items);
         assert!(ModelLayer::find("Test run", "tec").is_none());
         let before = Utc::now().timestamp();
-        store.runs.start(&c, Some(&feed)).unwrap();
+        store.runs.start(&c, None).unwrap();
         let after = Utc::now().timestamp();
-        assert!(store.runs.start(&c, Some(&feed)).is_err());
+        assert!(store.runs.start(&c, None).is_err());
         finish(&mut store);
         assert!(store.runs.messages.is_empty(), "{:?}", store.runs.messages);
         let first = store.items[0].sami3.clone().unwrap();
@@ -369,7 +436,6 @@ mod tests {
         let restored = store.items[0].sami3.clone().unwrap();
         assert_eq!(restored.completed_at, first.completed_at);
         assert_eq!(first.used["speed"], 410.);
-        feed.sw_speed.push(Utc::now().timestamp(), 430.);
         assert_eq!(restored.used, first.used);
         assert_eq!(restored.profile_backend, first.profile_backend);
         assert_eq!(restored.field_steps, first.field_steps);
@@ -381,7 +447,7 @@ mod tests {
         assert!(!store.items[copy].ready());
         store.remove(copy).unwrap();
 
-        store.runs.start(&store.items[0], Some(&feed)).unwrap();
+        store.runs.start(&store.items[0], None).unwrap();
         store.runs.cancel();
         finish(&mut store);
         assert_eq!(store.items[0].sami3.as_ref().unwrap(), &restored);
@@ -394,7 +460,7 @@ mod tests {
         assert!(layer.output().is_none());
         let mut bad = store.items[0].clone();
         bad.values.remove("duration");
-        store.runs.start(&bad, Some(&feed)).unwrap();
+        store.runs.start(&bad, None).unwrap();
         finish(&mut store);
         assert!(store.runs.messages[&c.id].contains("duration"));
         assert_eq!(store.items[0].sami3.as_ref().unwrap(), &restored);
@@ -402,15 +468,36 @@ mod tests {
         store.update(0, "Renamed", &values).unwrap();
         ionomodel::sync(&store.items);
         assert_eq!(ModelLayer::find("Renamed", "tec"), Some(layer));
-        store.runs.start(&store.items[0], Some(&feed)).unwrap();
+        store.runs.start(&store.items[0], None).unwrap();
         finish(&mut store);
         assert!(ionomodel::sync(&store.items));
         let newer = store.items[0].sami3.as_ref().unwrap();
-        assert_eq!(newer.used["speed"], 430.);
+        assert_eq!(newer.used["speed"], 410.);
         assert_eq!(restored.used["speed"], 410.);
         assert!(newer.completed_at > restored.completed_at);
         assert!(newer.valid_at > restored.valid_at);
         assert_eq!(layer.entry().unwrap().config.sami3.as_ref().unwrap(), newer);
+
+        // Old automatic drivers inherit their actual last-run values. With
+        // no completed run the numerical setting remains available instead.
+        let mut previous = c.clone();
+        previous.values.insert(
+            "live_speed".into(),
+            Val::Source(super::super::live::Source::Runtime),
+        );
+        save(&dir, &previous, newer).unwrap();
+        fs::write(
+            dir.join(super::super::INDEX_FILE),
+            json!({
+                "configs": [previous.to_json()]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let migrated = IonoConfigStore::open(Some(dir.clone()));
+        assert!(migrated.items[0].ready());
+        assert_eq!(migrated.items[0].values["live_speed"].as_key(), "manual");
+        assert_eq!(migrated.items[0].values["speed"], Val::Number(410.));
 
         // Pre-IRI snapshots must never be relabelled as geographically initialized.
         let mut legacy = c.clone();
@@ -424,6 +511,8 @@ mod tests {
         fs::write(&file, b"truncated").unwrap();
         let mut store = IonoConfigStore::open(Some(dir.clone()));
         assert!(!store.items[0].ready());
+        assert_eq!(store.items[0].values["live_speed"].as_key(), "manual");
+        assert_eq!(store.items[0].values["speed"], Val::Number(400.));
         assert!(store.runs.messages.contains_key(&c.id));
         store.remove(0).unwrap();
         ionomodel::sync(&store.items);

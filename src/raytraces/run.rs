@@ -261,6 +261,7 @@ impl Run {
                 ));
             }
             self.layers.push(Layer {
+                utc: Some(time.timestamp()),
                 id: LayerId { run: id, method },
                 name,
                 color,
@@ -295,4 +296,4 @@ impl Run {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

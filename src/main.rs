@@ -79,6 +79,7 @@ pub struct StartupOptions {
     /// Open on the Settings page.
     pub settings: bool,
     pub live_verify: bool,
+    pub graphs: bool,
     pub screenshot: Option<std::path::PathBuf>,
     /// Start a terrain analysis at launch with this antenna height (m above ground).
     pub terrain_height_m: Option<f64>,
@@ -86,7 +87,7 @@ pub struct StartupOptions {
     pub window: Option<(f32, f32)>,
     /// With `--screenshot`: capture this many consecutive frames (FILE_000.png, ...).
     pub burst: Option<usize>,
-    /// Open the slice view at this azimuth (degrees) at launch.
+    /// Override the slice bearing (degrees) when launching with --slice-target.
     pub slice_az: Option<f64>,
     /// Slice view on a flat earth instead of curved.
     pub slice_flat: bool,
@@ -248,6 +249,7 @@ fn parse_args() -> Result<StartupOptions, String> {
             "--location-view" => o.location_view = true,
             "--settings" => o.settings = true,
             "--live-verify" => o.live_verify = true,
+            "--graph-playground" => o.graphs = true,
             "--interactive-globe" => o.interactive = Some(true),
             "--search" => o.search = Some(value("--search")?),
             "--top" => {
@@ -391,7 +393,7 @@ fn parse_args() -> Result<StartupOptions, String> {
                      \t[--library locations|antennas|ionosphere|benchmark] [--antenna NAME] [--iono-config NAME] [--iono-new iri-2026|nequick-2|e-chaim|nedm|sami3|wam-ipe-nowcast-capture] [--model-layer \"CONFIG/output\"] [--slice-model \"CONFIG/output\"]... [--slice-layer D|E|F=glotec|glotec-height|wamipe|wamipe-height|CONFIG|CONFIG@height]... [--slice-layer density=wamipe|CONFIG] [--pattern-3d] [--pick-map] [--noise-map] [--edit-location] [--point-cloud FILE] [--point-cloud-3d]\n\
                      \t[--chart-window 6h|24h|3d|7d|30d]\n\
                      \t[--models2 MODEL,MODEL,...] [--models2-all] [--models2-map QUANTITY] [--models2-ground fixed|landsea|average|soil|soil+ecmwf] [--models2-height secant|p533|glotec|wamipe|ionosondes]\n\
-                     \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings | --live-verify] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\
+                     \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings | --live-verify | --graph-playground] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\
                      layers: {}\n\
                      charts: {}\n\
                      models2: {}\n\

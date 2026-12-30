@@ -57,23 +57,10 @@ pub(super) fn run_group<'a>(
         ..Settings::default()
     };
     let engine = super::build_engine(env, settings, group, profile.backend)?;
-    let mut plot = Plot {
-        volume: options.volume(),
-        normal: tx
-            .at
-            .ecef(0.)
-            .unit()
-            .cross(tx.at.direction(section.az_deg, 0.))
-            .unit(),
-        max_km: section.max_km,
-        rays: vec![],
-        // Reserve room for the fan, drawing buffers and saved plot.
-        remaining: if !options.is_homing() {
-            hf_raytracers::BatchResources::current().rows(8 * std::mem::size_of::<RayPoint>())
-        } else {
-            200_000
-        },
-    };
+    let mut plot = Plot::new(section, tx.at, options.volume());
+    if options.is_homing() {
+        plot.remaining = 200_000;
+    }
     let started = std::time::Instant::now();
     let result = if options.is_homing() {
         plot.endpoint(&engine, options, tx, rx, ctl, profile)
@@ -129,7 +116,7 @@ pub(super) fn run_group<'a>(
 
 // Power scales the library's one-watt transfers. A zero-watt run retains
 // the same trajectories and reports silence instead of a non-finite dBm.
-fn service(o: &Options, rx: Option<&Station>) -> Service {
+pub(super) fn service(o: &Options, rx: Option<&Station>) -> Service {
     Service {
         watts: o.power_w,
         bandwidth_hz: o.bandwidth_hz,
@@ -140,10 +127,15 @@ fn service(o: &Options, rx: Option<&Station>) -> Service {
 
 // A fan has a separate transfer to every landing. Homed paths carry the
 // receiver's transfer on every hop, including the mean of an Airy pair.
-fn landing(hit: &Hit, dbm1: Option<f64>, service: &Service, mhz: f64) -> RayMetrics {
+pub(super) fn landing(hit: &Hit, dbm1: Option<f64>, service: &Service, mhz: f64) -> RayMetrics {
     let dbm1 = dbm1.filter(|v| v.is_finite());
     let noise = service.remote.as_ref().and_then(|rx| rx.noise_figure_db);
     RayMetrics {
+        arrival_hop: Some(hit.hops),
+        launch_az_deg: Some(hit.launch.az_deg),
+        escaped: false,
+        unreported_mode: false,
+        surface_km: Some(hit.surface_km).filter(|d| d.is_finite()),
         signal_dbm: dbm1
             .map(|v| service.reading(v, mhz, noise).dbm)
             .filter(|v| v.is_finite()),
@@ -202,9 +194,28 @@ fn launches(az: f64, o: &Options) -> Result<Vec<Launch>, String> {
     if steps > 180. {
         return Err("Increase the elevation interval to launch at most 181 rays.".into());
     }
-    Ok((0..=steps as usize)
-        .map(|i| Launch::new(az, (o.min_deg + i as f64 * o.step_deg).min(o.max_deg)))
-        .collect())
+    let sector = o.fan_azimuths;
+    let sides = if o.volume() && !o.is_homing() {
+        sector.side_count().ok_or("Invalid fan azimuth range or step.")?
+    } else {
+        0
+    };
+    // Keep the central launch and both edges even for a fractional final
+    // interval. Only the launch varies. The plot and target stay on A–B.
+    let mut launches = Vec::with_capacity((2 * sides + 1) as usize * (steps as usize + 1));
+    for side in -sides..=sides {
+        let offset = if side == 0 {
+            0.
+        } else {
+            f64::from(side.signum()) * (f64::from(side.abs()) * sector.step_deg).min(sector.half_deg)
+        };
+        let bearing = (az + offset).rem_euclid(360.);
+        for i in 0..=steps as usize {
+            let elevation = (o.min_deg + i as f64 * o.step_deg).min(o.max_deg);
+            launches.push(Launch::new(bearing, elevation));
+        }
+    }
+    Ok(launches)
 }
 
 fn route_label(class: PathClass, km: f64, az_deg: f64) -> String {
@@ -226,15 +237,27 @@ fn cross_track_km(normal: Vec3, p: Vec3) -> f64 {
     EARTH * (normal.dot(p) / p.norm()).clamp(-1., 1.).asin()
 }
 
-struct Plot {
+pub(super) struct Plot {
     volume: bool,
     normal: Vec3,
     max_km: f64,
-    rays: Vec<Ray>,
+    pub(super) rays: Vec<Ray>,
     remaining: usize,
 }
 
 impl Plot {
+    pub(super) fn new(section: Section, tx: hf_raytracers::Geo, volume: bool) -> Self {
+        Self {
+            volume,
+            normal: tx.ecef(0.).unit().cross(tx.direction(section.az_deg, 0.)).unit(),
+            max_km: section.max_km,
+            rays: vec![],
+            // Reserve room for the fan, drawing buffers and saved plot.
+            remaining: hf_raytracers::BatchResources::current()
+                .rows(8 * std::mem::size_of::<RayPoint>()),
+        }
+    }
+
     fn endpoint(
         &mut self,
         engine: &Engine<'_>,
@@ -489,6 +512,18 @@ impl Plot {
     fn leg(
         &mut self,
         leg: &Leg,
+        km: f64,
+        mode: Mode,
+        label: &str,
+        metrics: RayMetrics,
+    ) -> Result<f64, String> {
+        self.project(&leg.path, km, mode, label, metrics)
+    }
+
+    /// Apply identical signed projection and endpoint clipping to stored and live paths.
+    pub(super) fn project(
+        &mut self,
+        path: &[Vec3],
         mut km: f64,
         mode: Mode,
         label: &str,
@@ -506,7 +541,7 @@ impl Plot {
                 });
             }
         };
-        for pair in leg.path.windows(2) {
+        for pair in path.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             let x = km;
             // Measure the signed angle between the projections onto the
@@ -584,6 +619,43 @@ mod tests {
             &Station::at(at.destination(90., km)),
             &Control::default(),
         )
+    }
+
+    #[test]
+    fn fan_azimuths_straddle_north_include_edges_and_preserve_elevations() {
+        let mut o = Options { min_deg: 10., max_deg: 15., step_deg: 5., ..Options::default() };
+        o.fan_azimuths.half_deg = 2.5;
+        assert_eq!(launches(359., &o).unwrap().len(), 2); // great-circle only
+        o.off_gc.policy = hf_raytracers::PathPolicy::Automatic;
+        let fan = launches(359., &o).unwrap();
+        let azimuths = [356.5, 357., 358., 359., 0., 1., 1.5];
+        assert_eq!(fan.len(), azimuths.len() * 2);
+        for (pair, az) in fan.chunks_exact(2).zip(azimuths) {
+            assert_eq!((pair[0].az_deg, pair[1].az_deg), (az, az));
+            assert_eq!((pair[0].el_deg, pair[1].el_deg), (10., 15.));
+        }
+        o.fan_azimuths.step_deg = 3.;
+        assert_eq!(launches(359., &o).unwrap().len(), 6);
+        o.fan_azimuths.half_deg = 0.;
+        assert_eq!(launches(359., &o).unwrap().len(), 2);
+        o.fan_azimuths.step_deg = 0.;
+        assert!(launches(359., &o).is_err());
+    }
+
+    #[test]
+    fn volume_fan_keeps_the_reference_plane_and_real_launch_bearings() {
+        let mut o = Options { min_deg: 12., max_deg: 12., max_hops: 1, ..Options::default() };
+        o.off_gc.policy = hf_raytracers::PathPolicy::Automatic;
+        o.fan_azimuths.half_deg = 4.;
+        o.fan_azimuths.step_deg = 4.;
+        let result = trace(o, 5000.).unwrap();
+        for (az, sign) in [(86., 1.), (94., -1.)] {
+            assert!(result.rays.iter().any(|r| {
+                r.metrics.launch_az_deg == Some(az)
+                    && r.points.iter().any(|p| p.cross_km * sign > 10.)
+            }));
+        }
+        assert!(result.rays.iter().any(|r| r.metrics.launch_az_deg == Some(90.)));
     }
 
     #[test]

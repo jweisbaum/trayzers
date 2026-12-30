@@ -44,6 +44,7 @@ pub(super) fn normalized(s: &str) -> String {
         .replace("el/m3", "m3")
 }
 
+#[derive(Clone)]
 pub(super) struct Item<K> {
     pub key: K,
     pub label: String,

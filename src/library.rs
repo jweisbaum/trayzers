@@ -5114,6 +5114,9 @@ fn sami3_controls(
             Some(s) => {
                 ui.small(crate::i18n::msg("Last successful run · {0} UTC", &[&s.completed_at.format("%Y-%m-%d %H:%M:%S")]));
                 ui.small(crate::i18n::msg("Model time · {0} UTC", &[&s.valid_at.format("%Y-%m-%d %H:%M:%S")]));
+                if let Some(source) = &s.wam_initial {
+                    ui.small(format!("{} · WAM-IPE {source}", tr("Initial density")));
+                }
                 ui.small(s.sampling_note());
             }
             None => {
@@ -5700,7 +5703,7 @@ impl Library {
                 Ok(i) => {
                     let c = shared.iono.items()[i].clone();
                     self.iono_notice = if generate {
-                        shared.iono.runs.start(&c, shared.indices.as_deref()).err()
+                        shared.iono.runs.start(&c, shared.peaks.wam.as_deref()).err()
                     } else {
                         Some(format!("Saved {}.", c.name))
                     };

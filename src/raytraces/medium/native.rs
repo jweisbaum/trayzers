@@ -90,6 +90,25 @@ impl<'a> Native<'a> {
     }
 }
 
+/// Check the same grid metadata as the solver without loading or sampling
+/// any density values while the verification setup page is open.
+pub(in crate::raytraces) fn supports_volume(source: &Source<'_>) -> bool {
+    let valid = |d: &wamipe::Density| Native::new(&d.heights, &d.levels).is_ok();
+    match source {
+        Source::WamIpe(d) => valid(d),
+        Source::Config(c) if !supports(c) => false,
+        Source::Config(c) => match c.model {
+            ModelType::Sami3 => c.sami3.as_ref().is_some_and(|s| {
+                Native::new(&s.heights, &s.levels).is_ok()
+            }),
+            ModelType::Archive(_) => c.archive.as_ref().is_some_and(|a| valid(&a.density)),
+            ModelType::WamCapture => c.capture.as_ref().is_some_and(|w| valid(&w.density)),
+            // Continuous models generate their geographic volume at run time.
+            _ => true,
+        },
+    }
+}
+
 pub(super) fn wam_density(d: &wamipe::Density, ctl: &Control) -> Result<Volume, String> {
     density_volume(d, Provider::WamIpe, ctl)
 }

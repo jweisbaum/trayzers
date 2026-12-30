@@ -34,7 +34,7 @@ impl Source {
         Self::Builtin(ModelType::EChaim),
     ];
 
-    fn config(self) -> Option<IonoConfig> {
+    pub(super) fn config(self) -> Option<IonoConfig> {
         match self {
             Self::WamIpe => None,
             Self::Saved(slot) => ionomodel::entries()

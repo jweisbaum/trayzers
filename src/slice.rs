@@ -69,7 +69,7 @@ impl HeightRange {
 }
 
 /// Ground data shared by the slice strip and ray reflections.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SoilSource {
     Combined,
     LandSea,
@@ -1924,8 +1924,89 @@ fn draw_axes_and_markers(
     }
 }
 
-/// Draw the slice. `indicator_km` marks a distance picked elsewhere (the pointer
-/// on the map). Returns the distance under the pointer when it is over the slice.
+/// The dock is laid out before the maps. Finish the indicator in the same
+/// frame, once we know whether the pointer hit a visible guide stroke.
+#[derive(Default)]
+pub struct MapIndicator {
+    slice: Option<(Painter, SliceView)>,
+    hit: Option<LatLon>,
+}
+
+impl MapIndicator {
+    pub fn guide(
+        &mut self,
+        painter: &Painter,
+        map: &layers::MapView,
+        pointer: Option<Pos2>,
+        shapes: impl IntoIterator<Item = Shape>,
+    ) {
+        let pointer = pointer.filter(|&p| {
+            self.slice.is_some() && map.square().contains(p) && map.unproject(p).is_some()
+        });
+        let hover = Hover::new(pointer);
+        let mut nearest = f32::INFINITY;
+        painter.extend(shapes.into_iter().inspect(|shape| {
+            let Some(pos) = pointer else { return };
+            let mut check = |a: Pos2, b: Pos2, width: f32| {
+                if let Some(t) = hover.segment(a, b, width * 0.5) {
+                    let point = a.lerp(b, t);
+                    let distance = point.distance_sq(pos);
+                    if distance < nearest {
+                        self.hit = map.unproject(point).or_else(|| map.unproject(pos));
+                        nearest = distance;
+                    }
+                }
+            };
+            match shape {
+                Shape::LineSegment { points, stroke } => check(points[0], points[1], stroke.width),
+                Shape::Path(path) => {
+                    for pair in path.points.windows(2) {
+                        check(pair[0], pair[1], path.stroke.width);
+                    }
+                }
+                _ => {}
+            }
+        }));
+    }
+
+    pub fn paint(self, data: &SliceData, style: &Style) {
+        let (Some((painter, view)), Some(hit)) = (self.slice, self.hit) else {
+            return;
+        };
+        let d = angular_distance(data.center, hit) * EARTH_RADIUS_KM;
+        let off = (bearing(data.center, hit) - data.az_deg).to_radians();
+        let d =
+            if d > 1e-6 && data.max_km > std::f64::consts::PI * EARTH_RADIUS_KM && off.cos() < 0. {
+                std::f64::consts::TAU * EARTH_RADIUS_KM - d
+            } else {
+                d
+            };
+        let d = d.min(data.max_km);
+        let i = (d / data.max_km * (data.sample_km.len() - 1) as f64).round() as usize;
+        let g = data.ground_km[i.min(data.ground_km.len() - 1)];
+        let painter = &painter;
+        let small = &style.small_font;
+        let h_max_km = view.h_max_km;
+        let gp = view.to_screen(d, g);
+        let cyan = Color32::from_rgb(80, 220, 255);
+        painter.line_segment(
+            [gp, view.to_screen(d, h_max_km)],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(80, 220, 255, 150)),
+        );
+        painter.circle_filled(gp, 4.0, cyan);
+        painter.circle_stroke(gp, 4.0, Stroke::new(1.0, Color32::BLACK));
+        layers::label(
+            painter,
+            gp + view.up(d) * 10.0 + Vec2::new(6.0, 0.0),
+            Align2::LEFT_CENTER,
+            &format!("map pointer {d:.0} km"),
+            small,
+            cyan,
+        );
+    }
+}
+
+/// Draw the slice and return the distance under the pointer when it is over the slice.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     painter: &Painter,
@@ -1934,7 +2015,7 @@ pub fn draw(
     curved: bool,
     style: &Style,
     hover: &mut Hover,
-    indicator_km: Option<f64>,
+    indicator: Option<&mut MapIndicator>,
     layer_views: &[crate::modelview::LayerView],
     mirror_hops: &[&crate::modelview::MirrorHops],
     traces: &[&crate::raytraces::Layer],
@@ -2047,32 +2128,6 @@ pub fn draw(
     if profile {
         draw_axes_and_markers(painter, &view, data, small, &mut labels, hover);
     }
-    let ground_at = |d: f64| {
-        let i = ((d / data.max_km) * (data.sample_km.len() - 1) as f64).round() as usize;
-        data.ground_km[i.min(data.ground_km.len() - 1)]
-    };
-
-    // Indicator for the pointer on the map: where along this path it sits.
-    if let Some(d) = indicator_km.filter(|d| (0.0..=data.max_km).contains(d)) {
-        let g = ground_at(d);
-        let gp = view.to_screen(d, g);
-        let cyan = Color32::from_rgb(80, 220, 255);
-        painter.line_segment(
-            [gp, view.to_screen(d, h_max_km)],
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(80, 220, 255, 150)),
-        );
-        painter.circle_filled(gp, 4.0, cyan);
-        painter.circle_stroke(gp, 4.0, Stroke::new(1.0, Color32::BLACK));
-        layers::label(
-            painter,
-            gp + view.up(d) * 10.0 + Vec2::new(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            &format!("map pointer {d:.0} km"),
-            small,
-            cyan,
-        );
-    }
-
     // A rotated ray can be far from the reference plane under the cursor.
     // Link the map to the actual along-path sample and mark its projection.
     let at = if let Some((_, p)) = picked.filter(|_| view.camera.is_some()) {
@@ -2094,8 +2149,8 @@ pub fn draw(
 
     // Hover readout.
     if let Some((d, h)) = at {
-        let g = ground_at(d);
         let i = (d / data.max_km * (data.sample_km.len() - 1) as f64).round() as usize;
+        let g = data.ground_km[i.min(data.ground_km.len() - 1)];
         let p = destination(data.center, data.az_deg, d / EARTH_RADIUS_KM);
         hover.details.push(format!(
                 "{d:.1} km from A · {h:.2} km above A’s ground\n{} {:+.0} m relative to A\n{}°, {}° · {}",
@@ -2118,12 +2173,115 @@ pub fn draw(
         &mut labels,
         &style.label_font,
     );
+    if let Some(indicator) = indicator {
+        indicator.slice = Some((painter.clone(), view));
+    }
     at.map(|(d, _)| d)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_pointer_requires_a_visible_slice_stroke_this_frame() {
+        use layers::{Alt, MapView};
+        let ctx = egui::Context::default();
+        let center = LatLon::new(0., 0.);
+        let origin = Pos2::new(300., 300.);
+        let view = MapView {
+            center_px: origin,
+            radius_px: 300.,
+            proj: AzEq::new(center),
+            max_c: std::f64::consts::PI,
+            top_az_deg: 0.,
+            rim_label_offset: 0.,
+            alt: None,
+        };
+        let stroke = Stroke::new(2.5, Color32::WHITE);
+        let check = |map: &MapView, pos: Pos2, shapes: &[Shape], long: bool| {
+            let data = trace_axes(crate::raytraces::Section {
+                center,
+                az_deg: if long { 270. } else { 90. },
+                max_km: if long { 330_f64 } else { 90_f64 }.to_radians() * EARTH_RADIUS_KM,
+            });
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 900.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = ui.painter();
+                    let rect = Rect::from_min_max(Pos2::new(10., 610.), Pos2::new(790., 880.));
+                    let mut marker = MapIndicator::default();
+                    let style = Style::default();
+                    draw(
+                        painter,
+                        rect,
+                        &data,
+                        false,
+                        &style,
+                        &mut Hover::new(None),
+                        Some(&mut marker),
+                        &[],
+                        &[],
+                        &[],
+                        ColorBy::Layer,
+                        None,
+                        None,
+                        SliceTransform::default(),
+                    );
+                    marker.guide(painter, map, Some(pos), shapes.iter().cloned());
+                    marker.paint(&data, &style);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with("map pointer ") => {
+                    Some(t.galley.text().to_owned())
+                }
+                _ => None,
+            })
+        };
+        let line = [Shape::line_segment([origin, Pos2::new(450., 300.)], stroke)];
+        let hit = Pos2::new(390., 300.);
+        assert!(check(&view, hit, &line, false).is_some());
+        assert_eq!(check(&view, Pos2::new(300., 390.), &line, false), None);
+        assert_eq!(check(&view, hit + Vec2::new(0., 2.), &line, false), None);
+        assert_eq!(check(&view, Pos2::new(460., 300.), &line, false), None);
+        let return_leg = Shape::dashed_line(
+            &[Pos2::new(600., 300.), Pos2::new(350., 300.)],
+            stroke,
+            6.,
+            4.,
+        );
+        assert!(check(&view, Pos2::new(397., 300.), &return_leg, true)
+            .is_some_and(|text| text.starts_with("map pointer 33")));
+        assert_eq!(check(&view, Pos2::new(392., 300.), &return_leg, true), None);
+        let mercator = MapView {
+            alt: Some(Alt::Mercator {
+                lon0: 0.,
+                y0: 0.,
+                world_px: 600.,
+            }),
+            max_c: f64::INFINITY,
+            ..view
+        };
+        let arc = [LatLon::new(0., 170.), LatLon::new(0., -170.)];
+        let path: Vec<_> = layers::path_shapes(&mercator, &arc, stroke, 1.).collect();
+        assert_eq!(check(&mercator, origin, &path, true), None);
+        assert!(check(&mercator, Pos2::new(595., 300.), &path, true).is_some());
+        let globe = MapView {
+            alt: Some(Alt::Globe {
+                center,
+                radius_px: 300.,
+            }),
+            max_c: std::f64::consts::FRAC_PI_2,
+            ..view
+        };
+        let hidden: Vec<_> = layers::path_shapes(&globe, &arc, stroke, 1.).collect();
+        assert_eq!(check(&globe, origin, &hidden, true), None);
+    }
 
     #[test]
     fn crossings_find_multiples() {

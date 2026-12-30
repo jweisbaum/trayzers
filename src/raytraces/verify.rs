@@ -6,7 +6,6 @@ mod filters;
 mod history;
 mod page;
 mod results_map;
-use fan::Azimuths;
 use filters::LinkFilters;
 pub use filters::LocationSources;
 
@@ -18,7 +17,6 @@ use hf_raytracers::{
     Control, FrequencyBatch, Geometry, Medium, Method, Search, Service, Settings, Station,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
     mpsc, Arc,
@@ -27,6 +25,7 @@ use std::time::{Duration, Instant};
 
 const HOPS: usize = 3;
 const MISS_KM: f64 = 10.;
+const STEP_KM: f64 = 40.;
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(into = "u8", from = "u8")]
@@ -125,22 +124,27 @@ struct Batch {
 }
 
 fn batches(data: &Data) -> Vec<Batch> {
-    let mut by_source = BTreeMap::new();
-    for (id, r) in data.routes.iter().enumerate() {
-        by_source
-            .entry((r.from, r.hz))
-            .or_insert_with(Vec::new)
-            .push(id);
-    }
     let mut jobs = Vec::new();
-    for ((from, hz), mut ids) in by_source {
-        let at = from.geo();
-        ids.sort_by_cached_key(|&i| (at.bearing(data.routes[i].to.geo()) * 1e6) as i64);
-        jobs.push(Batch {
-            tx: Station::at(at),
-            hz,
-            routes: ids,
-        });
+    let mut scheduled = vec![false; data.routes.len()];
+    // Rows are in transmission order, then bearing order. Identical listener
+    // sets and co-located calls can share routes, but still score separately.
+    for rows in data
+        .rows
+        .chunk_by(|a, b| (a.band, a.slot, a.tx) == (b.band, b.slot, b.tx))
+    {
+        let routes: Vec<_> = rows
+            .iter()
+            .map(|r| r.route)
+            .filter(|&id| !std::mem::replace(&mut scheduled[id], true))
+            .collect();
+        if let Some(&id) = routes.first() {
+            let r = &data.routes[id];
+            jobs.push(Batch {
+                tx: Station::at(r.from.geo()),
+                hz: r.hz,
+                routes,
+            });
+        }
     }
     jobs.sort_by_key(|b| std::cmp::Reverse(b.routes.len()));
     jobs
@@ -150,7 +154,6 @@ fn predict(
     field: &dyn Medium,
     method: Method,
     geometry: Geometry,
-    azimuths: Azimuths,
     profile: &Profile,
     data: &Data,
     jobs: &[Batch],
@@ -174,7 +177,7 @@ fn predict(
         mhz: b.hz as f64 / 1e6,
         max_hops: HOPS,
         paths: false,
-        step_km: 40.,
+        step_km: STEP_KM,
         tolerance: 1e-4,
         max_legs: 48,
         branch_floor: 1e-6,
@@ -187,13 +190,9 @@ fn predict(
             .collect::<Vec<_>>()
     };
     let mut wave = rayon::current_num_threads().clamp(4, 16) * 4;
-    // Keep high-resolution fan batches within the usual working set.
-    if let Azimuths::Fixed(step) = azimuths {
-        let max_radials = if step == 0 {
-            jobs.first().map_or(1, |b| b.routes.len())
-        } else {
-            360_usize.div_ceil(usize::from(step))
-        };
+    // At most one radial per distinct listener, even on the busiest band.
+    if super::uses_fan(method) {
+        let max_radials = jobs.first().map_or(1, |b| b.routes.len());
         wave = wave.min((4096 / max_radials).max(1));
     }
     for group in jobs.chunks(wave) {
@@ -210,7 +209,7 @@ fn predict(
                 .zip(&engines)
                 .map(|(b, e)| (e, &b.tx, targets(b)))
                 .collect::<Vec<_>>();
-            let rows = fan::sweeps(&sweep, &stations, azimuths, ctl)?;
+            let rows = fan::sweeps(&sweep, &stations, ctl)?;
             done.fetch_add(rows.iter().map(Vec::len).sum(), Relaxed);
             rows
         } else {
@@ -222,7 +221,7 @@ fn predict(
                     let engine = shared.engine(settings(b)).map_err(|e| e.to_string())?;
                     let targets = targets(b);
                     let rows = if super::uses_fan(method) {
-                        fan::external(&engine, &b.tx, &targets, azimuths, ctl)?
+                        fan::external(&engine, &b.tx, &targets, ctl)?
                     } else if method == Method::J {
                         let stations: Vec<_> = targets.into_iter().map(Station::at).collect();
                         engine
@@ -299,7 +298,6 @@ struct Request {
     filters: LinkFilters,
     window: std::ops::Range<i64>,
     scenarios: Vec<Scenario>,
-    azimuths: Azimuths,
     ground: Ground,
     bands: Selection,
     methods: Vec<Method>,
@@ -393,7 +391,6 @@ impl Request {
                         &field,
                         method,
                         geometry,
-                        self.azimuths,
                         &self.profile,
                         &data,
                         &jobs,
@@ -478,8 +475,6 @@ pub struct Page {
     bands: Selection,
     slots: u8,
     models: std::collections::HashSet<String>,
-    adaptive: bool,
-    increment: u8,
     model_filter: Option<usize>,
     algorithm_filter: Option<String>,
     map: results_map::ReceiverMap,
@@ -503,13 +498,11 @@ impl Default for Page {
             filters: Default::default(),
             result_filters: Default::default(),
             filtered: None,
-            methods: Method::ALL.map(|m| m == Method::C),
+            methods: Method::ALL.map(|m| m == super::DEFAULT_METHOD),
             external: Vec::new(),
             bands: BANDS.map(|(id, _)| id == 14),
             slots: data::MAX_SLOTS,
             models: ["default-iri-2026".into()].into(),
-            adaptive: true,
-            increment: 6,
             model_filter: None,
             algorithm_filter: None,
             map: Default::default(),
@@ -529,13 +522,6 @@ impl Default for Page {
 }
 
 impl Page {
-    fn azimuths(&self) -> Azimuths {
-        if self.adaptive {
-            Azimuths::Adaptive
-        } else {
-            Azimuths::Fixed(self.increment)
-        }
-    }
     pub fn start(&mut self, scenarios: Vec<Scenario>, ground: Ground, now: DateTime<Utc>) {
         if self.active.is_some() || scenarios.is_empty() {
             return;
@@ -559,18 +545,9 @@ impl Page {
                 )
             })
             .collect();
-        let azimuths = self.azimuths();
-        let mut description = match azimuths {
-            Azimuths::Adaptive => crate::i18n::tr("Adaptive azimuths").into(),
-            Azimuths::Fixed(0) => crate::i18n::tr("Exact listener bearings").into(),
-            Azimuths::Fixed(step) => format!("{} · {step}°", crate::i18n::tr("Fixed increment")),
-        };
-        if filters != LinkFilters::default() {
-            description.push_str(&format!("     {}", filters.summary()));
-        }
         let info = RunInfo {
             started_ms: now.timestamp_millis(),
-            description,
+            description: filters.summary(),
             models,
             methods: methods.iter().copied().map(method_name).collect(),
             bands: self.bands,
@@ -582,7 +559,6 @@ impl Page {
             filters,
             window: data::window(now.timestamp(), self.slots),
             scenarios,
-            azimuths,
             ground,
             bands: self.bands,
             methods,
@@ -792,6 +768,11 @@ impl Page {
 mod tests {
     use super::*;
     #[test]
+    fn new_verification_selects_only_k() {
+        assert_eq!(Page::default().chosen(), [Method::K]);
+    }
+
+    #[test]
     fn each_report_has_one_vote_and_nothing_is_fitted() {
         let data = data::sample();
         let mut answers = vec![Prediction::default(); data.routes.len()];
@@ -827,7 +808,6 @@ mod tests {
                 &field,
                 method,
                 Geometry::Sweep,
-                Azimuths::Adaptive,
                 &profile,
                 &data,
                 &jobs,
@@ -843,7 +823,6 @@ mod tests {
             &field,
             Method::C,
             Geometry::Sweep,
-            Azimuths::Adaptive,
             &profile,
             &data,
             &jobs,
@@ -875,7 +854,6 @@ mod tests {
             filters: LinkFilters::default(),
             window: data.start..data.end,
             scenarios: scenarios(time),
-            azimuths: Azimuths::Fixed(45),
             ground: Ground::test_land_sea(),
             bands: data.selected,
             methods: vec![Method::A, Method::C],
@@ -925,7 +903,6 @@ mod tests {
             filters: LinkFilters::default(),
             window: data::window(now.timestamp(), 2),
             scenarios: scenarios(now),
-            azimuths: Azimuths::Fixed(30),
             ground: Ground::test_land_sea(),
             bands: BANDS.map(|(id, _)| id == band),
             methods: vec![Method::C],

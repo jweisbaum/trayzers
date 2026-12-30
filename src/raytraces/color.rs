@@ -15,7 +15,7 @@ pub enum ColorBy {
 }
 
 impl ColorBy {
-    pub(super) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Layer,
         Self::Signal,
         Self::Loss,
@@ -25,7 +25,7 @@ impl ColorBy {
         Self::Hop,
     ];
 
-    pub(super) fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Layer => "Layer",
             Self::Signal => "Signal strength",
@@ -37,7 +37,7 @@ impl ColorBy {
         }
     }
 
-    pub(super) fn hint(self) -> &'static str {
+    pub(crate) fn hint(self) -> &'static str {
         match self {
             Self::Layer => "Use a different color for each raytrace layer.",
             Self::Signal => "Estimated received power in dBm at the selected transmit power. Yellow is stronger.",
@@ -49,7 +49,7 @@ impl ColorBy {
         }
     }
 
-    fn value(self, m: &RayMetrics) -> Option<f64> {
+    pub(crate) fn value(self, m: &RayMetrics) -> Option<f64> {
         match self {
             Self::Layer => None,
             Self::Signal => m.signal_dbm,
@@ -128,6 +128,7 @@ const RAMP: [Color32; 4] = [
 ];
 const MISSING: Color32 = Color32::from_gray(158);
 
+#[derive(Clone, Copy)]
 pub struct RayScale {
     pub by: ColorBy,
     range: Option<(f64, f64)>,
@@ -277,6 +278,7 @@ mod tests {
             delay_ms: Some(15.),
             elevation_deg: 35.,
             hop: 2,
+            ..Default::default()
         };
         let strong = RayMetrics {
             signal_dbm: Some(-81.),
@@ -285,6 +287,7 @@ mod tests {
             delay_ms: Some(7.),
             elevation_deg: 12.,
             hop: 1,
+            ..Default::default()
         };
         let rays = [weak, strong];
         let by_layer = ColorBy::Layer.scale(rays.iter());

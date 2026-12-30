@@ -14,7 +14,7 @@ The 14 forward methods took **24.23 seconds together and 28.61 seconds independe
 
 Each pass covered 9,576 launch directions across the methods, with 15,048 accepted legs counting both modes and reused legs. There were 3,228 landings and 11,820 escapes. G and I required no additional GPU submissions. H still checked the applicability of its approximation. E reused 684 centers and ran compact probes for returning centers. Its readback fell from 3.47 MB to 0.22 MB. O required its own magnetic integration in both runs.
 
-**Keep single-pass projection as the default.** Compact mode cut readback by 79% relative to the shared plots, but the extra GPU work pushed the second pass to 40.36 seconds. Set `HF_MAP_COMPACT=1` to try compact projection in the app. The benchmark uses `MAP_ROUTES=1` for the same engine setting.
+**Keep single-pass projection as the default.** Compact mode cut readback by 79% relative to the shared plots, but the extra GPU work pushed the second pass to 40.36 seconds. The benchmark supports compact projection with `MAP_ROUTES=1`. The app keeps full 3D trajectories for graphs and export.
 
 [Route comparisons](sky-bench/follow-up/routes.csv) matched every landing, mode, group distance, apex, arc and route classification in both passes. The maximum difference in absolute peak displacement was 0.34 metres or less. All six forward passes completed with zero CPU legs, backend failures, numerical stops or range limits.
 

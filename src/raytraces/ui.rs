@@ -11,6 +11,17 @@ use egui::{Color32, ComboBox, DragValue, Ui};
 use hf_raytracers::PathPolicy;
 use std::sync::Arc;
 
+pub(crate) fn azimuth_range_ui(ui: &mut Ui, span: &mut f64) -> egui::Response {
+    ui.add(
+        egui::Slider::new(span, 0.0..=90.0)
+            .step_by(0.5)
+            .prefix("±")
+            .suffix("°")
+            .text(tr("Azimuth range")),
+    )
+    .on_hover_text(tr("Spans apply to each side of the slice bearing."))
+}
+
 /// A single layer swatch only applies when rays use their layer color.
 pub fn swatch(ui: &mut Ui, color: Color32, by: ColorBy) {
     if by != ColorBy::Layer {
@@ -86,7 +97,7 @@ impl State {
     ) -> Option<Request> {
         let submit = std::mem::take(&mut self.queued_submit);
         self.report_ui(ui, section, has_target && !tx_is_a);
-        if !self.runs.is_empty() || self.editor.is_some() {
+        if !self.runs.is_empty() || self.editor.is_some() || self.raster_slices.enabled() {
             ui.horizontal(|ui| {
                 ui.label(tr("Color rays by"));
                 ComboBox::from_id_salt("ray_color")
@@ -105,13 +116,14 @@ impl State {
         }
         if self.editor.is_none() {
             if !ui
-                .button(tr("+ Add raytrace…"))
+                .button(tr("New raytrace slice"))
                 .on_hover_text(tr("Trace A–P in the slice. Each run adds a separate layer."))
                 .clicked()
             {
                 return None;
             }
             let mut editor = Editor::default();
+            editor.options.fan_azimuths.half_deg = self.raster_slices.span_deg();
             if let Some(s) = &self.link {
                 editor.options.mode = RunMode::Homing;
                 editor.set_link(Some(s));
@@ -190,10 +202,12 @@ impl State {
             });
             let o = &mut draft.options;
             let previous_mode = o.mode();
-            let before = (o.ensemble, o.method, o.off_gc);
+            let before = (o.ensemble, o.method, o.off_gc, o.fan_azimuths);
             o.picker(ui, false);
             o.slice_route_ui(ui);
-            if (o.ensemble, o.method, o.off_gc) != before || o.mode() != previous_mode {
+            if (o.ensemble, o.method, o.off_gc, o.fan_azimuths) != before
+                || o.mode() != previous_mode
+            {
                 self.error = None;
             }
             if (o.mode() == RunMode::Fan) != (previous_mode == RunMode::Fan) {
@@ -290,7 +304,7 @@ impl State {
     pub fn runs_ui(&mut self, ui: &mut Ui, section: Section) {
         let mut remove = None;
         for run in &mut self.runs {
-            let current = run.section == section;
+            let current = run.section.same_path(section);
             let ensemble = run.options.ensemble;
             let id = run.id;
             ui.push_id(("section_run", id), |ui| {
@@ -392,6 +406,7 @@ impl State {
         }
         if let Some(id) = remove {
             self.runs.retain(|r| r.id != id);
+            self.revision += 1;
         }
     }
 }
@@ -437,11 +452,26 @@ impl Options {
             return;
         }
         let homing = self.is_homing();
-        ui.small(if homing {
-            tr("The slice shows 3D paths projected onto the great circle.")
+        if homing {
+            ui.small(tr("The slice shows 3D paths projected onto the great circle."));
         } else {
-            tr("Fans launch along the slice bearing. The slice shows projected 3D paths.")
-        });
+            let angles = &mut self.fan_azimuths;
+            azimuth_range_ui(ui, &mut angles.half_deg);
+            if angles.half_deg > 0. {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(tr("Azimuth step"));
+                    ui.add(
+                        DragValue::new(&mut angles.step_deg)
+                            .range(0.5..=90.)
+                            .speed(0.5)
+                            .suffix("°"),
+                    );
+                    if let Some(n) = angles.side_count() {
+                        ui.small(crate::i18n::msg("{0} launch bearings", &[&(2 * n + 1)]));
+                    }
+                });
+            }
+        }
         let route = &mut self.off_gc;
         ui.horizontal(|ui| {
             ui.label(tr("Cross-track threshold"));
@@ -904,7 +934,7 @@ impl State {
         };
         let mut open = true;
         let mut selection = None;
-        let current = run.section == section && run.from_b == from_b;
+        let current = run.section.same_path(section) && run.from_b == from_b;
         let method = if run.options.ensemble {
             self.report_method
         } else {

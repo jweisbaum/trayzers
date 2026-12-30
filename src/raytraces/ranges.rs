@@ -67,19 +67,19 @@ impl Settings {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Report {
     pub samples: Vec<Sample>,
     pub best_index: usize,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Sample {
     pub mhz: f64,
     pub link: Result<Link, String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Link {
     pub snr_db: f64,
     pub reliability: f64,

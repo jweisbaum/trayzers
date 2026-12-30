@@ -1,6 +1,7 @@
 //! Freeze native archive, WAM-IPE and SAMI3 grids once per run. Continuous models
 //! supply either a whole great circle or a geographic volume.
 mod native;
+pub(super) use native::supports_volume;
 use native::{sami_density, wam_density};
 
 use super::{Ground, Input, Section, SoilSource, Source};
@@ -1201,6 +1202,7 @@ mod tests {
             values: vec![350_000.; 4],
         };
         c.sami3 = Some(Arc::new(ionomodel::sami3::Snapshot {
+            wam_initial: None,
             used: Default::default(),
             field_steps: [0; 3],
             profile_backend: Default::default(),

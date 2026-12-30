@@ -3,7 +3,7 @@ use super::{
     layer_picker::{self, Item},
     raster_algebra::Operation,
     raster_picker::{self, Choice},
-    slice_picker, Raster, TrayzersApp,
+    map_rays, slice_picker, Raster, TrayzersApp,
 };
 use crate::i18n::tr;
 use egui::{Align, Color32, Context, Id, Key, Modifiers, Response, Ui};
@@ -24,6 +24,7 @@ const MAP_GROUPS: &[&str] = &[
     "Propagation",
     "Realtime propagation",
     RASTERS,
+    "Rays",
 ];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -31,6 +32,7 @@ pub(super) enum Target {
     Control(&'static str, &'static str),
     Raster(Choice),
     Slice(slice_picker::Layer),
+    Ray(map_rays::Key),
 }
 
 impl Target {
@@ -40,6 +42,7 @@ impl Target {
             Self::Raster(Choice::Algebra(_)) => "Raster Algebra",
             Self::Raster(_) => RASTERS,
             Self::Slice(_) => SLICE,
+            Self::Ray(_) => "Rays",
         }
     }
 
@@ -221,6 +224,7 @@ fn controls() -> Vec<Item<Target>> {
             SETTINGS => "preferences global version",
             "Location search" => "city country coordinates place",
             RASTERS => "raster map dataset",
+            "Rays" => "raytrace ray tracer map paths 2D 2.5D 3D color rays by",
             "Timeseries" => "space weather charts",
             _ => "",
         };
@@ -315,6 +319,7 @@ impl TrayzersApp {
                     )
                 }),
         );
+        rows.extend(self.map_rays.searchable());
         rows.extend(self.searchable_slice_layers());
         rows
     }
@@ -326,6 +331,7 @@ impl TrayzersApp {
             self.find.focus = true;
         }
         if self.library.open
+            || self.graphs.open
             || self.job_log.open
             || self.settings_open
             || self.live_verify.open
@@ -354,6 +360,7 @@ impl TrayzersApp {
                 other => other,
             };
             self.settings_open = target.section() == SETTINGS;
+            self.graphs.open = false;
             self.job_log.open = false;
             self.live_verify.open = false;
             self.library.open = false;
@@ -660,6 +667,34 @@ pub(super) fn check(ui: &mut Ui, value: &mut bool, name: &str) -> Response {
     ui.checkbox(value, tr(name)).reveal(name)
 }
 
+pub(super) fn group_header(name: &'static str, top: bool) -> egui::CollapsingHeader<'static> {
+    let text = egui::RichText::new(tr(name));
+    let title = if top { text.strong().size(15.) } else { text };
+    egui::CollapsingHeader::new(title).id_salt(name)
+}
+
+pub(super) fn slice_group(
+    ui: &mut Ui,
+    has_b: bool,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui),
+) {
+    if has_b {
+        group(ui, "Slice", true, default_open, body);
+        return;
+    }
+    // Keep the user's expansion state for when a station is selected again.
+    let header = group_header("Slice", true)
+        .id_salt("slice_without_station_b")
+        .enabled(false)
+        .show(ui, |_| {})
+        .header_response
+        .on_disabled_hover_text(tr("Station B is not set"));
+    if let Some(jump) = current(ui.ctx()).filter(|j| j.target.inside("Slice")) {
+        highlight(&header, jump);
+    }
+}
+
 pub(super) fn group(
     ui: &mut Ui,
     name: &'static str,
@@ -668,10 +703,7 @@ pub(super) fn group(
     body: impl FnOnce(&mut Ui),
 ) {
     let expanding = current(ui.ctx()).is_some_and(|j| j.visible.is_none() && j.target.inside(name));
-    let text = egui::RichText::new(tr(name));
-    let title = if top { text.strong().size(15.) } else { text };
-    let response = egui::CollapsingHeader::new(title)
-        .id_salt(name)
+    let response = group_header(name, top)
         .default_open(default_open)
         .open(expanding.then_some(true))
         .show(ui, body);
@@ -705,6 +737,7 @@ pub(super) fn unavailable(ui: &mut Ui, name: &str, prerequisite: &str) {
 }
 
 pub(super) enum Picker {
+    Rays,
     Raster,
     Slice,
 }
@@ -717,6 +750,7 @@ pub(super) fn picker_button(kind: Picker, button: &Response) {
         || !matches!(
             (kind, jump.target.as_ref()),
             (Picker::Raster, Target::Raster(_)) | (Picker::Slice, Target::Slice(_))
+                | (Picker::Rays, Target::Ray(_))
         )
     {
         return;
@@ -742,6 +776,14 @@ pub(super) fn raster_row(row: &Response, key: Choice) {
         }
     }
 }
+pub(super) fn ray_row(row: &Response, key: map_rays::Key) {
+    if let Some(jump) = current(&row.ctx) {
+        if jump.opened && matches!(jump.target.as_ref(), Target::Ray(selected) if *selected == key) {
+            highlight(row, jump);
+        }
+    }
+}
+
 pub(super) fn slice_row(row: &Response, key: &slice_picker::Layer) {
     if let Some(jump) = current(&row.ctx) {
         if jump.opened && matches!(jump.target.as_ref(), Target::Slice(selected) if selected == key)
@@ -881,6 +923,42 @@ mod tests {
             assert_eq!(hits[0].key, map);
             assert_eq!(hits[1].key, slice);
         });
+    }
+
+    #[test]
+    fn slice_needs_station_b_even_when_opened_from_search() {
+        let ctx = Context::default();
+        let draw = |has_b, events| {
+            frame(&ctx, events, |ui| {
+                slice_group(ui, has_b, true, |ui| {
+                    assert!(has_b);
+                    ui.label("Show slice view");
+                });
+            })
+        };
+        let settings = |has_b| {
+            draw(has_b, vec![])
+                .iter()
+                .any(|(s, _)| s == "Show slice view")
+        };
+        let header = draw(false, vec![])
+            .into_iter()
+            .find(|(s, _)| s == "Slice")
+            .unwrap()
+            .1;
+        draw(false, click(header, true));
+        draw(false, click(header, false));
+        assert!(!settings(false));
+        navigate(
+            &ctx,
+            Target::Slice(slice_picker::Layer::Raster(Raster::Fof2)),
+        );
+        assert!(!settings(false));
+        let jump = current(&ctx).unwrap();
+        assert!(jump.visible.is_some() && !jump.opened);
+        assert!(settings(true));
+        assert!(!settings(false));
+        assert!(settings(true));
     }
 
     #[test]

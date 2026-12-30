@@ -292,7 +292,7 @@ fn parse(
                 continue;
             }
             grids.entry(from).or_insert_with(|| sender.locator.clone());
-            let first = rows.len();
+            let mut links = Vec::with_capacity(s.rx.len());
             for (&rx, listener) in &s.rx {
                 let Some(to) = listener.point() else { continue };
                 let heard = s.heard.contains_key(&(tx, rx));
@@ -315,24 +315,46 @@ fn parse(
                 {
                     continue;
                 }
-                let route = *cache.entry((from, hz, to)).or_insert_with(|| {
-                    routes.push(Route { from, hz, to });
-                    routes.len() - 1
-                });
-                rows.push(Case {
-                    slot,
-                    band,
-                    tx,
-                    rx,
-                    bearing: from.geo().bearing(to.geo()).rem_euclid(360.) as f32,
-                    km,
-                    heard,
-                    route,
-                });
+                links.push((
+                    to,
+                    Case {
+                        slot,
+                        band,
+                        tx,
+                        rx,
+                        bearing: from.geo().bearing(to.geo()).rem_euclid(360.) as f32,
+                        km,
+                        heard,
+                        route: 0,
+                    },
+                ));
             }
-            rows[first..].sort_unstable_by(|a, b| {
-                a.bearing.total_cmp(&b.bearing).then(a.km.total_cmp(&b.km))
+            if links.is_empty() {
+                continue;
+            }
+            // A bearing can bracket different receivers in different slots.
+            // Reuse a fan only for the same source, carrier and complete set
+            // of eligible listener locations, regardless of who heard it.
+            links.sort_unstable_by(|(p, a), (q, b)| {
+                a.bearing
+                    .total_cmp(&b.bearing)
+                    .then(a.km.total_cmp(&b.km))
+                    .then(p.cmp(q))
             });
+            let mut sites: Vec<_> = links.iter().map(|&(to, _)| to).collect();
+            sites.dedup();
+            let entry = cache.entry((from, hz, sites));
+            let base = *entry.or_insert_with_key(|(_, _, sites)| {
+                let base = routes.len();
+                routes.extend(sites.iter().map(|&to| Route { from, hz, to }));
+                base
+            });
+            for (offset, group) in links.chunk_by_mut(|a, b| a.0 == b.0).enumerate() {
+                for (_, row) in group {
+                    row.route = base + offset;
+                }
+            }
+            rows.extend(links.into_iter().map(|(_, row)| row));
         }
     }
     Ok(Data {
@@ -482,9 +504,41 @@ mod tests {
         assert_eq!((d.stats[ALL].comparisons, d.stats[ALL].heard), (8, 6));
         assert_eq!(d.stats[ALL].stations, 7);
         assert_eq!(d.stats[5].listeners, 3);
-        assert_eq!(d.routes.len(), 6);
+        // A1 and B1 each have two listeners at 120 and just one in
+        // another slot, even though the carrier and transmitter repeat.
+        let jobs = super::super::batches(&d);
+        assert_eq!(
+            jobs.iter().map(|b| b.routes.len()).collect::<Vec<_>>(),
+            [2, 2, 1, 1, 1, 1]
+        );
+        assert_eq!(d.routes.len(), 8);
         assert_eq!(d.excluded, 2);
     }
+    #[test]
+    fn co_located_listeners_share_the_fan_but_keep_their_own_reports() {
+        let raw = "120	7	A1	41	10	RX1	48	2	7040100	JN51aa	JN18aa
+120	7	B1	44	3	RX2	48	2	7040150	JN12aa	JN18aa
+240	7	A1	41	10	RX2	48	2	7040100	JN51aa	JN18aa";
+        let d = parse(
+            raw,
+            [true; ALL],
+            window(720, 5),
+            &LinkFilters::default(),
+            &Control::default(),
+        )
+        .unwrap();
+        let a: Vec<_> = d
+            .rows
+            .iter()
+            .filter(|row| d.calls[row.tx] == "A1")
+            .collect();
+        assert_eq!(a.len(), 3);
+        assert_eq!(a.iter().filter(|row| row.heard).count(), 2);
+        assert!(a.iter().all(|row| row.route == a[0].route));
+        assert_eq!(super::super::batches(&d).len(), 2);
+        assert_eq!(d.routes.len(), 2);
+    }
+
     #[test]
     fn compatible_locators_keep_the_best_fix_and_conflicts_are_excluded() {
         let rows = "120\t7\tA1\t41\t10\tRX1\t48\t2\t7040100\tJN51aa\tJN18aa
@@ -694,6 +748,8 @@ mod tests {
             .unwrap();
             assert_eq!((d.start, d.end), (start, 720));
             assert_eq!(d.rows.len(), usize::from(count));
+            assert_eq!(d.routes.len(), 1);
+            assert_eq!(super::super::batches(&d).len(), 1);
             assert_eq!(d.rows.first().unwrap().slot, 600);
             assert_eq!(d.rows.last().unwrap().slot, start);
         }

@@ -157,6 +157,9 @@ impl Plot {
                             Mode::Scalar,
                             label,
                             RayMetrics {
+                                launch_az_deg: Some(trace.launch.az_deg),
+                                escaped: b.leg.stop == Stop::Escape,
+                                unreported_mode: true,
                                 elevation_deg: el,
                                 hop,
                                 ..RayMetrics::default()
@@ -196,6 +199,12 @@ impl Plot {
             }
         }
         let mut summary = format!("Launches {} · returns in view {returns}", fan.len());
+        if self.volume && o.fan_azimuths.half_deg > 0. {
+            summary.push_str(&format!(
+                " · azimuth {az:.2}° ±{}° · {}° step",
+                o.fan_azimuths.half_deg, o.fan_azimuths.step_deg
+            ));
+        }
         summary.push_str(&format!(" · {near_target} ground returns within {} km of the target", o.miss_km));
         for (count, note) in [
             (filtered, "legs outside the route filter"),
@@ -242,6 +251,8 @@ mod tests {
         let rx = Station::at(tx.at.destination(90., section.max_km));
         let ctl = Control::default();
         let mut o = Options {
+            // This test follows a single scalar branch across two hops.
+            method: Method::C,
             min_deg: 12.,
             max_deg: 12.,
             max_hops: 2,

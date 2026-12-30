@@ -36,8 +36,8 @@ pub fn options() -> Vec<Opt> {
             &DURATIONS.map(|(key, label, _)| (key, label)), "nowcast",
             "Nowcast simulates the last 60 seconds. Choose 1 Hour or 12 Hours for a longer spin-up ending now."),
         Opt::choice("initial", "Initial density", "Ne",
-            &[("iri", "IRI-2026"), ("reference", "SAMI3 reference")], "iri",
-            "IRI-2026 starts with local day and night conditions. The SAMI3 reference starts with the same profile everywhere and can look nearly uniform after a short run."),
+            &[("iri", "IRI-2026"), ("wamipe", "WAM-IPE"), ("reference", "SAMI3 reference")], "iri",
+            "IRI-2026 uses the configured solar flux. WAM-IPE uses the 3D density at the start of the simulation. SAMI3 reference uses the same profile everywhere."),
         Opt::choice("grid", "Solver grid", "NZ × NF × NL", &[
             ("reduced", "Reduced · 64 × 24 × 72"), ("full", "Full · 304 × 124 × 96")], "reduced",
             "Points along the field, field lines and longitudes. The full grid requires several GB of memory and takes much longer."),

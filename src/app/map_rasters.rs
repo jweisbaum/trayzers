@@ -651,12 +651,27 @@ impl TrayzersApp {
     }
 
     pub(super) fn prepare_map_rasters(&mut self, now: DateTime<Utc>) {
-        use Raster::*;
         let requested = self.requested_rasters();
         let is_pair = self.algebra.operation == Some(Operation::Difference);
         self.sync_density_rasters(&requested, is_pair);
-        let clim = self.climatology_grids();
-        let anom = self.anomaly_grids();
+        if let Some((key, sources)) = self.resolve_grids(requested, now, false) {
+            self.map_rasters.replace(key, sources, &self.raster_density);
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Resolve physical values independently of map visibility and display transforms.
+    pub(super) fn graph_grid(&mut self, raster: Raster) -> Option<Grid> {
+        let (_, grids) = self.resolve_grids(vec![raster], Utc::now(), true)?;
+        Some(grids.into_iter().next()??.0)
+    }
+
+    fn resolve_grids(&mut self, requested: Vec<Raster>, now: DateTime<Utc>, graph: bool)
+        -> Option<(Key, Vec<Option<SourceGrid>>)> {
+        use Raster::*;
+        let is_pair = !graph && self.algebra.operation == Some(Operation::Difference);
+        let clim = self.climatology_grids(&requested);
+        let anom = self.anomaly_grids(&requested);
         let mut models = HashMap::new();
         for r in &requested {
             if let Model(k) = r {
@@ -690,8 +705,8 @@ impl TrayzersApp {
             sources: requested.iter().enumerate().map(|(i, &r)| (r, generation(i, r))).collect(),
             gim_index,
         };
-        if self.map_rasters.key == key && !self.map_rasters.dirty {
-            return;
+        if !graph && self.map_rasters.key == key && !self.map_rasters.dirty {
+            return None;
         }
 
         let glotec = feeds.glotec.data();
@@ -714,7 +729,7 @@ impl TrayzersApp {
             Some(match r {
                 Raytrace(output) => {
                     let mut grid = self.ray_maps.grid(output)?;
-                    if self.algebra.operation.is_none() {
+                    if !graph && self.algebra.operation.is_none() {
                         let category = self.map_rasters.appearance(Choice::Layer(Some(r))).category;
                         if let (Some(index), Grid::Polar(_, values)) = (category, &mut grid) {
                             for value in Arc::make_mut(values).iter_mut().filter(|v| v.is_finite())
@@ -785,8 +800,7 @@ impl TrayzersApp {
             })
         };
         let sources = requested.into_iter().enumerate().map(resolve).collect();
-        self.map_rasters.replace(key, sources, &self.raster_density);
-        self.ctx.request_repaint();
+        Some((key, sources))
     }
 }
 

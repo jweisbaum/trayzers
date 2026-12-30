@@ -68,7 +68,7 @@ impl State {
         }
         // Keep the populated, read-only controls visible during a benchmark.
         if self.job.is_none() || (self.profile.is_enabled() && !ui.is_enabled()) {
-            if self.editor.is_none() && ui.button(tr("+ Add raytrace map…")).clicked() {
+            if self.editor.is_none() && ui.button(tr("New raytrace raster")).clicked() {
                 let mut ed = Editor::default();
                 if wam.is_none() {
                     ed.settings.options.source_id = configs
@@ -85,9 +85,9 @@ impl State {
                     let settings = &mut ed.settings;
                     let editing = ed.replace.is_some();
                     ui.strong(if editing {
-                        tr("Edit raytrace map")
+                        tr("Edit raytrace raster")
                     } else {
-                        tr("New raytrace map")
+                        tr("New raytrace raster")
                     });
                     settings.options.picker(ui, true);
                     settings.geometry_ui(ui);

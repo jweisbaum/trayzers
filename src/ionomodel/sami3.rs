@@ -180,7 +180,9 @@ pub fn grid(values: Vec<f32>) -> LatLonGrid {
 
 pub struct Snapshot {
     pub values: Values,
-    /// Numeric inputs resolved from the feed at generation, independent of later updates.
+    /// Valid time and run label of the ipe10 field, independent of later refreshes.
+    pub wam_initial: Option<String>,
+    /// Fixed numeric inputs actually passed to the solver.
     pub used: std::collections::BTreeMap<String, f64>,
     pub valid_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
@@ -306,6 +308,18 @@ impl InitialDensity {
     }
 }
 
+// Sample the native volume directly. WAM-IPE supplies m⁻³, while the
+// solver expects cm⁻³. Keep the reference only outside usable coverage.
+fn wam_density(d: &crate::wamipe::Density, p: Position, reference: f64) -> f64 {
+    let point = LatLon::new(p.latitude_deg, p.longitude_deg);
+    let n = interpolate_height(&d.heights, &d.levels, point, p.altitude_km);
+    if n.is_finite() && n > 0. {
+        n * 1e-6
+    } else {
+        reference
+    }
+}
+
 fn interpolate_height(heights: &[f64], levels: &[LatLonGrid], p: LatLon, h: f64) -> f64 {
     let at = |i: usize| levels[i].sample_profile(p.lat as f32, p.lon as f32) as f64;
     let k = heights.partition_point(|&z| z < h);
@@ -325,7 +339,7 @@ pub fn generate(
     now: DateTime<Utc>,
     progress: &Progress,
 ) -> Result<Snapshot, String> {
-    generate_on(values, now, progress, crate::compute::current())
+    generate_on(values, now, progress, crate::compute::current(), None)
 }
 
 // The Library runs one SAMI3 job at a time. Cache only a successful
@@ -347,6 +361,7 @@ pub fn generate_on(
     now: DateTime<Utc>,
     progress: &Progress,
     backend: crate::compute::ComputeBackend,
+    current_density: Option<Arc<crate::wamipe::Density>>,
 ) -> Result<Snapshot, String> {
     let number = |key: &str| match values[key] {
         Val::Number(n) => n,
@@ -391,12 +406,38 @@ pub fn generate_on(
     };
     let pool = crate::models2::pool();
     progress.checkpoint(0)?;
-    let mut model = if key("initial") == "iri" {
-        let initial = pool.install(|| InitialDensity::iri(start, drivers));
-        progress.checkpoint(0)?;
-        Sami3::from_reference_with_density(config, epoch, drivers, pool, |p, n| initial.at(p, n))
-    } else {
-        Sami3::from_reference(config, epoch, drivers, pool)
+    let mut wam_initial = None;
+    let mut model = match key("initial").as_str() {
+        "iri" => {
+            let initial = pool.install(|| InitialDensity::iri(start, drivers));
+            progress.checkpoint(0)?;
+            Sami3::from_reference_with_density(config, epoch, drivers, pool, |p, n| {
+                initial.at(p, n)
+            })
+        }
+        "wamipe" => {
+            let d = crate::wamipe::initial_density(start, current_density, &progress.cancel)?;
+            progress.checkpoint(0)?;
+            if d.heights.len() < 2
+                || d.heights.len() != d.levels.len()
+                || !d
+                    .levels
+                    .iter()
+                    .any(|g| g.values.iter().any(|&v| v.is_finite() && v > 0.))
+            {
+                return Err("WAM-IPE initial density has no usable profile.".into());
+            }
+            wam_initial = Some(format!(
+                "{} · {} UTC",
+                d.label,
+                d.valid.format("%Y-%m-%d %H:%M")
+            ));
+            Sami3::from_reference_with_density(config, epoch, drivers, pool, |p, n| {
+                wam_density(&d, p, n)
+            })
+        }
+        "reference" => Sami3::from_reference(config, epoch, drivers, pool),
+        _ => return Err("Unknown SAMI3 initial density.".into()),
     }
     .map_err(|e| format!("Could not initialize SAMI3. {e}"))?;
     // Keep the field worker and bounded line workspaces across timesteps.
@@ -475,10 +516,14 @@ pub fn generate_on(
         *WARM.lock().unwrap() = Some((backend, accelerator));
     }
     Ok(Snapshot {
-        used: values.iter().filter_map(|(k,v)| match v {
-            Val::Number(n) => Some((k.clone(), *n)),
-            _ => None,
-        }).collect(),
+        wam_initial,
+        used: values
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Val::Number(n) => Some((k.clone(), *n)),
+                _ => None,
+            })
+            .collect(),
         values,
         valid_at,
         field_steps,
@@ -667,14 +712,15 @@ impl Model for Arc<Snapshot> {
     }
     fn note(&self) -> String {
         format!(
-            "SAMI3 · valid {} UTC · generated {} UTC · {} grid · {} with fixed inputs · {} initial density. {}",
+            "SAMI3 · valid {} UTC · generated {} UTC · {} grid · {} with fixed inputs · {} initial density{}. {}",
             self.valid_at.format("%Y-%m-%d %H:%M:%S"),
             self.completed_at.format("%Y-%m-%d %H:%M:%S"),
             self.values["grid"].as_key(),
             sami3_duration(&self.values)
                 .expect("validated run duration")
                 .0,
-            if self.values["initial"].as_key() == "iri" { "IRI-2026" } else { "SAMI3 reference" },
+            ModelType::Sami3.option("initial").unwrap().show(&self.values["initial"]),
+            self.wam_initial.as_ref().map_or_else(String::new, |s| format!(" ({s})")),
             self.sampling_note()
         )
     }
@@ -685,6 +731,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wam_seed_interpolates_native_grid_and_converts_to_solver_units_once() {
+        let level = |n: f32| LatLonGrid {
+            nlat: 2,
+            nlon: 2,
+            lat0: -90.,
+            lon0: 0.,
+            dlat: 180.,
+            dlon: 180.,
+            values: vec![n, 2. * n, 3. * n, 4. * n],
+        };
+        let volume = crate::wamipe::Density {
+            valid: DateTime::UNIX_EPOCH,
+            label: "test".into(),
+            heights: vec![100., 300., 800.],
+            levels: vec![level(1e10), level(1e11), level(5e10)],
+        };
+        let at = |lon, altitude_km| {
+            wam_density(
+                &volume,
+                Position {
+                    latitude_deg: 0.,
+                    longitude_deg: lon,
+                    altitude_km,
+                },
+                42.,
+            )
+        };
+        assert!((at(0., 300.) - 200_000.).abs() < 1.);
+        assert!((at(-90., 400.) - 225_000.).abs() < 1.);
+        assert_eq!(at(0., 90.), 42.);
+        assert_eq!(at(0., 1000.), 42.);
+    }
+
+    #[test]
+    #[ignore = "downloads the current NOAA ipe10 field and runs SAMI3"]
+    fn live_wam_initialized_nowcast() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let now = Utc::now();
+        let mut values = ModelType::Sami3.defaults();
+        values.insert("initial".into(), Val::Choice("wamipe".into()));
+        let run = Arc::new(
+            generate_on(
+                values,
+                now,
+                &Progress::default(),
+                crate::compute::ComputeBackend::ForceCpu,
+                None,
+            )
+            .unwrap(),
+        );
+        eprintln!("{}", run.note());
+        assert!(run.note().contains("WAM-IPE initial density"));
+        assert!(run.wam_initial.is_some());
+        assert!(run.density(LatLon::new(30., 0.), 300.) > 0.);
+    }
+
+    #[test]
     #[ignore = "runs the SAMI3 field steps and full geographic profile grid"]
     fn forced_cpu_nowcast_uses_cpu_for_both_stages() {
         let now = Utc.with_ymd_and_hms(2026, 12, 21, 16, 0, 0).unwrap();
@@ -693,6 +797,7 @@ mod tests {
             now,
             &Progress::default(),
             crate::compute::ComputeBackend::ForceCpu,
+            None,
         )
         .unwrap();
         eprintln!("{}", run.sampling_note());
@@ -712,6 +817,7 @@ mod tests {
                 at,
                 &Progress::default(),
                 backend,
+                None,
             )
             .unwrap();
             eprintln!("{}", snap.sampling_note());

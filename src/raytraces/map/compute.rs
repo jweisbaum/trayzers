@@ -87,6 +87,7 @@ impl Request {
         let best = settings.best_frequency();
         let methods = o.methods();
         let total = settings.pass_count(freqs.len());
+        let mut paths = Vec::new();
         let mut done = 0;
         let update = |done, task| {
             let mut status = progress.lock().unwrap();
@@ -263,6 +264,9 @@ impl Request {
                     check(ctl)?;
                     match result {
                         Ok(mut frame) => {
+                            if let Some(archive) = frame.paths.take() {
+                                paths.push(archive);
+                            }
                             for cell in &mut frame.cells {
                                 cell.antenna = cell.antenna.and_then(|i| indices.get(i).copied());
                             }
@@ -377,7 +381,10 @@ impl Request {
             o.power_w,
             time.format("%d %b %H:%M")
         );
+        // Failed ensemble members have no corresponding exported method.
+        paths.retain(|a| outputs.iter().any(|(m, _)| *m == a.method));
         Ok(Maps {
+            paths,
             id,
             center: self.center,
             radius_deg: self.radius_deg,

@@ -154,6 +154,7 @@ mod tests {
         let mut c = config(ModelType::Sami3);
         assert!(!supports(&c));
         c.sami3 = Some(Arc::new(sami3::Snapshot {
+            wam_initial: None,
             used: Default::default(),
             field_steps: [0; 3],
             profile_backend: Default::default(),

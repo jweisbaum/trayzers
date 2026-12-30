@@ -36,7 +36,11 @@ fn ensemble(mode: RunMode) -> Run {
     }
 }
 
-fn solve_run(mode: RunMode, sites: Sites, progress: &Progress) -> Result<Run, String> {
+pub(in crate::raytraces) fn solve_run(
+    mode: RunMode,
+    sites: Sites,
+    progress: &Progress,
+) -> Result<Run, String> {
     ensemble(mode).solve(&Chapman::default(), DateTime::UNIX_EPOCH, sites, progress)
 }
 
@@ -404,5 +408,25 @@ fn both_homing_modes_constrain_the_actual_transmitter_elevation() {
             assert_eq!(layer.report.as_ref().unwrap().samples.len(), 2);
         }
         assert!(solve(12.5, 13.).is_err());
+    }
+}
+
+impl crate::raytraces::State {
+    pub(crate) fn test_slice_rays() -> Self {
+        let mut run = ensemble(RunMode::Fan);
+        run.options.ensemble = false;
+        run.options.method = Method::C;
+        run.options.off_gc.policy = PathPolicy::GreatCircleOnly;
+        let mut state = Self::default();
+        state.install(
+            run.solve(
+                &Chapman::default(),
+                DateTime::UNIX_EPOCH,
+                Sites::default(),
+                &Progress::default(),
+            )
+            .unwrap(),
+        );
+        state
     }
 }

@@ -2,6 +2,7 @@
 //! individual arrivals until the arc, route and TX horizon have been applied.
 use super::super::{build_engine, GpuBatches};
 use super::failure::{FanRanges, Reason};
+use super::paths::{Archive, Recorder, Source};
 use super::{uses_fan, Profile, Settings};
 use hf_raytracers::{
     plasma_ratio, special::UniformFold, AdaptiveSurvey, ArcProjection, Contribution, Control,
@@ -52,6 +53,8 @@ impl Cell {
 
 #[derive(Default)]
 pub(super) struct Frame {
+    pub paths: Option<Archive>,
+    pub recorder: Option<Recorder>,
     pub cells: Vec<Cell>,
     pub ground: Vec<f32>,
     pub sky: Vec<f32>,
@@ -234,26 +237,19 @@ pub(super) fn trace_group<'a>(
                 2 * o.max_hops
             },
             branch_floor: o.branch_floor,
-            // Endpoint searches measure displacement internally. Free 3D fans
-            // need intermediate coordinates to distinguish bowed routes.
-            paths: fan && cfg.geometry == Geometry::Volume,
+            // Request complete paths for fan launches AND verified endpoints.
+            paths: true,
             ..Default::default()
         },
         group,
         profile.backend,
     )?;
-    // Returning rays need a second dispatch to measure deviation on the
-    // device. Single-pass projection was faster on the reference adapter.
-    // Keep the reduced-readback path available for bandwidth-limited GPUs.
-    let engine = if fan && std::env::var("HF_MAP_COMPACT").as_deref() == Ok("1") {
-        engine.with_map_routes(cfg.off_gc.threshold_km)
-    } else {
-        engine
-    };
+    // Compact map readback omits trajectory samples and cannot be used
+    // for interactive ray maps.
     let mut clear = tx.clone();
     clear.horizon = None;
     let tx = if o.terrain { tx } else { &clear };
-    let mut task = Task {
+    let task = Task {
         profile,
         field,
         engine,
@@ -271,6 +267,9 @@ pub(super) fn trace_group<'a>(
         },
     };
     let mut frame = Frame::empty(n);
+    frame.recorder = Some(
+        Recorder::new(method, mhz, super::super::solve::service(o, None)).map_err(storage_error)?,
+    );
     let mut before_homing = GpuBatches::default();
     let homing = if fan {
         let landings = task.fan(&mut frame);
@@ -282,17 +281,6 @@ pub(super) fn trace_group<'a>(
             frame.gpu_fan = before_homing;
         }
         if cfg.refine {
-            // Homing measures deviations internally. Don't retain all the
-            // 3D integration points after the fan has been projected.
-            if task.engine.settings().paths {
-                let mut settings = task.engine.settings().clone();
-                settings.paths = false;
-                frame.gpu_unresolved += stats.gpu_unresolved;
-                frame.gpu_retries += stats.gpu_retries;
-                frame.gpu_connections += stats.gpu_connections;
-                task.engine = build_engine(field, settings, group, profile.backend)?;
-                before_homing = GpuBatches::default();
-            }
             task.home(&mut frame, Some(&landings))
         } else {
             Ok(())
@@ -310,7 +298,17 @@ pub(super) fn trace_group<'a>(
     if stats.fermat_batches > 0 || stats.homing_launches > 0 {
         frame.gpu_homing = GpuBatches::from_stats(&stats).since(before_homing);
     }
+    frame.paths = frame
+        .recorder
+        .take()
+        .map(Recorder::finish)
+        .transpose()
+        .map_err(storage_error)?;
     Ok(frame)
+}
+
+fn storage_error(e: std::io::Error) -> String {
+    format!("Could not retain geographic ray paths. {e}")
 }
 
 struct Task<'a> {
@@ -381,18 +379,24 @@ impl Task<'_> {
         let mut filtered = false;
         // Preserve the launch grid even where a vertex is terrain-blocked.
         // The projector checks the horizon at each interpolated look.
-        let settings = self.engine.settings();
+        let volume = self.cfg.geometry == Geometry::Volume;
         let batch_len = self.engine.launch_batch_size();
         let sampling = self.cfg.sampling(grid);
         let tracing = self.profile.raytrace();
+        let mut write_error = None;
         let selected = self
             .engine
             .survey_adaptive_batched(self.clear, grid, &sampling, self.ctl, batch_len, |trace| {
+                if write_error.is_none() {
+                    if let Some(recorder) = &mut frame.recorder {
+                        write_error = recorder.fan(trace, self.tx).err();
+                    }
+                }
                 frame.incomplete |= !trace.complete();
                 let mut seen = HashSet::new();
                 let mut route = Vec::new();
                 for h in &trace.hits {
-                    let (long, class) = if self.cfg.geometry == Geometry::Volume {
+                    let (long, class) = if volume {
                         let (long, deviation) = PathDeviation::measure(
                             self.tx.at,
                             h.at,
@@ -410,7 +414,7 @@ impl Task<'_> {
                     // Match the projector's bearing coordinates. A long path
                     // reaches the receiver from the opposite side of Earth.
                     if long == self.cfg.long_path {
-                        let (bearing, km) = if settings.paths {
+                        let (bearing, km) = if volume {
                             let d = self.tx.at.distance(h.at);
                             (
                                 self.tx.at.bearing(h.at),
@@ -426,7 +430,7 @@ impl Task<'_> {
                     }
                     // Count real bounce events using each sampled ray's own
                     // classification. Projected paths are classified per pixel.
-                    if accepted && (settings.paths || h.surface_km <= 2. * PI * EARTH) {
+                    if accepted && (volume || h.surface_km <= 2. * PI * EARTH) {
                         if let Some(i) = self.index(h.at) {
                             let opposite = long != self.cfg.long_path;
                             if self.cfg.refine {
@@ -438,12 +442,15 @@ impl Task<'_> {
                         }
                     }
                 }
-                if settings.paths {
+                if volume {
                     deviations.push(route);
                 }
             })
             .map_err(|e| e.to_string())?;
         drop(tracing);
+        if let Some(e) = write_error {
+            return Err(storage_error(e));
+        }
         frame.extra_launches = selected.added();
 
         let arc = ArcProjection {
@@ -616,6 +623,16 @@ impl Task<'_> {
                             Reason::Pair
                         };
                     }
+                    if let Some(recorder) = &mut frame.recorder {
+                        for pair in &pairs {
+                            recorder
+                                .endpoint(&pair.lower.hit, self.tx, Source::Lower)
+                                .map_err(storage_error)?;
+                            recorder
+                                .endpoint(&pair.upper.hit, self.tx, Source::Upper)
+                                .map_err(storage_error)?;
+                        }
+                    }
                     let candidates = pairs.iter().map(|pair| {
                         let support = if pair.lower.hit.dbm1(self.clear, None, mhz)
                             >= pair.upper.hit.dbm1(self.clear, None, mhz)
@@ -642,6 +659,13 @@ impl Task<'_> {
                 drop(tracing);
                 for (i, set) in batch.iter().enumerate() {
                     frame.incomplete |= set.limited;
+                    if let Some(recorder) = &mut frame.recorder {
+                        for connection in &set.paths {
+                            recorder
+                                .endpoint(&connection.hit, self.tx, Source::Home)
+                                .map_err(storage_error)?;
+                        }
+                    }
                     let fan = uses_fan(self.engine.settings().method);
                     let in_range = |el: f64| {
                         !fan || (grid.elevations[0]..=grid.elevations[grid.elevations.len() - 1])
@@ -851,7 +875,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a physical compute adapter"]
-    fn gpu_map_sweep_and_rebuilt_volume_refinement() {
+    fn gpu_map_sweep_and_volume_refinement() {
         let mut cfg = Settings::default();
         cfg.options.max_hops = 1;
         let run = |cfg: &Settings, g: &Grid, method| {
@@ -892,6 +916,17 @@ mod tests {
                 }
                 assert!((1..=cfg.sampling(&wide).max_extra).contains(&frame.extra_launches));
                 assert!(frame.cells.iter().any(|c| c.best.is_some()));
+                let legs = frame.paths.as_ref().unwrap().legs();
+                let launches: HashSet<_> = legs
+                    .iter()
+                    .filter(|leg| leg.count >= 2)
+                    .map(|leg| leg.launch)
+                    .collect();
+                assert_eq!(
+                    launches.len(),
+                    wide.bearings * wide.elevations.len() + frame.extra_launches,
+                    "{method:?}"
+                );
             }
         }
         cfg.adaptive_launches = false;
@@ -906,7 +941,7 @@ mod tests {
         };
         let refined = run(&cfg, &sparse, Method::P);
         eprintln!("Map refinement {:?}", refined.gpu_homing);
-        // P traces the sparse fan before homing the gaps with a rebuilt engine.
+        // P traces the sparse fan before homing the gaps with the same engine.
         assert!(refined.gpu_fan.label().is_some());
         assert!(refined.gpu_homing.label().is_some());
         assert!(refined.cells.iter().any(|c| c.best.is_some()));
@@ -1370,6 +1405,19 @@ mod tests {
             cfg.off_gc.policy = PathPolicy::OffGreatCircleOnly;
             let tilted = run(&Tilt, &cfg);
             assert_eq!(tilted.extra_launches > 0, adaptive);
+            let launches: HashSet<_> = tilted
+                .paths
+                .as_ref()
+                .unwrap()
+                .legs()
+                .iter()
+                .filter(|r| r.source == Source::Fan && r.count >= 2)
+                .map(|r| r.launch)
+                .collect();
+            assert_eq!(
+                launches.len(),
+                grid().bearings * grid().elevations.len() + tilted.extra_launches
+            );
             assert!(tilted.cells.iter().any(|c| c.best.is_some()));
             assert!(tilted.ground.iter().all(|v| *v == 0.));
             assert!(tilted.sky.iter().any(|v| *v > 0.));
@@ -1395,6 +1443,50 @@ mod tests {
                         assert_eq!(filtered.no_path_reason() == Reason::Route, c.best.is_some());
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn volume_endpoint_solvers_keep_both_airy_supports_and_stationary_paths() {
+        let mut cfg = Settings::default();
+        cfg.options.max_hops = 1;
+        cfg.options.search_step_deg = 1.;
+        cfg.options.max_seeds = 96;
+        cfg.options.miss_km = 0.5;
+        let g = Grid {
+            columns: 1,
+            ranges: 1,
+            radius_km: 2. * 1238.18115646,
+            ..grid()
+        };
+        for method in [Method::F, Method::J] {
+            let frame = trace(
+                &Chapman::default(),
+                &cfg,
+                method,
+                14.,
+                &g,
+                &tx(0.),
+                &[],
+                false,
+                &Control::default(),
+            )
+            .unwrap();
+            let archive = frame.paths.unwrap();
+            let legs = archive.legs();
+            assert!(!legs.is_empty(), "{method:?} {:?}", frame.cells);
+            assert!(legs
+                .iter()
+                .all(|l| l.count > 1 && l.metrics.delay_ms.is_some()));
+            if method == Method::J {
+                assert!(legs.iter().any(|l| l.source == Source::Lower));
+                assert_eq!(
+                    legs.iter().filter(|l| l.source == Source::Lower).count(),
+                    legs.iter().filter(|l| l.source == Source::Upper).count()
+                );
+            } else {
+                assert!(legs.iter().all(|l| l.source == Source::Home));
             }
         }
     }

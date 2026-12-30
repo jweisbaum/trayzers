@@ -15,6 +15,7 @@ use egui::{Color32, RichText, Ui};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Layer {
     Trace(raytraces::LayerId, Color32),
+    RasterRays(raytraces::map::paths::PathId, Color32),
     Density(density::Source),
     Band(SliceLayer, LayerSource),
     Unavailable,
@@ -27,6 +28,7 @@ impl Layer {
     fn group(&self) -> (&'static str, Color32) {
         match self {
             Self::Trace(..) => ("Raytraces", Color32::from_rgb(94, 210, 218)),
+            Self::RasterRays(..) => ("3D raster rays", Color32::from_rgb(94, 210, 218)),
             Self::Density(_) => ("Electron density", Color32::from_rgb(110, 190, 255)),
             Self::Band(..) | Self::Unavailable => {
                 ("Ionosphere bands and heights", Color32::from_rgb(255, 170, 90))
@@ -85,7 +87,7 @@ fn selectable_layers(
                 egui::Checkbox::new(&mut checked, &item.label),
             )
         };
-        let mut row = if let Layer::Trace(_, color) = choice.layer {
+        let mut row = if let Layer::Trace(_, color) | Layer::RasterRays(_, color) = choice.layer {
             ui.horizontal(|ui| {
                 raytraces::swatch(ui, color, by);
                 checkbox(ui)
@@ -128,6 +130,23 @@ impl TrayzersApp {
     }
 
     pub(super) fn slice_layers_ui(&mut self, ui: &mut Ui, section: Section) {
+        if self.slice_target.is_some() && !self.coincident_stations() {
+            let slices = &mut self.raytraces.raster_slices;
+            slices.sync(&self.ray_maps, section);
+            if slices.has_sources {
+                ui.label(crate::i18n::tr("3D raster rays"));
+                // Commit on release so dragging across a large archive only
+                // starts one projection and keeps the current view in place.
+                let id = ui.make_persistent_id("raster_ray_azimuth_range");
+                let mut span = ui.data_mut(|d| d.remove_temp::<f64>(id))
+                    .unwrap_or_else(|| slices.span_deg());
+                if raytraces::azimuth_range_ui(ui, &mut span).dragged() {
+                    ui.data_mut(|d| d.insert_temp(id, span));
+                } else {
+                    slices.set_span_deg(span);
+                }
+            }
+        }
         let mut items = Vec::new();
         let caption = crate::i18n::tr("Select layers…");
         let button = layer_picker::dropdown(ui, "slice_layers", caption, |ui, popup| {
@@ -161,6 +180,18 @@ impl TrayzersApp {
                 match &layer {
                     Layer::Trace(_, color) => {
                         raytraces::swatch(ui, *color, self.raytraces.color_by)
+                    }
+                    Layer::RasterRays(id, color) => {
+                        raytraces::swatch(ui, *color, self.raytraces.color_by);
+                        let entries = self.raytraces.raster_slices.entries();
+                        if let Some(entry) = entries.iter().find(|r| r.id == *id) {
+                            if entry.loading() && self.slice_open {
+                                ui.spinner();
+                            }
+                            if let Some(error) = entry.error() {
+                                label.push_str(&format!("\n{error}"));
+                            }
+                        }
                     }
                     Layer::Band(row, source) if !source.thickness() => {
                         if let Some(i) =
@@ -204,6 +235,12 @@ impl TrayzersApp {
         match layer {
             Layer::Unavailable => {}
             Layer::Trace(id, _) => self.raytraces.set_enabled(id, on),
+            Layer::RasterRays(id, _) => {
+                self.raytraces.raster_slices.set(id, on);
+                if on {
+                    self.slice_open = true;
+                }
+            }
             Layer::Density(source) => {
                 self.slice_density.enabled = on;
                 if on {
@@ -293,6 +330,10 @@ impl TrayzersApp {
             item.label.clone_from(&trace.name);
             items.push(item);
         }
+        if self.slice_target.is_some() && !self.coincident_stations() {
+            self.raytraces.raster_slices.sync(&self.ray_maps, section);
+            items.extend(raster_ray_choices(&self.raytraces.raster_slices, enabled_only));
+        }
         let entries = ionomodel::entries();
         ionosphere_choices(
             &mut items,
@@ -339,6 +380,20 @@ impl TrayzersApp {
         }
         items
     }
+}
+
+fn raster_ray_choices(
+    slices: &raytraces::map::slices::Slices,
+    enabled_only: bool,
+) -> impl Iterator<Item = Item<Choice>> + '_ {
+    slices.entries().iter().filter(move |e| !enabled_only || e.enabled).map(|e| {
+        let key = Choice::new(Layer::RasterRays(e.id, e.color), e.enabled);
+        let dataset = format!("3D Raytrace, {}", e.solver);
+        let mut item = Item::layer(key, "3D raster rays", &dataset, "MHz", &e.detail)
+            .aliases("3D raster map raytracing", "raytrace", &e.name);
+        item.label.clone_from(&e.name);
+        item
+    })
 }
 
 fn ionosphere_choices(
@@ -426,6 +481,30 @@ mod tests {
         input::{click, key},
         matches,
     };
+
+    #[test]
+    fn raster_rays_can_be_found_and_checked_individually() {
+        let maps = raytraces::map::State::test_geographic_paths();
+        let section = Section {
+            center: maps.graph_paths().next().unwrap().center,
+            az_deg: 30.,
+            max_km: 2000.,
+        };
+        let mut slices = raytraces::map::slices::Slices::default();
+        slices.sync(&maps, section);
+        let items: Vec<_> = raster_ray_choices(&slices, false).collect();
+        assert_eq!(items.len(), 2);
+        let results = matches(&items, "parameter:rays dataset:scalar units:MHz 14");
+        assert_eq!(results.len(), 1);
+        let Layer::RasterRays(id, _) = results[0].key.layer else { unreachable!() };
+        assert_eq!(raster_ray_choices(&slices, true).count(), 0);
+        slices.set(id, true);
+        let chosen: Vec<_> = raster_ray_choices(&slices, true).collect();
+        assert_eq!(chosen.len(), 1);
+        assert!(chosen[0].key.checked && chosen[0].label.contains("30.00°"));
+        slices.set(id, false);
+        assert!(!slices.enabled());
+    }
 
     #[test]
     fn conductivity_only_offers_ecmwf_in_combination_with_soilgrids() {

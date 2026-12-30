@@ -76,6 +76,7 @@ impl Saved {
                     max_km,
                 };
                 let layer = Layer {
+                    utc: None,
                     id: LayerId { run: 1, method },
                     name,
                     color: egui::Color32::from_rgba_premultiplied(

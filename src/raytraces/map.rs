@@ -9,6 +9,8 @@ mod engine;
 mod failure;
 mod metrics;
 mod outputs;
+pub(crate) mod paths;
+pub(crate) mod slices;
 pub use outputs::Output;
 mod radio;
 #[cfg(test)]
@@ -28,7 +30,7 @@ use hf_raytracers::{Control, Geometry, Grid, OffGreatCircle, PathPolicy};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Sweep {
     Off,
     HfBands,
@@ -39,10 +41,12 @@ fn same_hz(a: f64, b: f64) -> bool {
     (a * 1e6).round() == (b * 1e6).round()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Settings {
     options: Options,
+    #[serde(with = "super::transfer::SavedGeometry")]
     geometry: Geometry,
+    #[serde(with = "super::transfer::SavedRoute")]
     off_gc: OffGreatCircle,
     long_path: bool,
     launch_bearings: usize,
@@ -257,7 +261,7 @@ enum Metric {
     Frequency,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Raster {
     metric: Metric,
     #[serde(deserialize_with = "benchmark::values")]
@@ -266,12 +270,18 @@ struct Raster {
     note: String,
 }
 
-struct Maps {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Maps {
+    #[serde(skip)]
+    paths: Vec<paths::Archive>,
+    #[serde(skip)]
     id: u64,
+    #[serde(with = "super::transfer::center")]
     center: LatLon,
     radius_deg: f64,
     settings: Settings,
     caption: String,
+    #[serde(with = "super::transfer::methods")]
     methods: Vec<(Method, Vec<Raster>)>,
     warnings: Vec<String>,
 }
@@ -392,6 +402,7 @@ impl State {
             })
         {
             Ok(worker) => {
+                self.next_id = self.next_id.max(id);
                 self.job = Some(Job {
                     valid,
                     ctl,

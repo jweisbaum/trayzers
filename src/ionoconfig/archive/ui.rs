@@ -1,6 +1,6 @@
-use crate::i18n::tr;
 use super::*;
-use chrono::{Datelike, Timelike};
+use crate::i18n::tr;
+use chrono::Datelike;
 use egui::{ComboBox, Ui};
 use std::collections::BTreeSet;
 
@@ -14,7 +14,7 @@ pub struct Picker {
     source: Option<Source>,
     days: catalog::Days,
     date: Option<NaiveDate>,
-    minute: Option<u32>,
+    valid: Option<DateTime<Utc>>,
     listing: Option<JoinHandle<Result<Listing, String>>>,
     error: Option<String>,
 }
@@ -23,7 +23,7 @@ impl Picker {
     fn refresh(&mut self, source: Source) {
         self.source = Some(source);
         self.date = None;
-        self.minute = None;
+        self.valid = None;
         self.days.clear();
         self.error = None;
         self.listing = Some(std::thread::spawn(move || {
@@ -51,9 +51,19 @@ impl Picker {
         }
     }
 
-    fn date_ui(&mut self, ui: &mut Ui, source: Source) -> Option<Selection> {
-        let first = *self.days.keys().next()?;
-        let last = *self.days.keys().next_back()?;
+    fn date_ui(&mut self, ui: &mut Ui, source: Source) {
+        let Some(&last) = self.days.keys().next_back() else {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr("Date"));
+                ui.add_enabled_ui(false, |ui| {
+                    ComboBox::from_id_salt("pending_date")
+                        .selected_text(tr("Choose date"))
+                        .show_ui(ui, |_| {});
+                });
+            });
+            return;
+        };
+        let first = *self.days.keys().next().unwrap();
         ui.label(crate::i18n::msg("{0} through {1} UTC", &[&first, &last]));
         let prev = self.date;
         ui.horizontal_wrapped(|ui| {
@@ -100,7 +110,7 @@ impl Picker {
                 day = dates[0].day();
             }
             let text = if prev.is_none() && !changed {
-                "Day".to_owned()
+                tr("Day").to_owned()
             } else {
                 format!("{day:02}")
             };
@@ -121,12 +131,11 @@ impl Picker {
                 self.date = Some(last);
             }
         });
-        let date = self.date?;
-        let times = self.days.get(&date)?;
-        if prev != Some(date) {
+        if prev != self.date {
             self.error = None;
-            self.minute = None;
-            if source == Source::Gis && times.is_empty() {
+            self.valid = None;
+            let Some(date) = self.date else { return };
+            if source == Source::Gis && self.days.get(&date).is_some_and(Vec::is_empty) {
                 self.listing = Some(std::thread::spawn(move || {
                     crate::job_log::run(format!("GIS archive times · {date}"), || {
                         catalog::gis_slots(date).map(|s| Listing::Times(date, s))
@@ -134,33 +143,49 @@ impl Picker {
                 }));
             }
         }
-        if times.is_empty() {
-            return None;
-        }
-        let minute = |s: &Selection| s.valid.hour() * 60 + s.valid.minute();
-        let current = |m: Option<u32>| times.iter().find(|t| Some(minute(t)) == m);
+    }
+
+    fn slots(&self) -> &[Selection] {
+        self.date
+            .and_then(|d| self.days.get(&d))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn selected(&self) -> Option<&Selection> {
+        let valid = self.valid?;
+        self.slots().iter().find(|s| s.valid == valid)
+    }
+
+    // Keep this row in place before a date is chosen and during the GIS
+    // availability check. Never infer the desired epoch from the first slot.
+    fn time_ui(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("Valid time"));
-            ComboBox::from_id_salt("time")
-                .selected_text(
-                    current(self.minute)
-                        .map(catalog::time_label)
-                        .unwrap_or_else(|| "Choose UTC time".into()),
-                )
-                .show_ui(ui, |ui| {
-                    for t in times {
-                        ui.selectable_value(
-                            &mut self.minute,
-                            Some(minute(t)),
-                            catalog::time_label(t),
-                        );
-                    }
-                });
-            if let Some(s) = current(self.minute) {
+            let mut valid = self.valid;
+            ui.add_enabled_ui(!self.slots().is_empty(), |ui| {
+                ComboBox::from_id_salt("archive_time")
+                    .width(160.)
+                    .selected_text(
+                        self.selected()
+                            .map(catalog::time_label)
+                            .unwrap_or_else(|| tr("Choose UTC time").to_owned()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for slot in self.slots() {
+                            ui.selectable_value(
+                                &mut valid,
+                                Some(slot.valid),
+                                catalog::time_label(slot),
+                            );
+                        }
+                    });
+            });
+            self.valid = valid;
+            if let Some(s) = self.selected() {
                 ui.small(&s.label);
             }
         });
-        current(self.minute).cloned()
     }
 
     pub fn show(
@@ -178,7 +203,10 @@ impl Picker {
         if let Some(c) = saved {
             if let Some(a) = c.archive.as_ref() {
                 ui.strong(a.description());
-                ui.label(crate::i18n::msg("Original file · {0} MB", &[&format_args!("{:.1}", a.bytes as f64 / 1e6)]));
+                ui.label(crate::i18n::msg(
+                    "Original file · {0} MB",
+                    &[&format_args!("{:.1}", a.bytes as f64 / 1e6)],
+                ));
                 ui.small(&a.origin);
                 if let Ok(dir) = store.archive_path(&c.id) {
                     ui.label(tr("Saved files"));
@@ -187,7 +215,9 @@ impl Picker {
                         ui.ctx().copy_text(dir.to_string_lossy().to_string());
                     }
                 }
-                ui.small(tr("This snapshot stays fixed. Add a new config for a different time."));
+                ui.small(tr(
+                    "This snapshot stays fixed. Add a new config for a different time.",
+                ));
             } else {
                 ui.colored_label(ui.visuals().warn_fg_color,tr("The saved archive is missing or unreadable. Restore its folder or download a new copy."));
             }
@@ -197,10 +227,11 @@ impl Picker {
             self.refresh(source);
         }
         self.poll();
-        let mut pick = None;
         ui.add_enabled_ui(self.listing.is_none(), |ui| {
-            pick = self.date_ui(ui, source);
+            self.date_ui(ui, source);
         });
+        self.time_ui(ui);
+        let pick = self.selected().cloned();
         if self.listing.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -230,13 +261,16 @@ impl Picker {
                 "Download"
             };
             if ui
-                .add_enabled(can_start && pick.is_some(), egui::Button::new(button))
+                .add_enabled(can_start && pick.is_some(), egui::Button::new(tr(button)))
                 .clicked()
             {
                 self.error = store.start_archive(name, pick.unwrap(), reuse).err();
             }
             if ui
-                .add_enabled(self.listing.is_none(), egui::Button::new(tr("Refresh dates")))
+                .add_enabled(
+                    self.listing.is_none(),
+                    egui::Button::new(tr("Refresh dates")),
+                )
                 .clicked()
             {
                 self.refresh(source);
@@ -269,40 +303,88 @@ impl Picker {
 #[cfg(test)]
 #[test]
 fn archive_picker_requires_a_date_and_a_time() {
-    let mut store = IonoConfigStore::open(None);
-    let mut picker = Picker {
-        source: Some(Source::Gis),
-        days: [(NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(), Vec::new())].into(),
-        ..Picker::default()
-    };
-    let ctx = egui::Context::default();
-    let mut labels = Vec::new();
-    for _ in 0..5 {
-        let mut frame = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(720., 900.),
-                )),
-                ..Default::default()
-            },
-            |ui| picker.show(ui, &mut store, Source::Gis, "Test", None),
-        );
-        frame.textures_delta.clear();
-        labels = frame
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect();
-        if labels.iter().any(|s| s == "Day") {
-            break;
+    use egui::{Event, Pos2};
+    for source in [Source::Gis, Source::Wam, Source::Icon] {
+        let mut store = IonoConfigStore::open(None);
+        let mut picker = Picker {
+            source: Some(source),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut frame = |picker: &mut Picker, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(720., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| picker.show(ui, &mut store, source, "Test", None),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let labels = frame(&mut picker, vec![]);
+        assert!(labels.contains_key("Valid time") && labels.contains_key("Choose UTC time"));
+        let minute = if source == Source::Wam { 20 } else { 0 };
+        let day = |d| NaiveDate::from_ymd_opt(2025, 1, d).unwrap();
+        for date in [day(12), day(13)] {
+            let times = [5, 13].map(|h| Selection {
+                source,
+                valid: date.and_hms_opt(h, minute, 0).unwrap().and_utc(),
+                label: source.label().into(),
+                url: format!("test/{date}"),
+            });
+            picker.days.insert(date, times.into());
         }
+        let mut click = |picker: &mut Picker, label: &str| {
+            let labels = frame(picker, vec![]);
+            let pos = *labels
+                .get(label)
+                .unwrap_or_else(|| panic!("{source:?} {label}: {labels:?}"));
+            for pressed in [true, false] {
+                frame(
+                    picker,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(&mut picker, "Latest date");
+        assert_eq!(picker.date, Some(day(13)));
+        assert!(picker.selected().is_none());
+        click(&mut picker, "Download");
+        assert!(picker.error.is_none());
+        click(&mut picker, "Choose UTC time");
+        click(&mut picker, &format!("13:{minute:02} UTC"));
+        assert_eq!(
+            picker.selected().unwrap().valid,
+            day(13).and_hms_opt(13, minute, 0).unwrap().and_utc()
+        );
+        click(&mut picker, "13");
+        click(&mut picker, "12");
+        assert_eq!(picker.date, Some(day(12)));
+        assert!(picker.valid.is_none() && picker.selected().is_none());
+        assert!(!store.downloads.busy());
+        assert!(store.items().is_empty());
     }
-    assert!(labels.iter().any(|s| s == "Day"), "{labels:?}");
-    assert!(labels.iter().any(|s| s == "Download"));
-    assert!(!store.downloads.busy());
-    assert!(store.items().is_empty());
 }

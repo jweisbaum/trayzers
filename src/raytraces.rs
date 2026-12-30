@@ -4,6 +4,7 @@
 mod antenna;
 pub mod benchmark;
 pub mod verify;
+pub mod transfer;
 mod color;
 pub mod map;
 mod medium;
@@ -18,6 +19,7 @@ use benchmark::{Phase, Profile};
 pub use color::{ColorBy, RayScale};
 pub use receiver::ReceiverNoise;
 pub use ui::swatch;
+pub(crate) use ui::azimuth_range_ui;
 
 use crate::geo::LatLon;
 use crate::ionoconfig::IonoConfig;
@@ -35,6 +37,8 @@ use hf_raytracers::{
 use std::sync::{atomic::AtomicUsize, Arc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+const DEFAULT_METHOD: Method = Method::K;
 
 #[cfg(test)]
 fn ray_backend() -> Backend {
@@ -112,14 +116,40 @@ impl std::ops::AddAssign for GpuBatches {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Section {
+    #[serde(with = "transfer::center")]
     pub center: LatLon,
     pub az_deg: f64,
     pub max_km: f64,
 }
 
 impl Section {
+    /// Cross track is positive to the transmitter's left, even when the
+    /// section is drawn A to B and the transmitter is B.
+    pub(crate) fn location(self, point: &RayPoint, from_b: bool) -> LatLon {
+        use crate::geo::{bearing, destination, EARTH_RADIUS_KM as R};
+        let along = destination(self.center, self.az_deg, point.distance_km / R);
+        if point.cross_km == 0. {
+            return along;
+        }
+        let pole = destination(
+            self.center,
+            self.az_deg + if from_b { 90. } else { -90. },
+            std::f64::consts::FRAC_PI_2,
+        );
+        destination(along, bearing(along, pole), point.cross_km / R)
+    }
+
+
+    // Reconstructing station B from an exported bearing and distance incurs
+    // roundoff, even when the same great-circle path is selected again.
+    fn same_path(self, other: Self) -> bool {
+        self.center == other.center
+            && (self.max_km - other.max_km).abs() < 1e-6
+            && ((self.az_deg - other.az_deg + 180.).rem_euclid(360.) - 180.).abs() < 1e-7
+    }
+
     fn reversed(self) -> Self {
         let a = Geo::new(self.center.lat, self.center.lon);
         let b = a.destination(self.az_deg, self.max_km);
@@ -151,20 +181,47 @@ impl Ground {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum RunMode {
     Fan,
     Homing,
     Ranges,
 }
 
-#[derive(Clone, Debug)]
+/// Launch settings for a new volumetric fan. Older exported runs and
+/// benchmarks traced a single bearing. Homing has its own bearing search.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct FanAzimuths {
+    half_deg: f64,
+    step_deg: f64,
+}
+
+impl Default for FanAzimuths {
+    fn default() -> Self {
+        Self { half_deg: 0., step_deg: 1. }
+    }
+}
+
+impl FanAzimuths {
+    fn side_count(self) -> Option<i32> {
+        if !(0.0..=90.).contains(&self.half_deg) || !(0.5..=90.).contains(&self.step_deg) {
+            return None;
+        }
+        Some((self.half_deg / self.step_deg).ceil() as i32)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Options {
+    #[serde(with = "transfer::SavedMethod")]
     method: Method,
     ensemble: bool,
     mode: RunMode,
     /// Slice route selection. The map has its own geometry and route settings.
+    #[serde(with = "transfer::SavedRoute")]
     off_gc: OffGreatCircle,
+    #[serde(default)]
+    fan_azimuths: FanAzimuths,
     ranges: ranges::Settings,
     mhz: f64,
     power_w: f64,
@@ -261,13 +318,14 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            method: Method::C,
+            method: DEFAULT_METHOD,
             ensemble: false,
             mode: RunMode::Fan,
             off_gc: OffGreatCircle {
                 policy: PathPolicy::GreatCircleOnly,
                 ..OffGreatCircle::default()
             },
+            fan_azimuths: FanAzimuths::default(),
             ranges: ranges::Settings::default(),
             mhz: 14.,
             power_w: 100.,
@@ -297,6 +355,18 @@ impl Default for Options {
 /// the complete path to the receiver, shared by all its plotted legs.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RayMetrics {
+    /// A homed solution repeats its complete link budget on each plotted leg.
+    #[serde(default)]
+    pub arrival_hop: Option<usize>,
+    #[serde(default)]
+    pub launch_az_deg: Option<f64>,
+    #[serde(default)]
+    pub escaped: bool,
+    /// Exit legs have coordinates and a stop reason but no mode history.
+    #[serde(default)]
+    pub unreported_mode: bool,
+    #[serde(default)]
+    pub surface_km: Option<f64>,
     pub signal_dbm: Option<f64>,
     pub loss_db: Option<f64>,
     pub absorption_db: Option<f64>,
@@ -335,7 +405,7 @@ enum SavedMode {
     X,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ray {
     pub points: Vec<RayPoint>,
     pub label: String,
@@ -350,21 +420,32 @@ struct Output {
 }
 
 /// A run can have up to sixteen separately visible slice layers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LayerId {
+    #[serde(skip)]
     run: u64,
+    #[serde(with = "transfer::SavedMethod")]
     method: Method,
 }
 
 impl LayerId {
+    pub(crate) fn run(self) -> u64 {
+        self.run
+    }
+
+
     pub fn method_name(self) -> String {
         ui::method_name(self.method)
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Layer {
+    #[serde(default)]
+    pub utc: Option<i64>,
     pub id: LayerId,
     pub name: String,
+    #[serde(with = "transfer::color")]
     pub color: Color32,
     pub rays: Vec<Ray>,
     pub peak_km: f64,
@@ -377,12 +458,15 @@ pub struct Layer {
     report: Option<ranges::Report>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Run {
+    #[serde(skip)]
     id: u64,
     section: Section,
     from_b: bool,
     options: Options,
     layers: Vec<Layer>,
+    #[serde(with = "transfer::methods")]
     failures: Vec<(Method, String)>,
 }
 
@@ -573,7 +657,9 @@ pub struct State {
     queued_submit: bool,
     profile: Profile,
     runs: Vec<Run>,
+    pub(crate) revision: u64,
     pub color_by: ColorBy,
+    pub(crate) raster_slices: map::slices::Slices,
     link: Option<Spot>,
     next_id: u64,
     editor: Option<Editor>,
@@ -599,16 +685,27 @@ impl State {
         self.error = None;
     }
 
+    /// A range scan retains geometry only for its winning frequency.
+    pub(crate) fn graph_layers(&self) -> impl Iterator<Item = (Section, &Layer, f64, bool)> {
+        self.runs.iter().flat_map(|run| run.layers.iter().map(move |l| {
+            let mhz = l.report.as_ref().map_or(run.options.mhz, |r| r.best().mhz);
+            (run.section, l, mhz, run.options.volume())
+        }))
+    }
+
     /// Include unchecked traces in the slice picker so they can be restored.
     pub fn layers(&self, section: Section) -> impl Iterator<Item = (&Layer, bool)> {
         self.runs
             .iter()
-            .filter(move |run| run.section == section)
+            .filter(move |run| run.section.same_path(section))
             .flat_map(|run| run.layers.iter().map(|layer| (layer, run.options.ensemble)))
     }
 
     pub fn visible(&self, section: Section) -> Vec<&Layer> {
-        self.layers(section).filter_map(|(l, _)| l.enabled.then_some(l)).collect()
+        self.layers(section)
+            .filter_map(|(l, _)| l.enabled.then_some(l))
+            .chain(self.raster_slices.visible(section))
+            .collect()
     }
 
     pub fn set_enabled(&mut self, id: LayerId, enabled: bool) {
@@ -665,6 +762,7 @@ impl State {
             });
         match worker {
             Ok(worker) => {
+                self.next_id = self.next_id.max(id);
                 self.job = Some(Job {
                     progress,
                     worker,
@@ -696,6 +794,7 @@ impl State {
     }
 
     fn install(&mut self, run: Run) {
+        self.revision += 1;
         if run.options.mode() == RunMode::Ranges {
             self.open_report = Some(run.id);
             self.report_method = None;
@@ -705,7 +804,7 @@ impl State {
         if let Some(old) = self.runs.iter_mut().find(|old| old.id == run.id) {
             *old = run;
         } else {
-            self.next_id = run.id;
+            self.next_id = self.next_id.max(run.id);
             self.runs.push(run);
         }
         self.editor = None;
@@ -814,8 +913,8 @@ mod tests {
         let ctx = Context::default();
         let mut state = State::default();
         let mut press = |label: &str| click(&ctx, &mut state, label);
-        press("+ Add raytrace…");
-        let mut current = "C · Scalar Hamiltonian";
+        press("New raytrace slice");
+        let mut current = "K · PHaRLAP-like";
         for (label, expected) in [
             ("L · AU-Ray", Method::L),
             ("M · IONORT", Method::M),
@@ -836,8 +935,9 @@ mod tests {
         let ctx = Context::default();
         let mut state = State::default();
         let mut press = |label: &str| click(&ctx, &mut state, label);
-        press("+ Add raytrace…");
+        press("New raytrace slice");
         let default = press("Run raytrace").unwrap();
+        assert_eq!(default.options.methods(), &[Method::K]);
         assert!(!default.options.volume());
         assert_eq!(default.options.off_gc.policy, PathPolicy::GreatCircleOnly);
         press("Great-circle only");
@@ -849,7 +949,7 @@ mod tests {
             assert_eq!(req.options.off_gc.policy, PathPolicy::OffGreatCircleOnly);
             assert_eq!(req.options.off_gc.threshold_km, 5.);
         }
-        press("C · Scalar Hamiltonian");
+        press("K · PHaRLAP-like");
         press("Ensemble");
         press("Non-great-circle only");
         press("Either");
@@ -874,7 +974,7 @@ mod tests {
                 .pop()
                 .unwrap();
         state.set_link(Some(wspr.clone()));
-        click(&ctx, &mut state, "+ Add raytrace…");
+        click(&ctx, &mut state, "New raytrace slice");
         let run = |state: &mut State| click(&ctx, state, "Run raytrace").unwrap();
         let req = run(&mut state);
         assert!(req.options.is_homing() && req.from_b);
@@ -907,7 +1007,7 @@ mod tests {
         .unwrap();
         state.set_link(Some(psk));
         assert_eq!(run(&mut state).options.mhz, 14.);
-        click(&ctx, &mut state, "C · Scalar Hamiltonian");
+        click(&ctx, &mut state, "K · PHaRLAP-like");
         click(&ctx, &mut state, "F · Stationary paths");
         let req = run(&mut state);
         assert!(req.options.is_homing() && req.from_b);
@@ -927,7 +1027,7 @@ mod tests {
         )
         .unwrap();
         state.set_link(Some(spot));
-        click(&ctx, &mut state, "+ Add raytrace…");
+        click(&ctx, &mut state, "New raytrace slice");
         assert!(click(&ctx, &mut state, "Run raytrace").is_none());
         // A spot sets the single-frequency draft, never the sweep bounds.
         click(&ctx, &mut state, "Homing Ranges");
@@ -959,8 +1059,8 @@ mod tests {
             max_km: 1238.18115646,
         };
         let press = |state: &mut State, label| click_at(&ctx, state, label, section);
-        press(&mut state, "+ Add raytrace…");
-        press(&mut state, "C · Scalar Hamiltonian");
+        press(&mut state, "New raytrace slice");
+        press(&mut state, "K · PHaRLAP-like");
         press(&mut state, "Ensemble");
         let fan = press(&mut state, "Run raytrace").unwrap();
         assert!(fan.options.ensemble);
@@ -1030,7 +1130,7 @@ mod tests {
     fn range_layer_opens_results_and_prefills_a_single_homing_draft() {
         let ctx = Context::default();
         let mut state = State::default();
-        click(&ctx, &mut state, "+ Add raytrace…");
+        click(&ctx, &mut state, "New raytrace slice");
         click(&ctx, &mut state, "Homing Ranges");
         let options = &mut state.editor.as_mut().unwrap().options;
         options.method = Method::G;
@@ -1137,7 +1237,7 @@ mod tests {
     fn either_uses_a_geographic_library_volume_in_the_slice() {
         let ctx = Context::default();
         let mut state = State::default();
-        click(&ctx, &mut state, "+ Add raytrace…");
+        click(&ctx, &mut state, "New raytrace slice");
         click(&ctx, &mut state, "Great-circle only");
         click(&ctx, &mut state, "Either");
         let req = click(&ctx, &mut state, "Run raytrace").unwrap();
@@ -1202,7 +1302,7 @@ mod tests {
         let current = snapshot(Utc.with_ymd_and_hms(2026, 12, 21, 20, 50, 0).unwrap());
         let press =
             |state: &mut State, label| click_on(&ctx, state, label, PATH, &[], Some(&current));
-        press(&mut state, "+ Add raytrace…");
+        press(&mut state, "New raytrace slice");
         let draft = &mut state.editor.as_mut().unwrap().options;
         draft.power_w = 25.;
         draft.step_deg = 3.;
@@ -1220,6 +1320,8 @@ mod tests {
         assert!(!fan.options.is_homing());
         assert!(fan.options.volume());
         assert_eq!(fan.options.step_deg, 3.);
+        assert_eq!(fan.options.fan_azimuths.half_deg, 5.);
+        assert_eq!(fan.options.fan_azimuths.step_deg, 1.);
         assert_eq!(fan.options.power_w, 25.);
         // An unavailable feed must not become some other model silently.
         assert!(click_on(&ctx, &mut state, "Run raytrace", PATH, &[], None).is_none());
@@ -1286,7 +1388,7 @@ mod tests {
                 Sites::default(),
             );
         };
-        click(&ctx, &mut state, "+ Add raytrace…");
+        click(&ctx, &mut state, "New raytrace slice");
         let request = click(&ctx, &mut state, "Run raytrace").unwrap();
         assert!(matches!(&request.input, Input::Config(c) if c.id == "test"));
         start(&mut state, request);

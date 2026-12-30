@@ -1,3 +1,4 @@
+use super::super::Source;
 use super::*;
 use crate::{
     i18n::tr,
@@ -5,6 +6,7 @@ use crate::{
     ionomodel, wamipe,
 };
 use egui::{Color32, RichText, Ui};
+use std::sync::LazyLock;
 
 const FILTERS: [&str; 7] = [
     "All comparisons",
@@ -15,7 +17,40 @@ const FILTERS: [&str; 7] = [
     "True positives",
     "True negatives",
 ];
-const MODELS: [ModelType; 3] = [ModelType::Iri2026, ModelType::NeQuick2, ModelType::EChaim];
+
+// Only models that can build a volume without a saved run have a built-in choice.
+static BUILTINS: LazyLock<Vec<IonoConfig>> = LazyLock::new(|| {
+    ModelType::ALL
+        .into_iter()
+        .map(IonoConfig::builtin)
+        .filter(|c| medium::supports_volume(&Source::Config(c)))
+        .collect()
+});
+
+fn model_options<'a>(
+    configs: &'a [IonoConfig],
+    wam: Option<&'a wamipe::Density>,
+) -> Vec<(&'a str, String, Source<'a>)> {
+    let mut options: Vec<_> = BUILTINS
+        .iter()
+        .map(|c| (c.id.as_str(), c.name.clone(), Source::Config(c)))
+        .collect();
+    if let Some(source) = wam.map(Source::WamIpe).filter(medium::supports_volume) {
+        options.push(("wam", "WAM-IPE".to_owned(), source));
+    }
+    for config in configs {
+        let source = Source::Config(config);
+        if !medium::supports_volume(&source) {
+            continue;
+        }
+        let mut label = ionomodel::config_label(config);
+        if let Some(time) = config.snapshot_time() {
+            label.push_str(&format!(" · {} UTC", time.format("%Y-%m-%d %H:%M")));
+        }
+        options.push((config.id.as_str(), label, source));
+    }
+    options
+}
 
 fn stamp(t: i64) -> String {
     DateTime::from_timestamp(t, 0)
@@ -188,14 +223,17 @@ impl Page {
         let mut selected = None;
         for (index, entry) in self.history.entries.iter().enumerate() {
             let info = &entry.info;
-            let label = format!(
-                "{}    ·    {}    ·    {:.1} s\n{}    ·    {}",
+            let mut label = format!(
+                "{}    ·    {}    ·    {:.1} s\n{}",
                 start_time(info),
                 tr(&info.stage),
                 info.elapsed.as_secs_f64(),
                 run_settings(info),
-                info.description
             );
+            if !info.description.is_empty() {
+                label.push_str("    ·    ");
+                label.push_str(&info.description);
+            }
             let response = ui.add(
                 egui::Button::new(label)
                     .right_text(tr("Open…"))
@@ -224,7 +262,7 @@ impl Page {
         }
         ui.label(run_settings(info))
             .on_hover_text(info.methods.join("\n"));
-        if self.report.data.is_none() {
+        if self.report.data.is_none() && !info.description.is_empty() {
             ui.small(&info.description);
         }
         for e in &self.report.errors {
@@ -266,25 +304,10 @@ impl Page {
         sources: LocationSources<'_>,
     ) -> Option<Vec<Input>> {
         let mut submit = None;
-        let mut options = Vec::new();
-        for model in MODELS {
-            options.push((
-                format!("default-{}", model.key()),
-                model.label().to_owned(),
-                true,
-            ));
-        }
-        options.push(("wam".to_owned(), "WAM-IPE".to_owned(), wam.is_some()));
-        for config in configs.iter().filter(|c| ionomodel::supports_density(c)) {
-            let mut label = ionomodel::config_label(config);
-            if let Some(time) = config.snapshot_time() {
-                label.push_str(&format!(" · {} UTC", time.format("%Y-%m-%d %H:%M")));
-            }
-            options.push((config.id.clone(), label, true));
-        }
+        let options = model_options(configs, wam.as_deref());
         let mut selected = options
             .iter()
-            .map(|(id, _, active)| *active && self.models.contains(id))
+            .map(|(id, _, _)| self.models.contains(*id))
             .collect::<Vec<_>>();
         ui.add_space(5.);
         ui.horizontal_wrapped(|ui| {
@@ -304,38 +327,20 @@ impl Page {
                 )
                 .clicked()
             {
-                let mut inputs = vec![];
-                for ((id, _, _), &on) in options.iter().zip(&selected) {
-                    if !on {
-                        continue;
-                    }
-                    if id == "wam" {
-                        if let Some(w) = &wam {
-                            inputs.push(Input::WamIpe(w.clone()));
-                        }
-                    } else if let Some(m) = MODELS
-                        .into_iter()
-                        .find(|m| format!("default-{}", m.key()) == *id)
-                    {
-                        inputs.push(Input::Config(IonoConfig::builtin(m)));
-                    } else if let Some(c) = configs.iter().find(|c| c.id == *id) {
-                        inputs.push(Input::Config(c.clone()));
-                    }
-                }
-                submit = Some(inputs);
+                submit = Some(
+                    options
+                        .iter()
+                        .zip(&selected)
+                        .filter(|(_, on)| **on)
+                        .filter_map(|((_, _, source), _)| match source {
+                            Source::Config(c) => Some(Input::Config((*c).clone())),
+                            Source::WamIpe(_) => wam.clone().map(Input::WamIpe),
+                        })
+                        .collect(),
+                );
             }
             if !enabled {
                 ui.small(tr("Choose at least one model, raytracer and band."));
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.radio_value(&mut self.adaptive, true, tr("Adaptive azimuths"));
-            ui.radio_value(&mut self.adaptive, false, tr("Fixed increment"));
-            if !self.adaptive {
-                ui.add(egui::Slider::new(&mut self.increment, 0..=90).suffix("°"));
-                if self.increment == 0 {
-                    ui.small(tr("Exact listener bearings"));
-                }
             }
         });
         ui.add_space(6.);
@@ -350,24 +355,17 @@ impl Page {
             choices(ui, "Ionosphere models", &mut selected);
             let columns = (ui.available_width() / 212.).floor().clamp(1., 4.) as usize;
             ui.columns(columns, |cols| {
-                for (i, ((_, label, available), on)) in
-                    options.iter().zip(&mut selected).enumerate()
-                {
-                    if !available {
-                        *on = false;
-                    }
-                    cols[i % columns]
-                        .add_enabled(*available, egui::Checkbox::new(on, label))
-                        .on_disabled_hover_text(tr("Unavailable model"));
+                for (i, ((_, label, _), on)) in options.iter().zip(&mut selected).enumerate() {
+                    cols[i % columns].checkbox(on, label);
                 }
             });
         });
-        // Keep a selected WAM-IPE source while a feed refresh is underway.
-        for ((id, _, available), on) in options.into_iter().zip(selected) {
+        // A temporary feed gap hides WAM-IPE without losing the user's selection.
+        for ((id, _, _), on) in options.into_iter().zip(selected) {
             if on {
-                self.models.insert(id);
-            } else if available {
-                self.models.remove(&id);
+                self.models.insert(id.to_owned());
+            } else {
+                self.models.remove(id);
             }
         }
         ui.add_space(6.);
@@ -443,8 +441,10 @@ impl Page {
         ui.add_space(6.);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(&self.report.info.description);
-            ui.separator();
+            if !self.report.info.description.is_empty() {
+                ui.strong(&self.report.info.description);
+                ui.separator();
+            }
             ui.label(format!(
                 "WSPR  {}–{} UTC",
                 stamp(data.start),
@@ -942,6 +942,65 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_wam_is_hidden_and_cannot_start_a_run() {
+        let mut page = Page::new(true);
+        page.models = ["wam".to_owned()].into();
+        let labels = frame(&mut page, vec![]).0;
+        assert!(labels.iter().any(|(s, _)| s == "IRI-2026"));
+        assert!(!labels.iter().any(|(s, _)| s == "WAM-IPE"));
+        assert!(click(&mut page, "Verify").is_none());
+        click(&mut page, "Select all");
+        let inputs = click(&mut page, "Verify").unwrap();
+        assert_eq!(inputs.len(), 3);
+        assert!(inputs.iter().all(|input| matches!(input, Input::Config(_))));
+    }
+
+    #[test]
+    fn model_choices_require_usable_three_dimensional_density() {
+        use crate::ionoconfig::{archive, Val};
+        let mut iri = IonoConfig::builtin(ModelType::Iri2026);
+        iri.id = "density-off".into();
+        iri.values.insert("ne".into(), Val::Toggle(false));
+        let mut incomplete = archive::tests::fixture(archive::Source::Wam);
+        incomplete.id = "incomplete".into();
+        Arc::get_mut(incomplete.archive.as_mut().unwrap())
+            .unwrap()
+            .density
+            .levels
+            .clear();
+        let configs = [
+            iri,
+            IonoConfig::builtin(ModelType::Nedm),
+            IonoConfig::builtin(ModelType::Sami3),
+            IonoConfig::builtin(ModelType::WamCapture),
+            incomplete,
+            archive::tests::fixture(archive::Source::Gis),
+        ];
+        let now = wamipe::capture_fixture();
+        let grid = now.profiles.as_ref().unwrap().density.as_ref().unwrap();
+        let options = model_options(&configs, Some(grid));
+        assert_eq!(
+            options.iter().map(|o| o.0).collect::<Vec<_>>(),
+            [
+                "default-iri-2026",
+                "default-nequick-2",
+                "default-e-chaim",
+                "wam",
+                "archive-test"
+            ]
+        );
+        let single_layer = Arc::new(wamipe::Density {
+            valid: grid.valid,
+            label: grid.label.clone(),
+            heights: vec![grid.heights[0]],
+            levels: vec![grid.levels[0].clone()],
+        });
+        assert!(!model_options(&[], Some(&single_layer))
+            .iter()
+            .any(|o| o.0 == "wam"));
+    }
+
+    #[test]
     fn verify_requires_bands_and_methods_and_back_returns_to_map() {
         let mut page = Page::new(true);
         assert!(
@@ -1007,18 +1066,15 @@ mod tests {
     }
 
     #[test]
-    fn azimuth_controls_switch_back_to_adaptive() {
+    fn verification_needs_no_azimuth_settings() {
         let mut page = Page::new(true);
-        assert_eq!(page.azimuths(), Azimuths::Adaptive);
-        click(&mut page, "Fixed increment");
-        assert_eq!(page.azimuths(), Azimuths::Fixed(6));
-        page.increment = 0;
-        assert!(frame(&mut page, vec![])
-            .0
-            .iter()
-            .any(|(s, _)| s == "Exact listener bearings"));
-        click(&mut page, "Adaptive azimuths");
-        assert_eq!(page.azimuths(), Azimuths::Adaptive);
+        let labels = frame(&mut page, vec![]).0;
+        assert!(labels.iter().any(|(s, _)| s == "Verify"));
+        assert!(!labels.iter().any(|(s, _)| matches!(
+            s.as_str(),
+            "Adaptive azimuths" | "Fixed increment" | "Exact listener bearings"
+        )));
+        assert!(click(&mut page, "Verify").is_some());
     }
 
     #[test]
