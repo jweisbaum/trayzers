@@ -34,7 +34,12 @@ pub struct Drivers {
     /// Daily 10.7 cm flux, its 81-day and its 12-month mean, sfu.
     pub f107: f64,
     pub f107_81: f64,
+    pub f107_27: Option<f64>,
+    /// Time-integrated hourly Dst for E-CHAIM.
+    pub dsti: Option<f64>,
     pub f107_365: f64,
+    /// Geographic observations, sampled independently at each point.
+    pub peaks: crate::ionoconfig::peaks::Peaks,
     pub kp: f64,
     /// Three-hourly ap, oldest first; empty when not known.
     pub ap_3h: Vec<f64>,
@@ -43,7 +48,7 @@ pub struct Drivers {
 impl Drivers {
     /// Middling, quiet conditions.
     pub fn quiet(time: DateTime<Utc>) -> Self {
-        Self { time, r12: 70.0, ig12: 70.0, f107: 120.0, f107_81: 120.0, f107_365: 120.0, kp: 2.0, ap_3h: Vec::new() }
+        Self { time, peaks: Default::default(), f107_27: None, dsti: None, r12: 70.0, ig12: 70.0, f107: 120.0, f107_81: 120.0, f107_365: 120.0, kp: 2.0, ap_3h: Vec::new() }
     }
 }
 

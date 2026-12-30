@@ -1,6 +1,6 @@
 [package]
 name = "Trayzers"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Trayzers radio propagation maps and ionospheric raytracing"
 
@@ -18,7 +18,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 dirs = "7"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 # Pure-Rust DEFLATE for gzip-compressed IONEX and other downloads.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

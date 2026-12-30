@@ -226,6 +226,10 @@ fn failed_import_leaves_no_config_or_partial_data() {
         store.poll_archive();
     }
     assert!(store.downloads.result.unwrap().is_err());
+    assert_eq!(
+        crate::job_log::recorded_statuses("Import · WAM-IPE Archive · Incomplete · incomplete.nc"),
+        ["Failed"]
+    );
     assert!(store.items.is_empty());
     assert_eq!(
         fs::read_dir(tmp.path().join("ionosphere_archives"))

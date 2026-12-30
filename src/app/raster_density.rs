@@ -1,7 +1,8 @@
 //! Horizontal slices and vertical integrals of the same electron density
 //! profiles used in the distance/height view.
+use super::{raster_picker::Choice, Raster, TrayzersApp};
 use crate::i18n::tr;
-use super::{Raster, TrayzersApp};
+use crate::raster::FieldMode;
 use crate::{
     geo::LatLon,
     ionoconfig::{IonoConfig, ModelType},
@@ -40,16 +41,7 @@ impl Source {
                 .into_iter()
                 .find(|e| e.slot == slot && ionomodel::supports_density(&e.config))
                 .map(|e| e.config),
-            Self::Builtin(model) => Some(IonoConfig {
-                id: format!("default-{}", model.key()),
-                name: model.label().to_owned(),
-                model,
-                values: model.defaults(),
-                saved_at: String::new(),
-                sami3: None,
-                archive: None,
-                capture: None,
-            }),
+            Self::Builtin(model) => Some(IonoConfig::builtin(model)),
         }
     }
 
@@ -176,6 +168,54 @@ impl Heights {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Band(Heights),
+    Vertical { at: i32, bounds: Heights },
+}
+
+impl Selection {
+    fn model_heights(self) -> Vec<f64> {
+        match self {
+            Self::Band(h) => h.model_heights(),
+            Self::Vertical { at, bounds } => {
+                ((at - 1).max(bounds.low)..=(at + 1).min(bounds.high)).map(f64::from).collect()
+            }
+        }
+    }
+
+    fn weights(self, z: &[f64]) -> Result<Vec<(usize, f64)>, String> {
+        let at = match self {
+            Self::Band(h) => return h.weights(z),
+            Self::Vertical { at, .. } => at as f64,
+        };
+        if z.len() < 2
+            || z.iter().any(|v| !v.is_finite())
+            || z.windows(2).any(|v| v[1] <= v[0])
+            || at < z[0]
+            || at > z[z.len() - 1]
+        {
+            return Err("Need two valid altitude levels for a vertical derivative.".into());
+        }
+        let i = z.partition_point(|&h| h < at);
+        if i > 0 && i + 1 < z.len() && z[i] == at {
+            // Three-point derivative at an interior knot, with nonuniform spacing.
+            let a = at - z[i - 1];
+            let b = z[i + 1] - at;
+            Ok(vec![
+                (i - 1, -b / (a * (a + b))),
+                (i, (b - a) / (a * b)),
+                (i + 1, a / (b * (a + b))),
+            ])
+        } else {
+            // Within a linear segment or at a profile endpoint.
+            let j = i.max(1);
+            let w = 1. / (z[j] - z[j - 1]);
+            Ok(vec![(j - 1, -w), (j, w)])
+        }
+    }
+}
+
 fn combine(weights: &[(usize, f64)], value: impl Fn(usize) -> f64) -> f32 {
     let mut result = 0.;
     for &(i, weight) in weights {
@@ -217,7 +257,7 @@ impl<'a> Volume<'a> {
         (low <= high).then_some(Heights { low, high })
     }
 
-    fn sample(&self, h: Heights, stop: &AtomicBool) -> Result<LatLonGrid, String> {
+    fn sample(&self, h: Selection, stop: &AtomicBool) -> Result<LatLonGrid, String> {
         let weights = h.weights(self.z)?;
         if self.levels.len() != self.z.len() {
             return Err("Incomplete density volume.".into());
@@ -263,7 +303,7 @@ impl Input {
 
     fn sample(
         &self,
-        heights: Heights,
+        heights: Selection,
         env: Option<&Env>,
         stop: &AtomicBool,
     ) -> Result<LatLonGrid, String> {
@@ -313,13 +353,14 @@ type Key = (Source, bool);
 #[derive(Default)]
 pub(super) struct State {
     ranges: HashMap<Key, Heights>,
+    derivative_heights: HashMap<Source, i32>,
     jobs: HashMap<Key, Job>,
     generation: u64,
 }
 
 struct Job {
     input: Arc<Input>,
-    heights: Heights,
+    heights: Selection,
     stop: Arc<AtomicBool>,
     work: Work,
 }
@@ -337,18 +378,42 @@ impl Drop for Job {
 }
 
 impl Job {
-    fn start(ctx: egui::Context, input: Input, heights: Heights, env: Option<Env>) -> Self {
+    fn status(&self, ui: &mut egui::Ui) {
+        match &self.work {
+            Work::Sampling(_) => {
+                ui.small(tr("Sampling density…"));
+            }
+            Work::Failed(message) => {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+            }
+            Work::Ready(..) => {}
+        }
+    }
+
+    fn start(ctx: egui::Context, input: Input, heights: Selection, env: Option<Env>) -> Self {
         let input = Arc::new(input);
         let sample = Arc::clone(&input);
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
         let (tx, rx) = mpsc::channel();
         rayon::spawn(move || {
-            if !cancelled.load(Ordering::Relaxed) {
-                let result = sample.sample(heights, env.as_ref(), &cancelled);
-                if tx.send(result).is_ok() {
-                    ctx.request_repaint();
-                }
+            let name = match sample.as_ref() {
+                Input::Live(_) => "WAM-IPE",
+                Input::Model(c, _) => &c.name,
+            };
+            let layer = match heights {
+                Selection::Band(h) if h.low == h.high => format!("Electron density · {} km", h.low),
+                Selection::Band(h) => format!("Electron content · {}–{} km", h.low, h.high),
+                Selection::Vertical { at, .. } => format!("Density derivative · {at} km"),
+            };
+            let activity = crate::job_log::Job::start(format!("{layer} · {name}"));
+            if cancelled.load(Ordering::Relaxed) {
+                return activity.cancel();
+            }
+            let result = sample.sample(heights, env.as_ref(), &cancelled);
+            activity.complete(&result, cancelled.load(Ordering::Relaxed));
+            if tx.send(result).is_ok() {
+                ctx.request_repaint();
             }
         });
         Self { input, heights, stop, work: Work::Sampling(rx) }
@@ -380,14 +445,14 @@ impl State {
 }
 
 impl TrayzersApp {
-    fn live_density(&self) -> Option<Arc<Density>> {
+    pub(super) fn live_density(&self) -> Option<Arc<Density>> {
         self.wamipe_profiles()?.density.clone()
     }
 
     pub(super) fn density_time(&self, source: Source) -> Option<DateTime<Utc>> {
         match source {
             Source::WamIpe => Some(self.live_density()?.valid),
-            Source::Builtin(_) => Some(self.model_drivers().time),
+            Source::Builtin(_) => Some(Self::model_time()),
             Source::Saved(_) => Some(self.config_drivers(&source.config()?).time),
         }
     }
@@ -422,6 +487,34 @@ impl TrayzersApp {
         let key = (source, y);
         let bounds = self.density_bounds(source);
         let heights = self.raster_density.ranges.entry(key).or_default();
+        let vertical = self.algebra.operation.is_none()
+            && self.map_rasters.mode(Choice::Layer(Some(Raster::Density(source))))
+                == FieldMode::Vertical;
+        if vertical {
+            let at = self
+                .raster_density
+                .derivative_heights
+                .entry(source)
+                .or_insert((heights.low + heights.high) / 2);
+            let range = bounds.unwrap_or(Heights { low: 60, high: 2000 });
+            *at = (*at).clamp(range.low, range.high);
+            ui.small(tr("Height (km)"));
+            let response = ui.add_enabled(
+                bounds.is_some(),
+                egui::Slider::new(at, range.low..=range.high)
+                    .logarithmic(range.logarithmic())
+                    .suffix(" km"),
+            );
+            response.on_hover_ui(|ui| {
+                if bounds.is_none() {
+                    ui.small(tr("Waiting for the density profile…"));
+                }
+                if let Some(job) = self.raster_density.jobs.get(&key) {
+                    job.status(ui);
+                }
+            });
+            return "el/m³/km";
+        }
         let old_unit = heights.unit();
         let slider = ui.push_id(key, |ui| {
             if let Some(bounds) = bounds {
@@ -441,15 +534,7 @@ impl TrayzersApp {
                 tr("Vertical electron content · TECU")
             });
             if let Some(job) = self.raster_density.jobs.get(&key) {
-                match &job.work {
-                    Work::Sampling(_) => {
-                        ui.small(tr("Sampling density…"));
-                    }
-                    Work::Failed(message) => {
-                        ui.colored_label(ui.visuals().warn_fg_color, message);
-                    }
-                    Work::Ready(..) => {}
-                }
+                job.status(ui);
             }
         });
         if heights.unit() != old_unit {
@@ -493,7 +578,20 @@ impl TrayzersApp {
             };
             let heights = self.raster_density.ranges.entry(key).or_default();
             heights.clamp(bounds);
-            let heights = *heights;
+            let heights = if self.algebra.operation.is_none()
+                && self.map_rasters.mode(Choice::Layer(Some(Raster::Density(source))))
+                    == FieldMode::Vertical
+            {
+                let at = self
+                    .raster_density
+                    .derivative_heights
+                    .entry(source)
+                    .or_insert((heights.low + heights.high) / 2);
+                *at = (*at).clamp(bounds.low, bounds.high);
+                Selection::Vertical { at: *at, bounds }
+            } else {
+                Selection::Band(*heights)
+            };
             if self
                 .raster_density
                 .jobs
@@ -536,6 +634,24 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
 
+    #[test]
+    fn readout_units_follow_each_density_height_selection() {
+        use super::super::raster_algebra::Operation;
+        let mut state = State::default();
+        let source = Source::WamIpe;
+        let layer = Raster::Density(source);
+        let pair_unit =
+            |state: &State| Operation::Difference.unit([layer, layer].into_iter(), state);
+        assert_eq!(layer.readout(&state).unit, "TECU");
+        assert_eq!(pair_unit(&state), Some("TECU"));
+        let slice = Heights { low: 300, high: 300 };
+        state.ranges.insert((source, false), slice);
+        assert_eq!(layer.readout(&state).unit, "el/m³");
+        assert_eq!(pair_unit(&state), None);
+        state.ranges.insert((source, true), slice);
+        assert_eq!(pair_unit(&state), Some("el/m³"));
+    }
+
     fn layer(x: f32, y: f32) -> LatLonGrid {
         LatLonGrid {
             nlat: 1,
@@ -558,7 +674,8 @@ mod tests {
         });
         let input = Input::Live(Arc::clone(&field));
         let stop = AtomicBool::new(false);
-        let get = |low, high| input.sample(Heights { low, high }, None, &stop).unwrap();
+        let get =
+            |low, high| input.sample(Selection::Band(Heights { low, high }), None, &stop).unwrap();
         let at = get(150, 150);
         assert_eq!(at.values, [2e11, 3e11]);
         assert_eq!((at.lat0, at.lon0, at.dlon), (15., 30., 180.));
@@ -569,9 +686,30 @@ mod tests {
         assert!(partial.values[1].is_nan());
         // The values in each source grid have already been rounded to f32.
         assert!(get(150, 300).values.iter().all(|v| (v - 3.).abs() < 1e-6));
-        assert!(input.sample(Heights { low: 99, high: 123 }, None, &stop).is_err());
-        assert!(input.sample(Heights { low: 222, high: 301 }, None, &stop).is_err());
+        assert!(input
+            .sample(Selection::Band(Heights { low: 99, high: 123 }), None, &stop)
+            .is_err());
+        assert!(input
+            .sample(Selection::Band(Heights { low: 222, high: 301 }), None, &stop)
+            .is_err());
         assert!(input.same(&Input::Live(field)));
+    }
+
+    #[test]
+    fn derivative_uses_km_nonuniform_levels_and_one_sided_edges() {
+        let z = [100., 130., 200.];
+        let levels = [layer(10000., 10.), layer(16900., 7.), layer(40000., 0.)];
+        let volume = Volume { z: &z, levels: &levels, factor: 1e6 };
+        let bounds = volume.bounds().unwrap();
+        for (at, slope) in [(100, 230.), (130, 260.), (155, 330.), (200, 330.)] {
+            let sel = Selection::Vertical { at, bounds };
+            let grid = volume.sample(sel, &AtomicBool::new(false)).unwrap();
+            assert!((grid.values[0] - slope * 1e6).abs() < 32.);
+            assert_eq!(grid.values[1], -1e5);
+            let knots = sel.model_heights();
+            let weights = sel.weights(&knots).unwrap();
+            assert_eq!(combine(&weights, |i| 500. - 2. * knots[i]), -2.);
+        }
     }
 
     #[test]
@@ -579,9 +717,9 @@ mod tests {
         let levels = [layer(1e5, 0.), layer(3e5, f32::NAN)];
         let volume = Volume { z: &[200., 300.], levels: &levels, factor: 1e6 };
         let stop = AtomicBool::new(false);
-        let at = volume.sample(Heights { low: 250, high: 250 }, &stop).unwrap();
+        let at = volume.sample(Selection::Band(Heights { low: 250, high: 250 }), &stop).unwrap();
         assert_eq!(at.values[0], 2e11);
-        let tec = volume.sample(Heights { low: 200, high: 300 }, &stop).unwrap();
+        let tec = volume.sample(Selection::Band(Heights { low: 200, high: 300 }), &stop).unwrap();
         assert_eq!(tec.values[0], 2.);
         assert!(tec.values[1].is_nan());
     }
@@ -613,7 +751,11 @@ mod tests {
             assert!(v.is_finite() && v > 0., "{source:?}");
             let input = Input::Model(c, drivers.clone());
             let grid = input
-                .sample(Heights { low: 300, high: 300 }, Some(&env), &AtomicBool::new(false))
+                .sample(
+                    Selection::Band(Heights { low: 300, high: 300 }),
+                    Some(&env),
+                    &AtomicBool::new(false),
+                )
                 .unwrap();
             let actual = grid.sample_profile(point.lat as f32, point.lon as f32);
             assert!((actual as f64 / v - 1.).abs() < 1e-5, "{source:?} {actual} {v}");

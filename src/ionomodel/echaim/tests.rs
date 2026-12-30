@@ -244,6 +244,10 @@ fn from_values_and_drivers() {
     let x = m.eval(LatLon::new(80.0, 0.0));
     assert!((x[1] - 4.5).abs() < 1e-6, "user NmF2 {x:?}");
     assert!(m.note().contains("stand-in"));
+    let live = Drivers { dsti: Some(-58.5), f107_27: Some(151.), ..d.clone() };
+    let m = Model::new(&s, &live, &Env::embedded(live.time));
+    assert_eq!((m.ind.dsti, m.ind.f10_27), (-58.5, 151.));
+    assert!(!m.note().contains("stand-in"));
     // Past the AACGM coefficients nothing is computed.
     let late = Drivers { time: chrono::Utc.with_ymd_and_hms(2031, 1, 1, 0, 0, 0).unwrap(), ..d };
     let m = Model::new(&s, &late, &Env::embedded(late.time));

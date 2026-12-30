@@ -127,12 +127,10 @@ fn frame(ctx: &Context, events: Vec<Event>, page: &mut Page) -> egui::FullOutput
     output
 }
 
-fn begin() -> Page {
-    begin_with(|_| {})
-}
-
-fn begin_with(change: impl FnOnce(&mut Plan)) -> Page {
-    let (locations, c, mut plan) = fixture();
+fn begin_with(name: &str, change: impl FnOnce(&mut Plan)) -> Page {
+    let (locations, mut c, mut plan) = fixture();
+    plan.name = name.into();
+    c.name = format!("{name} density");
     change(&mut plan);
     let mut page = Page {
         draft: Some(plan),
@@ -142,7 +140,7 @@ fn begin_with(change: impl FnOnce(&mut Plan)) -> Page {
         &locations,
         &[c],
         &AntennaStore::open(None),
-        Drivers::quiet(Utc::now()),
+        |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
         Arc::new(crate::voacap::Voacap::embedded()),
@@ -154,7 +152,7 @@ fn begin_with(change: impl FnOnce(&mut Plan)) -> Page {
 
 #[test]
 fn cancel_button_stops_the_queue_and_keeps_partial_history() {
-    let mut page = begin();
+    let mut page = begin_with("Cancel test", |_| {});
     let ctx = Context::default();
     let output = frame(&ctx, vec![], &mut page);
     let pos = output
@@ -191,6 +189,10 @@ fn cancel_button_stops_the_queue_and_keeps_partial_history() {
     assert_eq!(page.book.history.len(), 1);
     let run = &page.book.history[0];
     assert!(run.cancelled);
+    assert_eq!(
+        crate::job_log::recorded_statuses("Raytrace benchmark · Cancel test"),
+        ["Cancelled"]
+    );
     assert!(run.steps.len() <= 1);
 }
 
@@ -198,7 +200,7 @@ fn cancel_button_stops_the_queue_and_keeps_partial_history() {
 #[test]
 #[ignore = "runs all 32 real map and slice jobs through egui"]
 fn benchmark_all_methods() {
-    let mut page = begin();
+    let mut page = begin_with("All methods test", |_| {});
     let dir = std::env::temp_dir().join(crate::antenna::store::new_id("benchmark"));
     page.book = Book::load(Some(&dir));
     page.book.plans.push(page.draft.clone().unwrap());
@@ -232,6 +234,11 @@ fn benchmark_all_methods() {
     }
     let run = &page.book.history[0];
     assert_eq!(run.steps.len(), 32);
+    let log = crate::job_log::recorded_statuses("All methods test density");
+    assert_eq!(log.len(), run.steps.len());
+    for (status, step) in log.iter().zip(&run.steps) {
+        assert_eq!(*status, if step.failed { "Failed" } else { "Succeeded" });
+    }
     for group in run.steps.chunks(16) {
         assert!(
             group.iter().all(|s| s.time.density > 0.
@@ -364,7 +371,7 @@ fn save_freezes_now_in_the_form_and_on_disk_and_respects_edits() {
         &locations,
         &configs,
         &AntennaStore::open(None),
-        Drivers::quiet(Utc::now()),
+        |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
         Arc::new(crate::voacap::Voacap::embedded()),
@@ -451,7 +458,7 @@ fn run_from_library_saves_the_setup_and_rejects_busy_workers() {
         &locations,
         &configs,
         &antennas,
-        Drivers::quiet(Utc::now()),
+        |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
         Arc::new(crate::voacap::Voacap::embedded()),
@@ -464,7 +471,7 @@ fn run_from_library_saves_the_setup_and_rejects_busy_workers() {
 #[test]
 #[ignore = "exercises live workers, frequency batching and homing"]
 fn benchmark_custom_sweep_and_receiver_searches() {
-    let mut page = begin_with(|plan| {
+    let mut page = begin_with("Sweep test", |plan| {
         plan.tests.enabled[1] = true;
         plan.tests.sweep.start_mhz = 7.;
         plan.tests.sweep.stop_mhz = 8.;
@@ -1063,7 +1070,7 @@ fn compare_snapshot(
         &locations,
         &configs,
         &AntennaStore::open(None),
-        Drivers::quiet(Utc::now()),
+        |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
         Arc::new(crate::voacap::Voacap::embedded()),

@@ -15,13 +15,13 @@ pub const FULL_NAME: &str = "Empirical Canadian High Arctic Ionospheric Model (E
 
 pub const ABOUT: &str = "The University of New Brunswick's model of the high-latitude ionosphere, built to replace IRI where IRI is weakest. It covers the northern hemisphere above 50° geomagnetic latitude only: it still answers between 45° and 50° as a transition zone, and gives nothing below 45°. It was fitted from 80 to 3,500 km. Its optional parts, all off by default, add storm changes to the F2 peak, the auroral E layer and a D region. Licensed under the GNU GPL version 3.";
 
-pub const SOURCES: &str = "Options from the E-CHAIM Primer (version 3.0) and the C package (version 3.2.4). Version 4 added solar proton precipitation and a sporadic-E probability; their switches are not in the documentation that could be read, so they are not listed. Solar and magnetic indices come only from the model's database.";
+pub const SOURCES: &str = "Options from the E-CHAIM Primer (version 3.0) and the C package (version 3.2.4). Version 4 added solar proton precipitation and a sporadic-E probability; their switches are not in the documentation that could be read, so they are not listed. Trayzers uses its space weather feeds for solar flux, IG, ap and Dst. It estimates AE with the model’s default polar cap index.";
 
 pub fn options() -> Vec<Opt> {
     let mut v = Vec::new();
     group(&mut v, "Optional parts of the model", None, vec![
         Opt::toggle("storm", "NmF2 storm model", "storm", false,
-            "Scales the quiet F2 peak density up or down for geomagnetic storms, from the AE, Dst and ap indices of the hours before. The peak height is not changed. Off by default; the Primer recommends it whenever indices exist for the date. Where AE is missing, which is every date after February 2018 in the 2022 database, it is estimated from the polar cap index."),
+            "Scales the quiet F2 peak density up or down for geomagnetic storms, from the AE, Dst and ap indices of the hours before. The peak height is not changed. Off by default; the Primer recommends it whenever indices exist for the date. Trayzers estimates AE with the polar cap index set to zero."),
         Opt::toggle("precip", "Auroral precipitation", "precip", false,
             "Adds the ionisation made by auroral electrons, which builds a dense E layer under the oval at night. Driven by the hourly AE index (the polar cap index when AE is missing) and magnetic local time. It changes the profile mostly below 200 km and leaves NmF2 alone. Turn it on for paths through the auroral zone."),
         Opt::toggle("dregion", "D region", "dregion", false,

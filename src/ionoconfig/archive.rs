@@ -144,6 +144,7 @@ struct Prepared {
     snapshot: Arc<Snapshot>,
 }
 struct Job {
+    activity: crate::job_log::Job,
     name: String,
     progress: Arc<Progress>,
     worker: JoinHandle<Result<Prepared, String>>,
@@ -200,6 +201,15 @@ impl IonoConfigStore {
         let progress = Arc::new(Progress::default());
         progress.show("Connecting…");
         let p = progress.clone();
+        let source = selection.source.label();
+        let label = if let Some(path) = &local {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("Import · {source} · {name} · {file}")
+        } else {
+            let valid = selection.valid.format("%Y-%m-%d %H:%M");
+            format!("Download · {source} · {name} · {valid} UTC")
+        };
+        let activity = crate::job_log::Job::start(label);
         let worker = std::thread::Builder::new()
             .name("archive-download".into())
             .spawn(move || {
@@ -210,6 +220,7 @@ impl IonoConfigStore {
             .map_err(|e| e.to_string())?;
         self.downloads = Downloads {
             active: Some(Job {
+                activity,
                 name,
                 progress,
                 worker,
@@ -239,6 +250,7 @@ impl IonoConfigStore {
                     .map_err(|e| e.to_string())
             })
             .map(|i| self.items[i].id.clone());
+        job.activity.complete(&result, job.progress.cancel.load(Relaxed));
         self.downloads.result = Some(result);
     }
 }

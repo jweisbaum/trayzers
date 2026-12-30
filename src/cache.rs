@@ -91,7 +91,15 @@ pub fn check(done: impl Fn() + Send + 'static) {
         return;
     }
     std::thread::spawn(move || {
-        USED.store(trim(&root, limit()), Ordering::Relaxed);
+        let activity = crate::job_log::Job::start("Cache maintenance");
+        let limit = limit();
+        let used = trim(&root, limit);
+        USED.store(used, Ordering::Relaxed);
+        if used > limit {
+            activity.fail("Could not trim the cache to its limit.");
+        } else {
+            activity.succeed();
+        }
         BUSY.store(false, Ordering::SeqCst);
         done();
     });
@@ -138,10 +146,12 @@ fn read_terrain(path: &Path, center: LatLon) -> Option<crate::terrain::TerrainRe
 
 pub fn put_terrain(t: &crate::terrain::TerrainResult) {
     if let Some(path) = place_file(t.center, "terrain.aztr") {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = t.write_to(&path);
+        let _ = crate::job_log::run("Save terrain profile", || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            t.write_to(&path)
+        });
     }
 }
 

@@ -1,6 +1,9 @@
 //! Small, copyable catalogue keys. The completed runs own the cell values.
 use super::{Geometry, Maps, Method, Metric, Raster, State};
-use crate::{geo::LatLon, raster::ValueRange};
+use crate::{
+    geo::LatLon,
+    raster::{Gradient, ValueRange},
+};
 use chrono::{DateTime, Utc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +80,7 @@ impl State {
         self.editor = None;
         self.threshold = None;
         self.opacity = None;
+        self.gradient = Gradient::Native;
     }
 
     pub(super) fn remove(&mut self, id: u64) {
@@ -113,13 +117,23 @@ impl State {
             self.current = next;
             self.threshold = None;
             self.opacity = None;
+            self.gradient = Gradient::Native;
             self.texture = None;
         }
     }
 
-    pub fn set_appearance(&mut self, opacity: f32, threshold: Option<ValueRange>) {
+    pub fn set_appearance(
+        &mut self,
+        opacity: f32,
+        threshold: Option<ValueRange>,
+        gradient: Gradient,
+    ) {
         let opacity = 0.78 * opacity;
-        if self.opacity.unwrap_or(0.78) != opacity || self.threshold != threshold {
+        if self.opacity.unwrap_or(0.78) != opacity
+            || self.threshold != threshold
+            || self.gradient != gradient
+        {
+            self.gradient = gradient;
             self.opacity = Some(opacity);
             self.threshold = threshold;
             self.texture = None;
@@ -142,6 +156,10 @@ impl State {
         let (id, m, r) = self.entry(output)?.position;
         let run = self.runs.iter().find(|run| run.id == id)?;
         Some((run, &run.methods[m].1[r]))
+    }
+
+    pub fn categories(&self, output: Output) -> &[String] {
+        self.lookup(output).map_or(&[], |(_, raster)| &raster.categories)
     }
 
     pub fn grid(&self, output: Output) -> Option<crate::raster::Grid> {

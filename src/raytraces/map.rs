@@ -354,6 +354,7 @@ pub struct State {
     entries: Vec<outputs::Entry>,
     revision: u64,
     threshold: Option<crate::raster::ValueRange>,
+    gradient: crate::raster::Gradient,
     opacity: Option<f32>,
     texture: Option<display::Display>,
 }
@@ -377,9 +378,18 @@ impl State {
         let control = ctl.clone();
         let status = progress.clone();
         self.error = None;
+        let s = &request.settings;
+        let geometry = if s.geometry == Geometry::Volume { "3D" } else { "2.5D" };
+        let frequency = if s.scanned() { s.sweep_label() } else { format!("{} MHz", s.options.mhz) };
+        let label = s.options.job_label(&request.input, frequency);
+        let activity = crate::job_log::Job::start(format!("{geometry} raytrace #{id} · map · {label}"));
         match std::thread::Builder::new()
             .name("raytrace-map".into())
-            .spawn(move || request.compute(id, resources, &control, &status))
+            .spawn(move || {
+                let result = request.compute(id, resources, &control, &status);
+                activity.complete(&result, control.cancelled());
+                result
+            })
         {
             Ok(worker) => {
                 self.job = Some(Job {
@@ -452,6 +462,7 @@ impl State {
                 maps.settings.ranges,
                 self.opacity.unwrap_or(0.78),
                 self.threshold,
+                self.gradient,
             ));
         }
         let display = self.texture.as_mut().unwrap();
@@ -486,8 +497,8 @@ impl State {
             return;
         }
         let value = display::value_text(raster, idx);
-        response.clone().on_hover_ui_at_pointer(|ui| {
-            ui.strong(format!("{} · {value}", raster.metric.label()));
+        egui::Tooltip::for_widget(response).at_pointer().show(|ui| {
+            ui.strong(format!("{} · {value}", tr(raster.metric.label())));
             let (_, m, _) = self.current.unwrap();
             let (method, rasters) = &maps.methods[m];
             ui.small(format!(

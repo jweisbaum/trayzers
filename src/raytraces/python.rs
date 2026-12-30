@@ -122,6 +122,21 @@ pub(super) fn problem(
         _ => None,
     }
 }
+pub(super) fn verification_geometry(method: Method) -> Geometry {
+    if let Method::External(key, _) = method {
+        if let Some(r) = registered().iter().find(|r| r.key == key) {
+            if !r.spec.geometries.iter().any(|g| g == "sweep") {
+                return if r.spec.geometries.iter().any(|g| g == "section") {
+                    Geometry::Section
+                } else {
+                    Geometry::Volume
+                };
+            }
+        }
+    }
+    Geometry::Sweep
+}
+
 pub(super) fn name(key: u64) -> String {
     REGISTRY
         .read()
@@ -279,7 +294,9 @@ impl Editor {
             if ui.button(tr("Trust, check and save")).clicked() {
                 let draft = self.draft.clone();
                 self.notice = "Checking interpreter and solver…".into();
-                self.pending = Some(std::thread::spawn(move || draft.probe()));
+                self.pending = Some(std::thread::spawn(move || {
+                    crate::job_log::run("Python raytracer check", || draft.probe())
+                }));
                 ui.ctx().request_repaint();
             }
             if ui.button(tr("New")).clicked() {

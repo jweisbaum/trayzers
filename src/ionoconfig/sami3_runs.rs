@@ -23,6 +23,7 @@ pub struct Runs {
 }
 
 struct Job {
+    activity: crate::job_log::Job,
     id: String,
     progress: Arc<Progress>,
     worker: JoinHandle<Result<Snapshot, String>>,
@@ -44,21 +45,34 @@ impl Runs {
         }
     }
 
-    pub fn start(&mut self, c: &IonoConfig) -> Result<(), String> {
+    pub fn start(&mut self, c: &IonoConfig, indices: Option<&crate::realtime::Indices>) -> Result<(), String> {
         if c.model != ModelType::Sami3 || self.active.is_some() {
             return Err("Select a SAMI3 config and wait for any current run to finish.".into());
         }
-        let values = c.values.clone();
+        let configured = c.values.clone();
         let progress = Arc::new(Progress::default());
         let p = Arc::clone(&progress);
         let now = Utc::now();
+        let activity = crate::job_log::Job::start(format!("SAMI3 · {}", c.name));
+        let values = match super::live::sami_values(&configured, indices, now) {
+            Ok(values) => values,
+            Err(e) => {
+                activity.fail(&e);
+                return Err(e);
+            }
+        };
         let backend = crate::compute::current();
         let worker = std::thread::Builder::new()
             .name("sami3".into())
-            .spawn(move || sami3::generate_on(values, now, &p, backend))
+            .spawn(move || {
+                let mut snapshot = sami3::generate_on(values, now, &p, backend)?;
+                snapshot.values = configured;
+                Ok(snapshot)
+            })
             .map_err(|e| e.to_string())?;
         self.messages.remove(&c.id);
         self.active = Some(Job {
+            activity,
             id: c.id.clone(),
             progress,
             worker,
@@ -79,6 +93,7 @@ impl IonoConfigStore {
         }
         let job = self.runs.active.take().unwrap();
         let Some(idx) = self.find_id(&job.id) else {
+            job.activity.cancel();
             return;
         };
         let c = &mut self.items[idx];
@@ -101,6 +116,7 @@ impl IonoConfigStore {
                 Ok(())
             })
         };
+        job.activity.complete(&status, job.progress.cancel.load(Relaxed));
         if let Err(msg) = status {
             self.runs.messages.insert(job.id, msg);
         }
@@ -163,7 +179,7 @@ fn save(dir: &Path, c: &IonoConfig, s: &Snapshot) -> io::Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
     let mut bytes = serde_json::to_vec(&json!({
         "version": 1, "config": c.to_json(),
-        "field_steps": s.field_steps,
+        "field_steps": s.field_steps, "used": s.used,
         "profile_backend": s.profile_backend.to_string(),
         "gpu_profiles": matches!(s.profile_backend, Backend::CubeCl | Backend::Wgpu),
         "valid_at": s.valid_at.to_rfc3339(), "completed_at": s.completed_at.to_rfc3339(),
@@ -254,6 +270,10 @@ fn load(dir: &Path, c: &IonoConfig) -> io::Result<Snapshot> {
             None if header["gpu_profiles"] == true => Backend::Wgpu,
             None => Backend::Cpu,
         },
+        used: match header.get("used") {
+            Some(v) => serde_json::from_value(v.clone()).map_err(|_| invalid())?,
+            None => Default::default(),
+        },
         values: stored.values,
         valid_at: time("valid_at")?,
         completed_at: time("completed_at")?,
@@ -284,15 +304,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("trayzers_sami3_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut store = IonoConfigStore::open(Some(dir.clone()));
-        let values = ModelType::Sami3.defaults();
+        let mut values = ModelType::Sami3.defaults();
+        values.insert("live_speed".into(), Val::Source(super::super::live::Source::Runtime));
+        let mut feed = crate::realtime::Indices::default();
+        feed.sw_speed.push(Utc::now().timestamp(), 410.);
         store.create("Test run", ModelType::Sami3, &values).unwrap();
         let c = store.items[0].clone();
         ionomodel::sync(&store.items);
         assert!(ModelLayer::find("Test run", "tec").is_none());
         let before = Utc::now().timestamp();
-        store.runs.start(&c).unwrap();
+        store.runs.start(&c, Some(&feed)).unwrap();
         let after = Utc::now().timestamp();
-        assert!(store.runs.start(&c).is_err());
+        assert!(store.runs.start(&c, Some(&feed)).is_err());
         finish(&mut store);
         assert!(store.runs.messages.is_empty(), "{:?}", store.runs.messages);
         let first = store.items[0].sami3.clone().unwrap();
@@ -345,6 +368,9 @@ mod tests {
         let mut store = IonoConfigStore::open(Some(dir.clone()));
         let restored = store.items[0].sami3.clone().unwrap();
         assert_eq!(restored.completed_at, first.completed_at);
+        assert_eq!(first.used["speed"], 410.);
+        feed.sw_speed.push(Utc::now().timestamp(), 430.);
+        assert_eq!(restored.used, first.used);
         assert_eq!(restored.profile_backend, first.profile_backend);
         assert_eq!(restored.field_steps, first.field_steps);
         assert!(first.field_steps.iter().any(|&n| n > 0));
@@ -355,7 +381,7 @@ mod tests {
         assert!(!store.items[copy].ready());
         store.remove(copy).unwrap();
 
-        store.runs.start(&store.items[0]).unwrap();
+        store.runs.start(&store.items[0], Some(&feed)).unwrap();
         store.runs.cancel();
         finish(&mut store);
         assert_eq!(store.items[0].sami3.as_ref().unwrap(), &restored);
@@ -368,7 +394,7 @@ mod tests {
         assert!(layer.output().is_none());
         let mut bad = store.items[0].clone();
         bad.values.remove("duration");
-        store.runs.start(&bad).unwrap();
+        store.runs.start(&bad, Some(&feed)).unwrap();
         finish(&mut store);
         assert!(store.runs.messages[&c.id].contains("duration"));
         assert_eq!(store.items[0].sami3.as_ref().unwrap(), &restored);
@@ -376,10 +402,12 @@ mod tests {
         store.update(0, "Renamed", &values).unwrap();
         ionomodel::sync(&store.items);
         assert_eq!(ModelLayer::find("Renamed", "tec"), Some(layer));
-        store.runs.start(&store.items[0]).unwrap();
+        store.runs.start(&store.items[0], Some(&feed)).unwrap();
         finish(&mut store);
         assert!(ionomodel::sync(&store.items));
         let newer = store.items[0].sami3.as_ref().unwrap();
+        assert_eq!(newer.used["speed"], 430.);
+        assert_eq!(restored.used["speed"], 410.);
         assert!(newer.completed_at > restored.completed_at);
         assert!(newer.valid_at > restored.valid_at);
         assert_eq!(layer.entry().unwrap().config.sami3.as_ref().unwrap(), newer);

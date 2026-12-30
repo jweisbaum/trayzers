@@ -167,8 +167,12 @@ impl Settings {
             Some(Val::Number(x)) => *x,
             _ => d,
         };
+        let mut solar_source = text("solar_source", "table");
+        if solar_source == "table" && matches!(v.get("live_r12"), Some(Val::Source(crate::ionoconfig::live::Source::Captured { .. }))) {
+            solar_source = "live".into();
+        }
         Self {
-            solar_source: text("solar_source", "table"),
+            solar_source,
             solar_index: text("solar_index", "f107"),
             f107_user: num("f107_user", 120.0),
             r12_user: num("r12_user", 70.0),
@@ -324,6 +328,7 @@ fn peakh(fo_e: f64, fo_f2: f64, m3000: f64) -> f64 {
 
 /// NeQuick 2 for one month, time and solar activity level.
 pub struct Model {
+    peaks: crate::ionoconfig::peaks::Peaks,
     month: u32,
     ut: f64,
     /// The flux the model runs on, and the R12 that goes with it.
@@ -346,6 +351,7 @@ impl Model {
         let ut = d.time.hour() as f64 + d.time.minute() as f64 / 60.0 + d.time.second() as f64 / 3600.0;
         let mut flux = match s.solar_source.as_str() {
             "daily" => d.f107,
+            "live" => flux_from_r12(d.r12),
             "user" if s.solar_index == "r12" => flux_from_r12(s.r12_user),
             "user" => s.f107_user,
             _ => flux_from_r12(table_r12(d.time.year(), month).unwrap_or(d.r12)),
@@ -373,6 +379,7 @@ impl Model {
             *f2.last_mut().expect("foF2 coefficients") = v;
         }
         Self {
+            peaks: d.peaks.clone(),
             month,
             ut,
             flux,
@@ -401,7 +408,9 @@ impl Model {
             None => crate::ccir::ccir_maps(&self.f2, &self.fm3, self.ut, modip, LatLon::new(lat, lon), self.r12),
         };
 
-        // `ef1r`: foE after Titheridge, foF1 from foE.
+        let fo_f2 = self.peaks.sample(crate::ionoconfig::peaks::Peak::FoF2, p).unwrap_or(fo_f2);
+
+        // foE after Titheridge, foF1 from foE.
         const CHI0: f64 = 86.23292796211615;
         let chin = djoin(90.0 - 0.24 * fexp(20.0 - 0.20 * chi), chi, 12.0, chi - CHI0);
         let ee = fexp(0.3 * lat);

@@ -17,6 +17,7 @@ mod geo;
 mod hdf5;
 mod identity;
 mod i18n;
+mod job_log;
 mod ionex;
 mod iono;
 mod layers;
@@ -77,6 +78,7 @@ pub struct StartupOptions {
     pub location_view: bool,
     /// Open on the Settings page.
     pub settings: bool,
+    pub live_verify: bool,
     pub screenshot: Option<std::path::PathBuf>,
     /// Start a terrain analysis at launch with this antenna height (m above ground).
     pub terrain_height_m: Option<f64>,
@@ -245,6 +247,7 @@ fn parse_args() -> Result<StartupOptions, String> {
             "--interactive" => o.interactive = Some(false),
             "--location-view" => o.location_view = true,
             "--settings" => o.settings = true,
+            "--live-verify" => o.live_verify = true,
             "--interactive-globe" => o.interactive = Some(true),
             "--search" => o.search = Some(value("--search")?),
             "--top" => {
@@ -388,7 +391,7 @@ fn parse_args() -> Result<StartupOptions, String> {
                      \t[--library locations|antennas|ionosphere|benchmark] [--antenna NAME] [--iono-config NAME] [--iono-new iri-2026|nequick-2|e-chaim|nedm|sami3|wam-ipe-nowcast-capture] [--model-layer \"CONFIG/output\"] [--slice-model \"CONFIG/output\"]... [--slice-layer D|E|F=glotec|glotec-height|wamipe|wamipe-height|CONFIG|CONFIG@height]... [--slice-layer density=wamipe|CONFIG] [--pattern-3d] [--pick-map] [--noise-map] [--edit-location] [--point-cloud FILE] [--point-cloud-3d]\n\
                      \t[--chart-window 6h|24h|3d|7d|30d]\n\
                      \t[--models2 MODEL,MODEL,...] [--models2-all] [--models2-map QUANTITY] [--models2-ground fixed|landsea|average|soil|soil+ecmwf] [--models2-height secant|p533|glotec|wamipe|ionosondes]\n\
-                     \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\
+                     \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings | --live-verify] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\
                      layers: {}\n\
                      charts: {}\n\
                      models2: {}\n\

@@ -560,7 +560,7 @@ fn worker(shared: Arc<Shared>, on_change: impl Fn()) {
         if cfg.wspr {
             let key = cfg.window_min;
             if wspr_for != Some(key) || wspr_at.elapsed() >= WSPR_EVERY {
-                let got = fetch_wspr(cfg.window_min);
+                let got = crate::job_log::run("WSPR spots", || fetch_wspr(cfg.window_min));
                 // The settings may have moved on while this was fetched.
                 let mut st = shared.wspr.lock().unwrap();
                 match got {
@@ -591,7 +591,7 @@ fn worker(shared: Arc<Shared>, on_change: impl Fn()) {
 
         if cfg.rbn {
             if !rbn_on || rbn_at.elapsed() >= RBN_EVERY {
-                let got = rbn.poll();
+                let got = crate::job_log::run("Reverse Beacon Network spots", || rbn.poll());
                 let now = chrono::Utc::now().timestamp();
                 let mut st = shared.rbn.lock().unwrap();
                 match got {
@@ -706,19 +706,20 @@ pub fn parse_wspr(tsv: &str) -> Vec<Spot> {
         .collect()
 }
 
+pub(crate) fn wspr_rows(q: &str) -> Result<String, String> {
+    let (status, text) = get(&format!("https://db1.wspr.live/?query={}", percent_encode(q)))?;
+    if status != 200 {
+        return Err(format!(
+            "wspr.live: status {status}: {}",
+            text.lines().next().unwrap_or("").chars().take(120).collect::<String>()
+        ));
+    }
+    Ok(text)
+}
+
 fn fetch_wspr(window_min: u32) -> Result<(Vec<Spot>, Option<u64>), String> {
     let rows = wspr_query(window_min);
-    let ask = |q: &str| -> Result<String, String> {
-        let (status, text) = get(&format!("https://db1.wspr.live/?query={}", percent_encode(q)))?;
-        if status != 200 {
-            return Err(format!(
-                "wspr.live: status {status}: {}",
-                text.lines().next().unwrap_or("").chars().take(120).collect::<String>()
-            ));
-        }
-        Ok(text)
-    };
-    let spots = parse_wspr(&ask(&rows)?);
+    let spots = parse_wspr(&wspr_rows(&rows)?);
     let total = Some(spots.len() as u64);
     Ok((spots, total))
 }
@@ -851,7 +852,9 @@ fn psk_worker(shared: Arc<Shared>, on_change: impl Fn()) {
             continue;
         }
         let started = Instant::now();
-        let result = psk_session(&shared, &wanted, &on_change);
+        let result = crate::job_log::run("PSK Reporter stream", || {
+            psk_session(&shared, &wanted, &on_change)
+        });
         if wanted().is_none() {
             // Switched off: nothing is kept.
             *shared.psk.lock().unwrap() = SourceState::default();

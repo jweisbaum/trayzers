@@ -16,7 +16,7 @@ pub const ABOUT: &str = "The COSPAR and URSI reference model: monthly averages o
 pub const SOURCES: &str = "Options from the JF switch table in irisub.for (version 2026.04), the prompts of iritest.for and 00_readme.txt at irimodel.org/IRI-2026. The label beside each option is the switch it sets.";
 
 const MODEL_USER: [(&str, &str); 2] = [("model", "Model"), ("user", "User value")];
-const FILE_USER: [(&str, &str); 2] = [("file", "Indices file"), ("user", "User value")];
+const FILE_USER: [(&str, &str); 2] = [("file", "Real-time inputs"), ("user", "User value")];
 const MHZ: (f64, f64, f64, usize) = (0.1, 99.9, 0.1, 2);
 
 pub fn options() -> Vec<Opt> {
@@ -169,22 +169,22 @@ pub fn options() -> Vec<Opt> {
             &[("iri", "irimodel.org release"), ("daily", "Daily updates (E-CHAIM site)")], "iri",
             "IRI reads its solar, ionospheric and magnetic indices from two files. The IRI site renews them a few times a year, so recent dates run on predicted values; the E-CHAIM project publishes daily updates of the same two files, which matters for the storm models and for recent dates."),
         Opt::choice("rz12_source", "Sunspot number Rz12", "JF(17)", &FILE_USER, "file",
-            "The 12-month running mean sunspot number: read from the indices file for the date, or a value you give. If you give Rz12 and not IG12, IG12 is worked out from it."),
+            "Choose the smoothed sunspot number under Real-time inputs or enter it here. A manual Rz12 alone also determines IG12."),
         Opt::number("rz12_user", "Rz12 value", "OARR(33)", (0.0, 400.0, 1.0, 1), "", 70.0,
             "The 12-month running mean sunspot number to use.")
             .when("rz12_source", &["user"]).sub(),
         Opt::choice("ig12_source", "Ionospheric index IG12", "JF(27)", &FILE_USER, "file",
-            "The 12-month running mean of the global ionosonde index IG, which drives the foF2 map: read from the indices file, or a value you give."),
+            "The smoothed global ionosonde index drives the foF2 map. A manual IG12 alone also determines Rz12."),
         Opt::number("ig12_user", "IG12 value", "OARR(39)", (-50.0, 400.0, 1.0, 1), "", 70.0,
             "The IG12 index to use.")
             .when("ig12_source", &["user"]).sub(),
         Opt::choice("f107d_source", "Daily F10.7", "JF(25)", &FILE_USER, "file",
-            "The solar radio flux of the day: read from the indices file, or a value you give. A value given alone is also used for the 81-day and yearly means."),
+            "Choose daily solar flux under Real-time inputs or enter it here. A manual daily value alone also sets the 81-day and yearly means."),
         Opt::number("f107d_user", "Daily F10.7 value", "OARR(41)", (50.0, 500.0, 1.0, 1), "sfu", 120.0,
             "The daily 10.7 cm solar flux to use.")
             .when("f107d_source", &["user"]).sub(),
         Opt::choice("f107_81_source", "81-day mean F10.7", "JF(32)", &FILE_USER, "file",
-            "The 81-day average solar flux: read from the indices file, or a value you give. A value given alone is also used for the daily and yearly values."),
+            "Choose the mean flux under Real-time inputs or enter it here. A manual 81-day value alone also sets the daily and yearly values."),
         Opt::number("f107_81_user", "81-day F10.7 value", "OARR(46)", (50.0, 500.0, 1.0, 1), "sfu", 120.0,
             "The 81-day mean 10.7 cm solar flux to use.")
             .when("f107_81_source", &["user"]).sub(),
@@ -226,14 +226,14 @@ pub fn iri_switches(values: &Values) -> [bool; 50] {
     set(5, is("fof2_map", "ccir"));
     set(6, is("ion_model", "ds1995"));
     set(7, on("topside_f107_limit"));
-    set(8, is("fof2_source", "model"));
-    set(9, is("hmf2_source", "model"));
+    set(8, !is("fof2_source", "user"));
+    set(9, !is("hmf2_source", "user"));
     set(10, is("te_ne", "standard"));
     set(11, is("profile_form", "standard"));
-    set(13, is("fof1_source", "model"));
+    set(13, !is("fof1_source", "user"));
     set(14, is("hmf1_source", "model"));
-    set(15, is("foe_source", "model"));
-    set(16, is("hme_source", "model"));
+    set(15, !is("foe_source", "user"));
+    set(16, !is("hme_source", "user"));
     set(17, is("rz12_source", "file"));
     set(18, is("magnetic_field", "igrf"));
     // (19, 20): (t,t) Scotto, (t,f) with L condition, (f,t) Ducharme, (f,f) none.

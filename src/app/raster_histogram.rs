@@ -5,8 +5,7 @@ use crate::i18n::tr;
 use crate::{
     geo::{LatLon, EARTH_RADIUS_KM},
     layers::{self, Alt, MapView},
-    raster::Grid,
-    realtime::spectral,
+    raster::{Gradient, Grid},
 };
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use h3o::{CellIndex, LatLng, Resolution};
@@ -34,7 +33,7 @@ impl HistogramLayer {
 
     /// Run at most one job at a time. After a slider drag or a feed update,
     /// discard stale results and only start the most recent request.
-    pub fn update(&mut self, ctx: &egui::Context, level: u8) {
+    pub fn update(&mut self, ctx: &egui::Context, level: u8, field: bool) {
         if self.level != Some(level) {
             self.data = None;
         }
@@ -59,7 +58,16 @@ impl HistogramLayer {
         let grids = self.inputs.clone();
         let ctx = ctx.clone();
         rayon::spawn(move || {
-            let _ = tx.send(Histogram::build(level, &grids));
+            let activity = crate::job_log::Job::start(format!("H3 histogram · level {level}"));
+            let data = Histogram::compute(level, &grids, field);
+            let empty = data.is_none();
+            if tx.send(data).is_err() {
+                activity.cancel();
+            } else if empty {
+                activity.fail("No valid raster samples.");
+            } else {
+                activity.succeed();
+            }
             ctx.request_repaint();
         });
     }
@@ -87,12 +95,19 @@ pub(super) struct Histogram {
     high: f64,
     total: Counts,
     cells: HashMap<CellIndex, Counts>,
-    centers: Vec<(LatLon, CellIndex, Color32)>,
+    // Keep the most frequent bin, independent of the current display colours.
+    centers: Vec<(LatLon, CellIndex, u8)>,
+    pub mean: Option<Grid>,
+    gradient: Gradient,
+    auto_scale: bool,
     // Independent caches for the main and split maps, discarded with the data.
     drawings: [Option<Drawing>; 2],
 }
 
+type Colors = [Color32; BINS];
+
 struct Drawing {
+    colors: Colors,
     view: MapView,
     pixels_per_point: f32,
     shapes: Vec<Shape>,
@@ -100,14 +115,13 @@ struct Drawing {
     dots: Vec<(Pos2, CellIndex)>,
 }
 
-fn bin_color(i: usize, flat: bool) -> Color32 {
-    let t = if flat { 0.5 } else { i as f32 / (BINS - 1) as f32 };
-    let [r, g, b] = spectral(t);
-    Color32::from_rgb(r as u8, g as u8, b as u8)
-}
-
 impl Histogram {
+    #[cfg(test)]
     fn build(level: u8, grids: &[Grid]) -> Option<Self> {
+        Self::compute(level, grids, false)
+    }
+
+    fn compute(level: u8, grids: &[Grid], field: bool) -> Option<Self> {
         let resolution = Resolution::try_from(level).ok()?;
         let (low, high) = grids
             .iter()
@@ -134,6 +148,11 @@ impl Histogram {
                 layouts.push(vec![grid]);
             }
         }
+        // In field modes reconstruct the exact H3 cell means on the finest
+        // available input layout. Reuse the cell indices from grouping.
+        let mut sums = HashMap::new();
+        let mut reference = None;
+        let mut nodes = Vec::new();
         for group in layouts {
             let grid = group[0];
             let indices: Vec<_> = (0..grid.values().len())
@@ -146,7 +165,7 @@ impl Histogram {
                     Some(LatLng::new(p.lat, p.lon).ok()?.to_cell(resolution))
                 })
                 .collect();
-            for (i, cell) in indices.into_iter().enumerate() {
+            for (i, cell) in indices.iter().copied().enumerate() {
                 let Some(cell) = cell else { continue };
                 let counts = cells.entry(cell).or_insert([0; BINS]);
                 for g in &group {
@@ -159,25 +178,53 @@ impl Histogram {
                     } else {
                         (((value as f64 - low) / (high - low) * BINS as f64) as usize).min(BINS - 1)
                     };
+                    if field {
+                        *sums.entry(cell).or_insert(0f64) += value as f64;
+                    }
                     counts[bin] += 1;
                     total[bin] += 1;
                 }
+            }
+            if field && indices.len() > nodes.len() {
+                reference = Some(grid);
+                nodes = indices;
             }
         }
         if cells.is_empty() {
             return None;
         }
+        let mean = reference.map(|grid| {
+            let values = nodes
+                .into_par_iter()
+                .map(|cell| {
+                    cell.map_or(f32::NAN, |key| {
+                        (sums[&key] / cells[&key].iter().sum::<u32>() as f64) as f32
+                    })
+                })
+                .collect();
+            grid.with_values(values)
+        });
         let mut centers: Vec<_> = cells
             .par_iter()
             .map(|(&cell, counts)| {
                 let p = LatLng::from(cell);
                 let most = (0..BINS).max_by_key(|&i| counts[i]).unwrap();
-                let color = bin_color(most, low == high);
-                (LatLon::new(p.lat(), p.lng()), cell, color)
+                (LatLon::new(p.lat(), p.lng()), cell, most as u8)
             })
             .collect();
         centers.par_sort_unstable_by(|a, b| a.0.lat.total_cmp(&b.0.lat));
-        Some(Self { resolution, low, high, total, cells, centers, drawings: [None, None] })
+        Some(Self {
+            resolution,
+            low,
+            high,
+            total,
+            cells,
+            centers,
+            mean,
+            auto_scale: false,
+            gradient: Gradient::Native,
+            drawings: [None, None],
+        })
     }
 
     fn bins(&self) -> usize {
@@ -204,11 +251,33 @@ impl Histogram {
         }
     }
 
-    fn color(&self, i: usize) -> Color32 {
-        bin_color(i, self.low == self.high)
+    pub fn set_gradient(&mut self, gradient: Gradient) {
+        if self.gradient != gradient {
+            self.gradient = gradient;
+            self.drawings = [None, None];
+        }
     }
 
-    fn chart(&self, shapes: &mut Vec<Shape>, center: Pos2, radius: f32, counts: &Counts) {
+    pub fn set_auto_scale(&mut self, enabled: bool) {
+        if self.auto_scale != enabled {
+            self.auto_scale = enabled;
+            self.drawings = [None, None];
+        }
+    }
+
+    fn color(&self, i: usize) -> Color32 {
+        let t = if self.low == self.high { 0.5 } else { i as f32 / (BINS - 1) as f32 };
+        self.gradient.color(t)
+    }
+
+    fn chart(
+        &self,
+        shapes: &mut Vec<Shape>,
+        center: Pos2,
+        radius: f32,
+        counts: &Counts,
+        colors: &Colors,
+    ) {
         shapes.push(
             egui::epaint::CircleShape {
                 center,
@@ -219,7 +288,7 @@ impl Histogram {
             .into(),
         );
         if self.bins() == 1 {
-            shapes.push(Shape::circle_filled(center, radius, self.color(0)));
+            shapes.push(Shape::circle_filled(center, radius, colors[0]));
             return;
         }
         let peak = *counts.iter().max().unwrap() as f32;
@@ -229,7 +298,7 @@ impl Histogram {
             if count == 0 {
                 continue;
             }
-            let color = self.color(i);
+            let color = colors[i];
             let r = radius * (count as f32 / peak).sqrt();
             let base = mesh.vertices.len() as u32;
             mesh.colored_vertex(center, color);
@@ -247,13 +316,16 @@ impl Histogram {
     }
 
     pub fn preview_total(&self, ui: &mut egui::Ui) {
-        self.preview(ui, &self.total);
+        let colors = self.drawings[0]
+            .as_ref()
+            .map_or_else(|| std::array::from_fn(|i| self.color(i)), |d| d.colors);
+        self.preview(ui, &self.total, &colors);
     }
 
-    fn preview(&self, ui: &mut egui::Ui, counts: &Counts) {
+    fn preview(&self, ui: &mut egui::Ui, counts: &Counts, colors: &Colors) {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(80.), egui::Sense::hover());
         let mut shapes = Vec::with_capacity(2);
-        self.chart(&mut shapes, rect.center(), 38., counts);
+        self.chart(&mut shapes, rect.center(), 38., counts, colors);
         ui.painter().extend(shapes);
     }
 
@@ -278,17 +350,40 @@ impl Histogram {
             .par_iter()
             .step_by(stride)
             .with_min_len(1024)
-            .filter_map(|&(p, cell, color)| {
+            .filter_map(|&(p, cell, bin)| {
                 if matches!(view.alt, Some(Alt::Mercator { .. }))
                     && p.lat.abs() > layers::MERCATOR_MAX_LAT
                 {
                     return None;
                 }
                 let center = view.to_screen(p).filter(|&p| clip.contains(p))?;
-                Some((center, cell, color))
+                Some((center, cell, bin))
             })
             .collect();
-        for (center, cell, color) in visible {
+        // Keep the bin edges and counts stable. Stretch only their colours.
+        let colors: Colors = if self.auto_scale && !visible.is_empty() {
+            let mut low = BINS;
+            let mut high = 0;
+            for &(_, cell, _) in &visible {
+                let bins = &self.cells[&cell];
+                low = low.min(bins.iter().position(|&n| n > 0).unwrap());
+                high = high.max(bins.iter().rposition(|&n| n > 0).unwrap());
+                if low == 0 && high == BINS - 1 {
+                    break;
+                }
+            }
+            std::array::from_fn(|i| {
+                self.gradient.color(if low == high {
+                    0.5
+                } else {
+                    (i.clamp(low, high) - low) as f32 / (high - low) as f32
+                })
+            })
+        } else {
+            std::array::from_fn(|i| self.color(i))
+        };
+        for (center, cell, bin) in visible {
+            let color = colors[bin as usize];
             let margin = match view.alt {
                 None => view.radius_px - center.distance(view.center_px),
                 Some(Alt::Globe { radius_px, .. }) => {
@@ -314,7 +409,7 @@ impl Histogram {
                 }
             }
             if radius >= 4. {
-                self.chart(&mut shapes, center, radius, &self.cells[&cell]);
+                self.chart(&mut shapes, center, radius, &self.cells[&cell], &colors);
             } else if margin > 1. {
                 // Keep all tiny markers in one texture. Only a single quad
                 // goes through egui on subsequent frames, including hover.
@@ -351,7 +446,7 @@ impl Histogram {
                 })
                 .collect();
         }
-        Drawing { view: *view, pixels_per_point, shapes, texture, dots }
+        Drawing { colors, view: *view, pixels_per_point, shapes, texture, dots }
     }
 
     pub fn draw(
@@ -360,6 +455,7 @@ impl Histogram {
         view: &MapView,
         response: &egui::Response,
         opacity: f32,
+        unit: &str,
     ) {
         if opacity <= 0. {
             return;
@@ -403,22 +499,22 @@ impl Histogram {
                 .map(|(_, cell)| cell)
         };
         if let Some(cell) = hovered.or_else(closest_dot) {
-            self.tooltip(response, cell);
+            self.tooltip(response, cell, unit, &drawing.colors);
         }
     }
 
-    fn tooltip(&self, response: &egui::Response, cell: CellIndex) {
+    fn tooltip(&self, response: &egui::Response, cell: CellIndex, unit: &str, colors: &Colors) {
         let counts = &self.cells[&cell];
-        response.clone().on_hover_ui_at_pointer(|ui| {
+        egui::Tooltip::for_widget(response).at_pointer().show(|ui| {
             ui.strong(format!("H3  {cell}"));
             ui.horizontal(|ui| {
-                self.preview(ui, counts);
+                self.preview(ui, counts, colors);
                 egui::Grid::new("h3_raster_counts").spacing([8., 2.]).show(ui, |ui| {
                     for (i, count) in counts.iter().enumerate().take(self.bins()) {
                         let (rect, _) =
                             ui.allocate_exact_size(Vec2::splat(10.), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 2., self.color(i));
-                        ui.small(self.range(i, i + 1));
+                        ui.painter().rect_filled(rect, 2., colors[i]);
+                        ui.small(format!("{} {}", self.range(i, i + 1), tr(unit)));
                         ui.strong(count.to_string());
                         ui.end_row();
                     }
@@ -504,7 +600,7 @@ mod tests {
         let mut frame = |view: MapView, opacity| {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let response = ui.allocate_rect(view.square(), egui::Sense::hover());
-                hist.draw(ui.painter(), &view, &response, opacity);
+                hist.draw(ui.painter(), &view, &response, opacity, "MHz");
             });
             out.textures_delta.clear();
             let drawing = hist.drawings[usize::from(view.alt.is_some())].as_ref().unwrap();
@@ -525,6 +621,24 @@ mod tests {
         assert_eq!(first, frame(main, 0.));
         assert_ne!(first, frame(MapView { top_az_deg: 90., ..main }, 1.));
         assert_eq!(other, frame(split, 0.25));
+        let counts = hist.total;
+        hist.set_gradient(Gradient::Native);
+        assert!(hist.drawings.iter().all(Option::is_some));
+        hist.set_gradient(Gradient::Plasma);
+        assert!(hist.drawings.iter().all(Option::is_none));
+        assert_eq!(hist.color(0), Gradient::Plasma.color(0.));
+        assert_eq!(hist.total, counts);
+    }
+
+    #[test]
+    fn h3_field_uses_cell_means_not_bin_midpoints() {
+        let grids = [row(0., &[2., 8.]), row(0., &[5., f32::NAN])];
+        let h = Histogram::compute(6, &grids, true).unwrap();
+        assert_eq!(h.mean.unwrap().values(), &[3.5, 8.]);
+        let mut h = Histogram::build(6, &grids).unwrap();
+        let counts = h.total;
+        h.set_auto_scale(true);
+        assert_eq!(h.total, counts);
     }
 
     #[test]
@@ -543,7 +657,7 @@ mod tests {
         let mut layer = HistogramLayer { level: Some(2), pending: Some(rx), ..Default::default() };
         layer.clear();
         tx.send(Histogram::build(2, &[row(0., &[3.])])).unwrap();
-        layer.update(&egui::Context::default(), 2);
+        layer.update(&egui::Context::default(), 2, false);
         assert!(layer.data.is_none());
         assert!(layer.pending.is_none());
     }
@@ -573,7 +687,7 @@ mod tests {
             };
             let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
                 let response = ui.allocate_rect(view.square(), egui::Sense::hover());
-                hist.draw(ui.painter(), &view, &response, 1.);
+                hist.draw(ui.painter(), &view, &response, 1., "MHz");
             });
             out.textures_delta.clear();
             let vertices = out

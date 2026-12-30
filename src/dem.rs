@@ -186,9 +186,10 @@ impl DemFetch {
         let state = Arc::clone(&self.state);
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
-            let ok = tiles
-                .iter()
-                .all(|t| crate::terrain::fetch_tile(*t, Some(&dir)).is_ok());
+            let label = format!("Elevation tiles · {:.4}, {:.4}", center.lat, center.lon);
+            let ok = crate::job_log::run(label, || {
+                tiles.iter().try_for_each(|t| crate::terrain::fetch_tile(*t, Some(&dir)).map(|_| ()))
+            }).is_ok();
             {
                 let mut st = state.lock().unwrap();
                 st.running.remove(&key);

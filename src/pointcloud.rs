@@ -939,7 +939,10 @@ impl ImportJob {
                             std::thread::sleep(std::time::Duration::from_millis(150));
                         }
                     });
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let activity = crate::job_log::Job::start(format!("Point cloud import · {name}"));
                     let r = import(&path, &done, &total, &cancel);
+                    activity.complete(&r, cancel.load(Ordering::Relaxed));
                     ticking.store(false, Ordering::Relaxed);
                     r
                 });

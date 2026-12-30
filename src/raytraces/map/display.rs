@@ -3,6 +3,7 @@
 use super::{Metric, Raster};
 use crate::geo::LatLon;
 use crate::layers::{Alt, MapView, Style};
+use crate::raster::Gradient;
 use egui::{Align2, Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -12,6 +13,7 @@ pub(super) struct Display {
     pixels: Arc<egui::ColorImage>,
     projected: Option<(Projection, TextureHandle)>,
     scale: Scale,
+    gradient: Gradient,
 }
 
 /// Geographic lookup for both the hover readout and the split map.
@@ -130,7 +132,20 @@ fn signed(metric: Metric) -> bool {
     )
 }
 
-fn ramp(metric: Metric, t: f32) -> Color32 {
+fn category_swatch(raster: &Raster, i: usize, gradient: Gradient) -> Color32 {
+    if gradient == Gradient::Native {
+        return category_color(raster, i);
+    }
+    let count = raster.categories.len();
+    // The endpoints of a cyclic palette are identical.
+    let steps = if gradient == Gradient::Twilight { count } else { count.saturating_sub(1) };
+    gradient.color(if count <= 1 { 0.5 } else { i as f32 / steps as f32 })
+}
+
+fn ramp(metric: Metric, t: f32, gradient: Gradient) -> Color32 {
+    if gradient != Gradient::Native {
+        return gradient.color(t);
+    }
     if signed(metric) {
         let end = if t < 0.5 {
             Color32::from_rgb(47, 122, 249)
@@ -204,14 +219,14 @@ impl Scale {
         Self::Numeric { low, high, log }
     }
 
-    fn color(&self, raster: &Raster, value: f32) -> Color32 {
+    fn color(&self, raster: &Raster, value: f32, gradient: Gradient) -> Color32 {
         if !value.is_finite() {
             return Color32::TRANSPARENT;
         }
         match *self {
             Self::Empty => Color32::TRANSPARENT,
             Self::Categories(_) => category(value, raster.categories.len())
-                .map_or(Color32::TRANSPARENT, |i| category_color(raster, i)),
+                .map_or(Color32::TRANSPARENT, |i| category_swatch(raster, i, gradient)),
             Self::Numeric { low, high, log } => {
                 let t = if low == high {
                     0.5
@@ -220,7 +235,7 @@ impl Scale {
                 } else {
                     (value - low) / (high - low)
                 };
-                ramp(raster.metric, t.clamp(0., 1.))
+                ramp(raster.metric, t.clamp(0., 1.), gradient)
             }
         }
     }
@@ -254,7 +269,7 @@ fn numeric(metric: Metric, value: f32) -> String {
 
 pub(super) fn value_text(raster: &Raster, index: usize) -> String {
     let Some(&v) = raster.values.get(index).filter(|v| v.is_finite()) else {
-        return "No data".to_owned();
+        return crate::i18n::tr("No data").to_owned();
     };
     if raster.metric == Metric::ArcPreference {
         let arc = if v > 0. { "Long" } else { "Short" };
@@ -269,7 +284,7 @@ pub(super) fn value_text(raster: &Raster, index: usize) -> String {
         numeric(raster.metric, v)
     } else {
         category(v, raster.categories.len())
-            .map_or_else(|| "No data".to_owned(), |i| raster.categories[i].clone())
+            .map_or_else(|| crate::i18n::tr("No data").to_owned(), |i| raster.categories[i].clone())
     }
 }
 
@@ -281,6 +296,7 @@ impl Display {
         ranges: usize,
         opacity: f32,
         threshold: Option<crate::raster::ValueRange>,
+        gradient: Gradient,
     ) -> Self {
         let scale = Scale::new(raster);
         let opacity = opacity.clamp(0., 1.);
@@ -291,7 +307,7 @@ impl Display {
                 if threshold.is_some_and(|t| !(t.low..=t.high).contains(&v)) {
                     Color32::TRANSPARENT
                 } else {
-                    scale.color(raster, v).gamma_multiply(opacity)
+                    scale.color(raster, v, gradient).gamma_multiply(opacity)
                 }
             })
             .collect();
@@ -305,6 +321,7 @@ impl Display {
             pixels,
             projected: None,
             scale,
+            gradient,
         }
     }
 
@@ -436,7 +453,7 @@ impl Display {
                     }
                     let chip =
                         Rect::from_center_size(Pos2::new(origin.x + 5., y), Vec2::splat(10.));
-                    painter.rect_filled(chip, 2., category_color(raster, i));
+                    painter.rect_filled(chip, 2., category_swatch(raster, i, self.gradient));
                     text(
                         origin.x + 16.,
                         y,
@@ -457,14 +474,14 @@ impl Display {
                     (numeric(metric, low), "0", numeric(metric, high))
                 };
                 if low == high {
-                    painter.rect_filled(bar, 1., ramp(metric, 0.5));
+                    painter.rect_filled(bar, 1., ramp(metric, 0.5, self.gradient));
                     text(bar.center().x, top + 12., Align2::CENTER_TOP, &left);
                     return;
                 }
                 for j in 0..64 {
                     let at = |n| origin.x + width * n as f32 / 64.;
                     let strip = Rect::from_x_y_ranges(at(j)..=at(j + 1) + 0.5, bar.y_range());
-                    painter.rect_filled(strip, 0., ramp(metric, j as f32 / 63.));
+                    painter.rect_filled(strip, 0., ramp(metric, j as f32 / 63., self.gradient));
                 }
                 text(origin.x, top + 12., Align2::LEFT_TOP, &left);
                 if signed(metric) && width >= 175. {
@@ -494,8 +511,9 @@ mod tests {
         let r = raster(Metric::MinPower, vec![0.01, 1., 100., f32::NAN]);
         let s = Scale::new(&r);
         assert!(matches!(s, Scale::Numeric { log: true, .. }));
-        assert_eq!(s.color(&r, 1.), ramp(r.metric, 0.5));
-        assert_eq!(s.color(&r, f32::NAN), Color32::TRANSPARENT);
+        assert_eq!(s.color(&r, 1., Gradient::Native), ramp(r.metric, 0.5, Gradient::Native));
+        assert_eq!(s.color(&r, 1., Gradient::Viridis), Gradient::Viridis.color(0.5));
+        assert_eq!(s.color(&r, f32::NAN, Gradient::Native), Color32::TRANSPARENT);
         assert_eq!(value_text(&r, 1), "1 W");
         assert_eq!(value_text(&r, 3), "No data");
     }
@@ -506,22 +524,26 @@ mod tests {
         assert!(matches!(Scale::new(&r), Scale::Empty));
         r.values.extend([-3., 9.]);
         let s = Scale::new(&r);
-        assert_eq!(s.color(&r, 0.), ramp(r.metric, 0.5));
-        assert_ne!(s.color(&r, -3.), s.color(&r, 3.));
+        assert_eq!(s.color(&r, 0., Gradient::Native), ramp(r.metric, 0.5, Gradient::Native));
+        assert_ne!(s.color(&r, -3., Gradient::Native), s.color(&r, 3., Gradient::Native));
         let r = raster(Metric::Snr, vec![-10., -10.00001]);
         let s = Scale::new(&r);
-        assert_eq!(s.color(&r, r.values[0]), s.color(&r, r.values[1]));
+        assert_eq!(
+            s.color(&r, r.values[0], Gradient::Native),
+            s.color(&r, r.values[1], Gradient::Native)
+        );
     }
 
     #[test]
     fn polar_threshold_hides_outside_values_without_recoloring_the_layer() {
         let r = raster(Metric::Snr, vec![-1., 0., 3., 4.]);
-        let filter = crate::raster::ValueRange {low: 0., high: 3.};
-        let d = Display::new(&egui::Context::default(), &r, 2, 2, 0.5, Some(filter));
+        let filter = crate::raster::ValueRange { low: 0., high: 3. };
+        let d =
+            Display::new(&egui::Context::default(), &r, 2, 2, 0.5, Some(filter), Gradient::Native);
         let pixels = d.pixels.pixels();
         assert_eq!(pixels[0], Color32::TRANSPARENT);
-        assert_eq!(pixels[1], d.scale.color(&r, 0.).gamma_multiply(0.5));
-        assert_eq!(pixels[2], d.scale.color(&r, 3.).gamma_multiply(0.5));
+        assert_eq!(pixels[1], d.scale.color(&r, 0., Gradient::Native).gamma_multiply(0.5));
+        assert_eq!(pixels[2], d.scale.color(&r, 3., Gradient::Native).gamma_multiply(0.5));
         assert_eq!(pixels[3], Color32::TRANSPARENT);
     }
 
@@ -529,13 +551,20 @@ mod tests {
     fn categorical_map_uses_exact_indices_and_range_along_texture_width() {
         let mut r = raster(Metric::Mode, vec![0., 1., f32::NAN, -1., 0.3, 8.]);
         r.categories = vec!["1E".into(), "2F2".into()];
-        let d = Display::new(&egui::Context::default(), &r, 2, 3, 0.5, None);
+        let d = Display::new(&egui::Context::default(), &r, 2, 3, 0.5, None, Gradient::Native);
         assert_eq!(d.texture.resolution(), [3, 2]);
         assert_eq!(value_text(&r, 1), "2F2");
-        assert_ne!(d.scale.color(&r, 0.), d.scale.color(&r, 1.));
+        assert_ne!(
+            d.scale.color(&r, 0., Gradient::Native),
+            d.scale.color(&r, 1., Gradient::Native)
+        );
+        for g in [Gradient::Grayscale, Gradient::Twilight] {
+            assert_eq!(d.scale.color(&r, 0., g), g.color(0.));
+            assert_ne!(d.scale.color(&r, 0., g), d.scale.color(&r, 1., g));
+        }
         for i in 2..r.values.len() {
             assert_eq!(value_text(&r, i), "No data");
-            assert_eq!(d.scale.color(&r, r.values[i]), Color32::TRANSPARENT);
+            assert_eq!(d.scale.color(&r, r.values[i], Gradient::Native), Color32::TRANSPARENT);
         }
     }
 
@@ -553,7 +582,7 @@ mod tests {
                     ..
                 }
             ));
-            assert_eq!(s.color(&r, 99.99), s.color(&r, 100.));
+            assert_eq!(s.color(&r, 99.99, Gradient::Native), s.color(&r, 100., Gradient::Native));
         }
         for (metric, floor) in [(Asymmetry, 100.), (Rpwrg, 1.)] {
             let r = raster(metric, vec![-0.03, 0.01]);
@@ -610,7 +639,7 @@ mod tests {
             ) {
                 r.categories = vec!["First".into(), "Second".into()];
             }
-            let d = Display::new(&ctx, &r, 2, 2, 0.5, None);
+            let d = Display::new(&ctx, &r, 2, 2, 0.5, None, Gradient::Native);
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 d.legend(
                     ui.painter(),
@@ -658,7 +687,7 @@ mod tests {
             alt: None,
         };
         let r = raster(Metric::Muf, vec![1.; 360 * 240]);
-        let d = Display::new(&ctx, &r, 360, 240, 1., None);
+        let d = Display::new(&ctx, &r, 360, 240, 1., None, Gradient::Native);
         let mut out = ctx.run_ui(Default::default(), |ui| d.draw(ui.painter(), &view, 60.));
         let mesh = out
             .shapes
@@ -721,7 +750,8 @@ mod tests {
     fn split_texture_is_reused_only_while_its_projection_is_current() {
         let ctx = egui::Context::default();
         let center = LatLon::new(0., 0.);
-        let mut display = Display::new(&ctx, &raster(Metric::Snr, vec![1.; 4]), 4, 1, 1., None);
+        let mut display =
+            Display::new(&ctx, &raster(Metric::Snr, vec![1.; 4]), 4, 1, 1., None, Gradient::Native);
         let mut render = |lon0| {
             let view = MapView {
                 proj: crate::geo::AzEq::new(center),

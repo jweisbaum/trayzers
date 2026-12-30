@@ -84,6 +84,7 @@ fn sami_keeps_original_nodes_and_closes_the_longitude_seam() {
         })
         .collect();
     c.sami3 = Some(Arc::new(ionomodel::sami3::Snapshot {
+            used: Default::default(),
         field_steps: [0; 3],
         profile_backend: Default::default(),
         values: c.values.clone(),

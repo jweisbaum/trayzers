@@ -1145,6 +1145,7 @@ impl NoiseFetch {
     fn start(
         &self,
         id: &str,
+        label: String,
         job: impl FnOnce() -> Result<Fetched, String> + Send + 'static,
         on_done: impl Fn() + Send + 'static,
     ) {
@@ -1160,7 +1161,7 @@ impl NoiseFetch {
         std::thread::Builder::new()
             .name("noise lookup".into())
             .spawn(move || {
-                let result = job();
+                let result = crate::job_log::run(label, job);
                 if let Err(e) = &result {
                     log::warn!("noise: {e}");
                 }
@@ -1193,6 +1194,7 @@ impl NoiseFetch {
     ) {
         self.start(
             id,
+            format!("{} · {:.4}, {:.4}", dataset.label(), at.lat, at.lon),
             move || fetch_density(dataset, at, cached).map(Fetched::Density),
             on_done,
         );
@@ -1200,7 +1202,12 @@ impl NoiseFetch {
 
     /// Ask OpenStreetMap for the noise sources around `at`, for location `id`.
     pub fn start_sources(&self, id: &str, at: LatLon, on_done: impl Fn() + Send + 'static) {
-        self.start(id, move || fetch_sources(at).map(Fetched::Sources), on_done);
+        self.start(
+            id,
+            format!("OpenStreetMap noise sources · {:.4}, {:.4}", at.lat, at.lon),
+            move || fetch_sources(at).map(Fetched::Sources),
+            on_done,
+        );
     }
 
     pub fn is_running(&self, id: &str) -> bool {

@@ -571,13 +571,15 @@ impl AntennaStore {
         cache.insert(key.clone(), GroundState::Running);
         drop(cache);
         let cache = Arc::clone(&self.ground_patterns);
+        let name = self.items[idx].name.clone();
         let repaint = self.repaint.clone();
         std::thread::Builder::new()
             .name(format!("ground solve {}", key.0))
             .spawn(move || {
                 let mut over = (*model).clone();
                 over.ground = Ground::Real { eps_r, sigma };
-                let state = match mom::solve(&over) {
+                let label = format!("Antenna ground solve · {name} · εr {eps_r}, σ {sigma}");
+                let state = match crate::job_log::run(label, || mom::solve(&over)) {
                     Ok(s) => GroundState::Done(Arc::new(s.pattern)),
                     Err(e) => {
                         log::warn!(
@@ -724,7 +726,9 @@ impl SolveQueue {
             .name(format!("solve {id}"))
             .spawn(move || {
                 let t0 = std::time::Instant::now();
-                let result = mom::solve(&model);
+                let name = if model.title.is_empty() { &id } else { &model.title };
+                let label = format!("Antenna solve · {name} · {} MHz", model.freq_mhz);
+                let result = crate::job_log::run(label, || mom::solve(&model));
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 match &result {
                     Ok(s) => log::info!(

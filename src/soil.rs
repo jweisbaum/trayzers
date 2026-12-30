@@ -500,6 +500,9 @@ impl SoilFetch {
         std::thread::Builder::new()
             .name("soilgrids".into())
             .spawn(move || {
+                let activity = crate::job_log::Job::start(format!(
+                    "SoilGrids · {:.4}, {:.4}", at.lat, at.lon
+                ));
                 let kept = cached
                     .then(|| crate::cache::place_json(at, "soilgrids.json"))
                     .flatten()
@@ -514,6 +517,7 @@ impl SoilFetch {
                         r
                     }
                 };
+                activity.result(&result);
                 if let Err(e) = &result {
                     log::warn!("soil: {e}");
                 }

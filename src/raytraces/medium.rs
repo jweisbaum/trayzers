@@ -372,10 +372,10 @@ fn snapshot_drivers(c: &IonoConfig) -> Option<Drivers> {
     let snapshot = c.sami3.as_ref()?;
     // The app supplies quiet placeholders for saved runs. Use the fixed
     // solar and magnetic inputs used by SAMI3's IRI initialization instead.
-    let number = |key: &str| match snapshot.values.get(key) {
+    let number = |key: &str| snapshot.used.get(key).copied().or_else(|| match snapshot.values.get(key) {
         Some(Val::Number(v)) => Some(*v),
         _ => None,
-    };
+    });
     let mean = number("f107_mean")?;
     let ssn = ssn_from_flux(mean).max(0.);
     Some(Drivers {
@@ -383,6 +383,9 @@ fn snapshot_drivers(c: &IonoConfig) -> Option<Drivers> {
         r12: ssn,
         ig12: ssn,
         f107: number("f107")?,
+        peaks: Default::default(),
+        f107_27: None,
+        dsti: None,
         f107_81: mean,
         f107_365: mean,
         kp: number("kp")?,
@@ -1198,6 +1201,7 @@ mod tests {
             values: vec![350_000.; 4],
         };
         c.sami3 = Some(Arc::new(ionomodel::sami3::Snapshot {
+            used: Default::default(),
             field_steps: [0; 3],
             profile_backend: Default::default(),
             values: c.values.clone(),

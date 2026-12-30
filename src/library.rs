@@ -67,6 +67,8 @@ pub struct Shared<'a> {
     /// The saved ionosphere model configs.
     pub iono: &'a mut IonoConfigStore,
     pub wam: &'a crate::realtime::Feed<crate::wamipe::WamIpe>,
+    pub indices: Option<std::sync::Arc<crate::realtime::Indices>>,
+    pub peaks: ionoconfig::peaks::Feeds,
     pub tiles: &'a TileStore,
     pub map_center: LatLon,
     /// Terrain state per location id.
@@ -1577,7 +1579,7 @@ pub fn place_picker(
 
 /// Search only while the popup is open. Each row supplies its label, tooltip
 /// and selection state. Click a row or press Enter to pick the first match.
-fn picker<T>(
+pub(crate) fn picker<T>(
     ui: &mut egui::Ui,
     id: egui::Id,
     query: &mut String,
@@ -5149,7 +5151,8 @@ fn sami3_controls(
 
 /// One option of a model: its control, the documentation's name for it, a
 /// way back to the default, and its hint underneath.
-fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, values: &mut ionoconfig::Values) {
+fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt,
+    values: &mut ionoconfig::Values, indices: Option<&crate::realtime::Indices>, feeds: &ionoconfig::peaks::Feeds) {
     use ionoconfig::{Kind, Val};
     let used = ionoconfig::applies(model, opt, values);
     if opt.sub && !used {
@@ -5164,6 +5167,9 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
         ui.horizontal(|ui| {
             ui.add_space(indent);
             match (&opt.kind, &mut val) {
+                (Kind::Driver(_), Val::Source(_)) | (Kind::Peak(_), Val::Grid(_)) => {
+                    ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
+                }
                 (Kind::Toggle, Val::Toggle(b)) => {
                     ui.checkbox(b, tr(opt.label));
                 }
@@ -5221,7 +5227,20 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
     egui::Frame::new()
         .inner_margin(egui::Margin { left: (indent as i8) + 22, right: 0, top: 0, bottom: 5 })
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(tr(opt.hint)).small().color(HINT_GRAY));
+            if let (Kind::Driver(field), Val::Source(source)) = (&opt.kind, &mut val) {
+                ui.add_enabled_ui(used, |ui| {
+                    ionoconfig::live::control(ui, model, *field, source, indices);
+                });
+            } else if let (Kind::Peak(peak), Val::Grid(saved)) = (&opt.kind, &mut val) {
+                if used {
+                    if let Some(Val::Choice(dataset)) = values.get(opt.when[0].0) {
+                        ionoconfig::peaks::control(ui, *peak, dataset, saved, feeds);
+                    }
+                }
+                ui.small(tr(opt.hint));
+            } else {
+                ui.label(egui::RichText::new(tr(opt.hint)).small().color(HINT_GRAY));
+            }
             if !used {
                 if let Some(why) = ionoconfig::unmet(model, opt, values) {
                     ui.label(
@@ -5234,6 +5253,12 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt, v
             }
         });
     if val != before {
+        // A captured grid only applies to the selected publication.
+        if matches!(&opt.kind, Kind::Choice(_)) {
+            for child in model.options().iter().filter(|c| matches!(c.kind, Kind::Peak(_)) && c.when[0].0 == opt.key) {
+                values.insert(child.key.into(), Val::Grid(None));
+            }
+        }
         values.insert(opt.key.to_owned(), val);
     }
 }
@@ -5588,8 +5613,12 @@ impl Library {
                 .on_hover_text(tr("The IRI authors ask that results made with other than the standard switches say so."));
             }
             ui.add_space(4.0);
-            let opts = model.options();
-            let n_changed = ionoconfig::changed(model, &form.values);
+            // Keep legacy database preferences on disk, but the native solvers
+            // read their indices from the app's feeds.
+            let opts: Vec<_> = model.options().iter()
+                .filter(|o| !matches!(o.key, "indices_files" | "db_update" | "data_dir"))
+                .collect();
+            let n_changed = opts.iter().filter(|o| form.values.get(o.key).is_some_and(|v| *v != o.default)).count();
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(tr("Options")).strong());
                 // Value fields count too, as they do among the changed ones.
@@ -5628,7 +5657,7 @@ impl Library {
                 .id_salt("iono_options")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_max_width(860.0);
+                    ui.set_max_width(ui.available_width().min(860.0));
                     if groups.is_empty() {
                         ui.small(tr("No option matches."));
                     }
@@ -5642,7 +5671,7 @@ impl Library {
                         }
                         header.show(ui, |ui| {
                             for o in list {
-                                iono_option_row(ui, model, o, &mut form.values);
+                                iono_option_row(ui, model, o, &mut form.values, shared.indices.as_deref(), &shared.peaks);
                             }
                         });
                     }
@@ -5671,7 +5700,7 @@ impl Library {
                 Ok(i) => {
                     let c = shared.iono.items()[i].clone();
                     self.iono_notice = if generate {
-                        shared.iono.runs.start(&c).err()
+                        shared.iono.runs.start(&c, shared.indices.as_deref()).err()
                     } else {
                         Some(format!("Saved {}.", c.name))
                     };

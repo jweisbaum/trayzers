@@ -1083,6 +1083,8 @@ pub struct TrayzersApp {
     terrain_staged: HashMap<String, Arc<TerrainResult>>,
     /// The Settings page is open in place of the map.
     settings_open: bool,
+    job_log: crate::job_log::View,
+    live_verify: raytraces::verify::Page,
     /// Size limit of the download cache, MB.
     cache_limit_mb: f64,
     settings_error: Option<String>,
@@ -1362,6 +1364,8 @@ impl TrayzersApp {
             terrain_points: VecDeque::new(),
             terrain_staged: HashMap::new(),
             settings_open: startup.settings,
+            job_log: Default::default(),
+            live_verify: raytraces::verify::Page::new(startup.live_verify),
             cache_limit_mb: load_cache_limit_mb(),
             settings_error: None,
             cache_checked: None,
@@ -1660,6 +1664,8 @@ impl TrayzersApp {
             solver: &self.solver,
             iono: &mut self.iono_configs,
             wam: &self.feeds.wamipe,
+            indices: self.feeds.indices.data(),
+            peaks: crate::ionoconfig::peaks::Feeds { glotec: self.feeds.glotec.data(), wam: self.feeds.wamipe.data() },
             tiles: &self.tiles,
             map_center: self.center,
             soil_fetch: &self.soil_fetch,
@@ -2463,11 +2469,14 @@ impl TrayzersApp {
     }
 
     /// Thin bar along the bottom of the window: one progress bar per
-    /// background download or solve, and the Library button at the right.
+    /// background download or solve, and the utility buttons at the right.
     fn utility_bar(&mut self, ui: &mut egui::Ui) {
         // (label, fraction done; None is a task with no known length)
         let mut tasks: Vec<(String, Option<f32>)> = Vec::new();
 
+        if self.live_verify.running() {
+            tasks.push((tr("Live Verify").to_owned(), self.live_verify.progress()));
+        }
         if let Some((pct, cancelling)) = self.iono_configs.runs.progress() {
             let label = match pct {
                 _ if cancelling => "Cancelling SAMI3".to_owned(),
@@ -2555,8 +2564,18 @@ impl TrayzersApp {
         let mut cancel_terrain = false;
         ui.horizontal(|ui| {
             ui.set_height(22.0);
-            // The Library button keeps the right-hand end; tasks fill from the left.
+            // The utility buttons keep the right-hand end; tasks fill from the left.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(tr("Log…")).selected(self.job_log.open))
+                    .on_hover_text(tr("Job log"))
+                    .clicked()
+                {
+                    self.job_log.open = !self.job_log.open;
+                    self.live_verify.open = false;
+                    self.library.open = false;
+                    self.settings_open = false;
+                }
                 if ui
                     .add(egui::Button::new(tr("Library…")).selected(self.library.open))
                     .on_hover_text(
@@ -2565,6 +2584,8 @@ impl TrayzersApp {
                     .clicked()
                 {
                     self.library.open = !self.library.open;
+                    self.live_verify.open = false;
+                    self.job_log.open = false;
                     self.settings_open = false;
                 }
                 if ui
@@ -2573,6 +2594,14 @@ impl TrayzersApp {
                     .clicked()
                 {
                     self.settings_open = !self.settings_open;
+                    self.live_verify.open = false;
+                    self.job_log.open = false;
+                    self.library.open = false;
+                }
+                if ui.add(egui::Button::new(tr("Live Verify")).selected(self.live_verify.open)).clicked() {
+                    self.live_verify.toggle();
+                    self.settings_open = false;
+                    self.job_log.open = false;
                     self.library.open = false;
                 }
                 ui.separator();
@@ -3039,8 +3068,8 @@ impl TrayzersApp {
         });
         let kp = idx
             .as_ref()
-            .and_then(|i| i.hp30.last().or(i.kp.last()))
-            .map(|(_, v)| v as f64);
+            .and_then(|i| i.planetary_kp(Utc::now().timestamp()))
+            .map(|(_, v)| v);
         (r12, kp)
     }
 
@@ -3586,6 +3615,12 @@ impl TrayzersApp {
         picker.response.on_hover_ui(|ui| self.raster_details(ui, r));
         ui.add_space(4.0);
         ui.strong(tr("Layer options"));
+        let categories = match r {
+            Raster::Raytrace(output) => self.ray_maps.categories(output),
+            _ => &[],
+        };
+        let mode = self.map_rasters.display_ui(ui, pick, categories);
+        let categorical = !categories.is_empty();
         let unit = match r {
             Raster::Density(source) => self.density_options(ui, source, false),
             Raster::ClimNoiseAtmos | Raster::ClimNoiseTotal => {
@@ -3616,13 +3651,18 @@ impl TrayzersApp {
             _ => raster_picker::units(r).unwrap_or(""),
         };
         if let Raster::Raytrace(output) = r {
-            self.map_rasters.ray_options(ui, output, unit, &mut self.ray_maps);
-            return;
+            if self.map_rasters.default_scale(pick) {
+                self.map_rasters.ray_options(ui, output, unit, &mut self.ray_maps);
+                return;
+            }
         }
+        let unit = mode.unit(if categorical { "%" } else { unit });
+        let unit = unit.as_str();
         self.map_rasters.options(ui, pick, unit);
-        if let Some(scale) = self.map_rasters.single_scale(r) {
-            scale.legend(ui, unit);
+        if matches!(r, Raster::Raytrace(_)) && mode == raster::FieldMode::Value {
+            self.map_rasters.sync_ray_appearance(pick, &mut self.ray_maps);
         }
+        self.map_rasters.single_legend(ui, r, unit);
     }
 
     /// The epoch of the plotted grid, independent of the last fetch or model run time.
@@ -3713,6 +3753,14 @@ impl TrayzersApp {
             };
             feed_line(ui, s.feeds.wamipe.status(), &stamp, s.feeds.wamipe.interval);
         };
+        // These descriptions refer to specific colours in the original scale.
+        let pick = raster_picker::Choice::Layer(Some(r));
+        let gradient = self.map_rasters.gradient(pick);
+        let legend = |ui: &mut egui::Ui, text: &str| {
+            if gradient == raster::Gradient::Native && self.map_rasters.default_scale(pick) {
+                ui.small(text);
+            }
+        };
         match r {
             Raster::Density(_) => {}
             Raster::Raytrace(output) => {
@@ -3728,7 +3776,7 @@ impl TrayzersApp {
                     .map(|d| format!("observed {}", d.observed))
                     .unwrap_or_default();
                 feed_line(ui, self.feeds.ovation.status(), &stamp, self.feeds.ovation.interval);
-                ui.small(Colormap::Aurora.legend());
+                legend(ui, Colormap::Aurora.legend());
             }
             Raster::Drap => {
                 let stamp = self
@@ -3738,7 +3786,7 @@ impl TrayzersApp {
                     .map(|d| d.xray_message.clone())
                     .unwrap_or_default();
                 feed_line(ui, self.feeds.drap.status(), &stamp, self.feeds.drap.interval);
-                ui.small(Colormap::Absorption.legend());
+                legend(ui, Colormap::Absorption.legend());
             }
             Raster::SoilMoisture => {
                 let stamp = self
@@ -3753,15 +3801,15 @@ impl TrayzersApp {
                     &stamp,
                     self.feeds.soil_moisture.interval,
                 );
-                ui.small(Colormap::SoilMoisture.legend());
+                legend(ui, Colormap::SoilMoisture.legend());
             }
             Raster::Tec => {
                 glotec_line(ui, self);
-                ui.small(Colormap::Tec.legend());
+                legend(ui, Colormap::Tec.legend());
             }
             Raster::Fof2 => {
                 glotec_line(ui, self);
-                ui.small(Colormap::Fof2.legend());
+                legend(ui, Colormap::Fof2.legend());
             }
             Raster::Glotec(k) => {
                 glotec_line(ui, self);
@@ -3779,7 +3827,7 @@ impl TrayzersApp {
                         None => String::new(),
                     });
                 }
-                ui.small(k.legend());
+                legend(ui, &k.legend());
                 crate::i18n::small(ui, "Where GloTEC has few measurements (its quality flag is low, mostly over the oceans) the map is its background model.");
             }
             Raster::Gim => {
@@ -3792,7 +3840,7 @@ impl TrayzersApp {
                     )
                 }).unwrap_or_default();
                 feed_line(ui, self.feeds.gim.status(), &stamp, self.feeds.gim.interval);
-                ui.small(Colormap::Tec.legend());
+                legend(ui, Colormap::Tec.legend());
             }
             Raster::Wamipe(k) => {
                 wamipe_line(ui, self);
@@ -3806,7 +3854,7 @@ impl TrayzersApp {
                         None => "no hourly grid from before the nowcast yet: no rate".to_owned(),
                     });
                 }
-                ui.small(k.legend());
+                legend(ui, &k.legend());
             }
             Raster::WamProfile(k) => {
                 let stamp = self
@@ -3824,7 +3872,7 @@ impl TrayzersApp {
                     &stamp,
                     self.feeds.wamipe.interval,
                 );
-                ui.small(k.legend());
+                legend(ui, &k.legend());
             }
             Raster::Model(k) => {
                 match (k.entry(), self.iono_maps.get(&k.slot)) {
@@ -3834,7 +3882,7 @@ impl TrayzersApp {
                         } else {
                             ui.small(crate::i18n::msg("Computed here by the Rust rewrite of {0} with the options of the Library config \"{1}\". {2} Nothing is downloaded for it.", &[&crate::i18n::logical(e.config.model.label()), &e.config.name, &m.note]));
                         }
-                        ui.small(&m.scales[k.out as usize].1);
+                        legend(ui, &m.scales[k.out as usize].1);
                     }
                     _ => {
                         ui.small(tr("This model config no longer gives this map."));
@@ -3855,7 +3903,7 @@ impl TrayzersApp {
                     })
                     .unwrap_or_else(|| "no map yet".into());
                 feed_line(ui, feed.status(), &stamp, feed.interval);
-                ui.small(k.legend());
+                legend(ui, &k.legend());
             }
             Raster::WamipeTec | Raster::WamipeFof2 => {
                 wamipe_line(ui, self);
@@ -3878,7 +3926,7 @@ impl TrayzersApp {
                         }
                     ));
                 }
-                ui.small(if r == Raster::WamipeTec {
+                legend(ui, if r == Raster::WamipeTec {
                     Colormap::Tec.legend()
                 } else {
                     Colormap::Fof2.legend()
@@ -3887,7 +3935,7 @@ impl TrayzersApp {
             Raster::ClimCcir | Raster::ClimUrsi | Raster::ClimFoes => {
                 let (r12, r12_source) = self.climatology_r12();
                 ui.small(crate::i18n::msg("Monthly median for this month at the current UT, for R12 = {0} ({1}). Nothing is downloaded for it.", &[&format_args!("{:.0}", r12), &r12_source]));
-                ui.small(if r == Raster::ClimFoes {
+                legend(ui, if r == Raster::ClimFoes {
                     Colormap::FoEs.legend()
                 } else {
                     Colormap::Fof2.legend()
@@ -3905,7 +3953,7 @@ impl TrayzersApp {
                     ));
                 }
                 let (lo, hi) = crate::climatology::noise_range(f);
-                ui.small(crate::i18n::msg("noise figure: {0} dB blue to {1} dB red, above kT₀", &[&lo, &hi]));
+                legend(ui, &crate::i18n::msg("noise figure: {0} dB blue to {1} dB red, above kT₀", &[&lo, &hi]));
                 ui.small(tr("Nothing is downloaded for it."));
             }
             Raster::AnomGlotecCcir
@@ -3937,7 +3985,7 @@ impl TrayzersApp {
                         ));
                     }
                 }
-                ui.small(Colormap::Anomaly.legend());
+                legend(ui, Colormap::Anomaly.legend());
                 crate::i18n::small(ui, "A difference is not all weather: the median maps are themselves off by 10–20 % in places, more over oceans and at night, and a wrong R12 shifts the whole map.");
             }
             Raster::AnomSwpcTec | Raster::AnomSwpcMuf => {
@@ -3977,7 +4025,7 @@ impl TrayzersApp {
                         ));
                     }
                 }
-                ui.small(format!(
+                legend(ui, &format!(
                     "{name} anomaly: −{full:.0} {unit} blue, 0 clear, +{full:.0} {unit} red"
                 ));
             }
@@ -4339,38 +4387,25 @@ impl TrayzersApp {
         Some((generation, out))
     }
 
-    /// Solar and magnetic conditions for the model configs' maps: the live
-    /// indices where there are any, for the current five minutes.
-    fn model_drivers(&self) -> crate::ionomodel::Drivers {
-        use chrono::TimeZone;
-        let now = Utc::now().timestamp() / 300 * 300;
-        let time = Utc.timestamp_opt(now, 0).single().unwrap_or_else(Utc::now);
-        let r12 = self.climatology_r12().0;
-        let idx = self.feeds.indices.data();
-        let flux = |days: i64| {
-            let s = &idx.as_ref()?.f107;
-            let from = s.t.last()? - days * 86400;
-            let v: Vec<f64> = s.t.iter().zip(&s.v).filter(|(t, _)| **t >= from).map(|(_, v)| *v as f64).collect();
-            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
-        };
-        let from_r12 = crate::ionomodel::nequick::flux_from_r12(r12);
-        let f107 = idx.as_ref().and_then(|i| i.f107.last()).map_or(from_r12, |(_, v)| v as f64);
-        crate::ionomodel::Drivers {
-            time,
-            r12,
-            ig12: r12,
-            f107,
-            f107_81: flux(81).unwrap_or(f107),
-            f107_365: from_r12,
-            kp: self.live_r12_kp().1.unwrap_or(2.0),
-            ap_3h: Vec::new(),
-        }
+    // Cache ordinary maps and slices on the same five-minute UT boundary.
+    fn model_time() -> chrono::DateTime<Utc> {
+        let now = Utc::now();
+        chrono::DateTime::from_timestamp(now.timestamp().div_euclid(300) * 300, 0).unwrap_or(now)
     }
 
-    // A saved simulation has its own epoch. Its immutable snapshot supplies
-    // all environmental inputs, so live index changes must not evict it.
+    fn model_inputs(&self, c: &crate::ionoconfig::IonoConfig, time: chrono::DateTime<Utc>) -> crate::ionomodel::Drivers {
+        use crate::ionoconfig::{live, peaks};
+        let mut d = live::drivers(c.model, &c.values, self.feeds.indices.data().as_deref(), time);
+        let feeds = peaks::Feeds { glotec: self.feeds.glotec.data(), wam: self.feeds.wamipe.data() };
+        d.peaks = peaks::Peaks::resolve(c.model, &c.values, &feeds, time);
+        d
+    }
+
     fn config_drivers(&self, c: &crate::ionoconfig::IonoConfig) -> crate::ionomodel::Drivers {
-        c.snapshot_time().map_or_else(|| self.model_drivers(), crate::ionomodel::Drivers::quiet)
+        if let Some(t) = c.snapshot_time() {
+            return crate::ionomodel::Drivers::quiet(t);
+        }
+        self.model_inputs(c, Self::model_time())
     }
 
     /// The coefficient maps and magnetic field the models share.
@@ -4442,8 +4477,8 @@ impl TrayzersApp {
                         LayerSource::Config { id, .. } => self.iono_configs.items().iter()
                             .find(|c| &c.id == id)
                             .and_then(|c| c.snapshot_time())
-                            .unwrap_or_else(|| self.model_drivers().time),
-                        _ => self.model_drivers().time,
+                            .unwrap_or_else(|| Self::model_time()),
+                        _ => Self::model_time(),
                     };
                     let subsolar = sun::subsolar_point(when);
                     let probe = self.model.circuit(self.center, az, max_km);
@@ -4744,7 +4779,7 @@ impl TrayzersApp {
         let now = Utc::now();
         self.sync_feeds();
         self.prepare_map_rasters(now);
-        self.map_rasters.histogram.update(ctx, self.algebra.h3_level);
+        self.map_rasters.update_histogram(ctx, self.algebra.h3_level);
         let grid = self.grid[slot].as_ref().expect("grid computed above");
 
         // OSM: decide a zoom and request what is missing.
@@ -4774,12 +4809,13 @@ impl TrayzersApp {
         }
         let t0 = std::time::Instant::now();
         let subsolar = self.layers.day_night.then(|| sun::subsolar_point(now));
+        self.map_rasters.prepare_view(grid, slot);
         let opts = ComposeOptions {
             basemap: &self.basemap,
             tiles: osm.map(|(z, _)| (self.tiles.as_ref(), z)),
             subsolar,
             land_mask: self.layers.land_sea.then_some(self.land_mask.as_ref()),
-            overlays: self.map_rasters.overlays(),
+            overlays: self.map_rasters.overlays_at(slot),
         };
         let rgba = raster::compose(grid, &opts);
         let image = ColorImage::from_rgba_premultiplied([size_px, size_px], &rgba);
@@ -4920,8 +4956,10 @@ impl TrayzersApp {
                 g.draw_alt(&painter, &view, a, self.models2_layer_range(), tex);
             }
         }
-        self.ray_maps.draw(ctx, &painter, &view, a, self.tx_is_a, true);
-        self.map_rasters.draw_histogram(&painter, &view, &response);
+        if !self.map_rasters.ray_field() {
+            self.ray_maps.draw(ctx, &painter, &view, a, self.tx_is_a, true);
+        }
+        self.map_rasters.draw_fields(&painter, &view, &response);
 
         let now = Utc::now();
         let year = Wmm::decimal_year(now);
@@ -5165,13 +5203,18 @@ impl TrayzersApp {
 
         // Cursor readout, as on the azimuthal map.
         let painter = ui.painter_at(rect);
-        self.ray_maps.legend(&painter, rect, style, a, self.tx_is_a);
+        if !self.map_rasters.ray_field() {
+            self.ray_maps.legend(&painter, rect, style, a, self.tx_is_a);
+        }
         if let Some(p) = response
             .hover_pos()
             .filter(|p| sq.contains(*p))
             .and_then(|p| view.unproject(p))
         {
-            self.ray_maps.hover(&response, p, a, self.tx_is_a);
+            self.map_rasters.hover(&response, p);
+            if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
+                self.ray_maps.hover(&response, p, a, self.tx_is_a);
+            }
             self.hist_tooltip(&response, p);
             if let Some(pos) = response.hover_pos() {
                 self.spot_tooltip(&response, &view, pos);
@@ -5669,8 +5712,10 @@ impl TrayzersApp {
                 g.draw(&painter, &view, self.models2_layer_range(), tex);
             }
         }
-        self.ray_maps.draw(ctx, &painter, &view, self.center, self.tx_is_a, false);
-        self.map_rasters.draw_histogram(&ui.painter_at(disc), &view, &response);
+        if !self.map_rasters.ray_field() {
+            self.ray_maps.draw(ctx, &painter, &view, self.center, self.tx_is_a, false);
+        }
+        self.map_rasters.draw_fields(&ui.painter_at(disc), &view, &response);
         let style = &self.style;
         let subsolar = sun::subsolar_point(now);
         let frame = self.dipole_frame(year);
@@ -6026,7 +6071,9 @@ impl TrayzersApp {
             }
         }
 
-        self.ray_maps.legend(&painter, avail, style, self.center, self.tx_is_a);
+        if !self.map_rasters.ray_field() {
+            self.ray_maps.legend(&painter, avail, style, self.center, self.tx_is_a);
+        }
         if let Some(g) = self.models2_map_layer() {
             g.draw_legend(&painter, avail, style);
         }
@@ -6039,7 +6086,10 @@ impl TrayzersApp {
         self.map_hover_km = None;
         if let Some(pos) = response.hover_pos() {
             if let Some(p) = view.unproject(pos) {
-                self.ray_maps.hover(&response, p, self.center, self.tx_is_a);
+                self.map_rasters.hover(&response, p);
+                if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
+                    self.ray_maps.hover(&response, p, self.center, self.tx_is_a);
+                }
                 self.hist_tooltip(&response, p);
                 self.spot_tooltip(&response, &view, pos);
                 let d_km = angular_distance(self.center, p) * EARTH_RADIUS_KM;
@@ -6437,13 +6487,19 @@ impl TrayzersApp {
 
     /// Slice and map traces share solar indices, ground and receiver data.
     fn ray_drivers(&self, input: &raytraces::Input) -> crate::ionomodel::Drivers {
+        self.ray_drivers_at(input, Utc::now())
+    }
+
+    fn ray_drivers_at(&self, input: &raytraces::Input, now: chrono::DateTime<Utc>) -> crate::ionomodel::Drivers {
+        use crate::ionoconfig::{live, ModelType, Values};
+        let idx = self.feeds.indices.data();
         match input {
-            raytraces::Input::Config(c) => c.ray_drivers(self.model_drivers()),
-            // Retain the current solar indices at the shared ipe10 profile time.
-            raytraces::Input::WamIpe(d) => crate::ionomodel::Drivers {
-                time: d.valid,
-                ..self.model_drivers()
-            },
+            raytraces::Input::Config(c) => c.ray_drivers(
+                self.model_inputs(c, c.snapshot_time().unwrap_or(now)),
+            ),
+            raytraces::Input::WamIpe(d) => live::drivers(
+                ModelType::WamCapture, &Values::new(), idx.as_deref(), d.valid,
+            ),
         }
     }
 
@@ -6845,6 +6901,8 @@ impl TrayzersApp {
         self.models2_stop = Some(Arc::clone(&stop));
         let ctx = ctx.clone();
         std::thread::spawn(move || models2::pool().install(move || {
+            let names = jobs.iter().map(|(row, ..)| row.name.as_str()).collect::<Vec<_>>().join(", ");
+            let activity = crate::job_log::Job::start(format!("Propagation models · {names}"));
             let dist = target_km.map_or(max_km.max(50.0), |d| d.min(max_km).max(0.0));
             let circumference = 2.0 * std::f64::consts::PI * EARTH_RADIUS_KM;
             // The slice path already runs the chosen way round: on the long
@@ -6906,7 +6964,8 @@ impl TrayzersApp {
                                 skipped += 1;
                                 continue;
                             }
-                            let got = crate::soil::fetch_soilgrids(*p);
+                            let label = format!("SoilGrids · {:.4}, {:.4}", p.lat, p.lon);
+                            let got = crate::job_log::run(label, || crate::soil::fetch_soilgrids(*p));
                             match &got {
                                 Ok(_) => fetched += 1,
                                 Err(e) => {
@@ -7067,8 +7126,12 @@ impl TrayzersApp {
             } else {
                 models2::Part::Maps
             };
-            if !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = tx.send(results(runs, part).with_stats());
+            if stop.load(std::sync::atomic::Ordering::Relaxed)
+                || tx.send(results(runs, part).with_stats()).is_err()
+            {
+                activity.cancel();
+            } else {
+                activity.succeed();
             }
             ctx.request_repaint();
         }));
@@ -8475,8 +8538,10 @@ fn slice_dock(available: f32) -> egui::Panel {
 impl eframe::App for TrayzersApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
+        self.sync_feeds();
         let ctx = ui.ctx().clone();
         self.raytraces.poll(&ctx);
+        self.live_verify.poll(&ctx);
         let revision = self.ray_maps.revision();
         self.ray_maps.poll(&ctx);
         if revision != self.ray_maps.revision() {
@@ -8578,6 +8643,7 @@ impl eframe::App for TrayzersApp {
         egui::Panel::bottom("utility")
             .resizable(false)
             .show(ui, |ui| self.utility_bar(ui));
+
         // The cache is counted, and trimmed to its limit, now and then.
         if self.cache_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
             self.cache_checked = Some(std::time::Instant::now());
@@ -8593,6 +8659,8 @@ impl eframe::App for TrayzersApp {
                 solver: &self.solver,
                 iono: &mut self.iono_configs,
                 wam: &self.feeds.wamipe,
+                indices: self.feeds.indices.data(),
+                peaks: crate::ionoconfig::peaks::Feeds { glotec: self.feeds.glotec.data(), wam: self.feeds.wamipe.data() },
                 tiles: &self.tiles,
                 map_center: self.center,
                 terrain_state: &terrain_state,
@@ -8614,11 +8682,11 @@ impl eframe::App for TrayzersApp {
         for a in actions {
             match a {
                 LibAction::RunBenchmark => {
-                    let drivers = self.model_drivers();
                     let ground = self.ray_ground();
                     let mut benchmark = std::mem::take(&mut self.library.benchmark);
                     benchmark.start(
-                        &self.locations, self.iono_configs.items(), &self.antennas, drivers,
+                        &self.locations, self.iono_configs.items(), &self.antennas,
+                        |c, time| self.model_inputs(c, c.snapshot_time().unwrap_or(time)),
                         |d| self.model_env(d), ground, Arc::clone(&self.voa),
                         self.ray_maps.running() || self.raytraces.running(),
                     );
@@ -8643,15 +8711,42 @@ impl eframe::App for TrayzersApp {
                 }
             }
         }
-        if self.settings_open && !library_shown {
-            egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.settings_page(ui));
-            });
+        if library_shown {
+            self.live_verify.open = false;
+            self.job_log.open = false;
+            self.settings_open = false;
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
-        if library_shown {
-            // The Library replaces the map; keep background work visible.
+        if self.live_verify.open {
+            let available = self.live_density();
+            let input = egui::CentralPanel::default().show(ui, |ui| {
+                let sources = raytraces::verify::LocationSources {
+                    stations: [Some(self.center), self.slice_target],
+                    saved: self.locations.items(),
+                };
+                self.live_verify.show(ui, self.iono_configs.items(), available, sources)
+            }).inner;
+            if let Some(inputs) = input {
+                let now = Utc::now();
+                let scenarios = inputs.into_iter().map(|input| {
+                    let drivers = self.ray_drivers_at(&input, now);
+                    let env = self.model_env(&drivers);
+                    raytraces::verify::Scenario { input, drivers, env }
+                }).collect();
+                self.live_verify.start(scenarios, self.ray_ground(), now);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if self.job_log.open {
+            egui::CentralPanel::default().show(ui, |ui| self.job_log.show(ui));
+            return;
+        }
+        if self.settings_open {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_page(ui));
+            });
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }

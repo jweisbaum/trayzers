@@ -19,9 +19,9 @@ pub fn options() -> Vec<Opt> {
     let mut v = Vec::new();
     group(&mut v, "Solar activity", None, vec![
         Opt::choice("solar_source", "Solar activity from", "R12.dat / user input",
-            &[("table", "R12 table for the month"), ("daily", "Daily solar flux"), ("user", "User value")],
+            &[("table", "R12 table for the month"), ("live", "Live R12"), ("daily", "Daily solar flux"), ("user", "User value")],
             "table",
-            "The model's only driver. The table is the package's R12.dat, the 12-month smoothed sunspot number of past months, which is what a monthly median model is meant to run on. Daily solar flux is offered by ICTP's web model only. A user value is needed for forecasts and for months the table does not hold."),
+            "The table uses the bundled monthly R12 where available and the live index for other dates. Choose Live R12 to skip the table. A captured R12 applies to every date."),
         Opt::choice("solar_index", "Index you give", "S / F",
             &[("f107", "F10.7 solar flux"), ("r12", "Sunspot number R12")], "f107",
             "The driver asks which of the two you are typing. It is a convenience: R12 is turned into flux with the ITU-R formula F10.7 = 63.7 + 0.728 R12 + 0.00089 R12 squared, and the flux is what the model runs on.")

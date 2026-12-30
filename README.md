@@ -185,7 +185,9 @@ antenna at each station. New benchmarks default to **Now (on save)**.
 Reopening or rerunning a benchmark keeps that time until you edit it or
 choose **Use current time**. Older setups saved with **Now** use the latest
 matching run's model time. If no matching run exists, enter a time before
-running. Solar and magnetic indices still come from the app at launch.
+running. At launch, automatic inputs use observations available for the benchmark
+time. Captured inputs keep their values. A saved time alone does not freeze
+a publication that a data provider might revise or remove.
 SAMI3 uses its simulation time. WAM-IPE Nowcast Capture uses its saved
 density valid time, including when the peak maps are five minutes newer.
 Archive configs use the selected density epoch and fixed quiet drivers.
@@ -843,10 +845,47 @@ drop-down. Hover over the selected layer for details such as fetch age
 and colour scale. The ionosonde markers have a separate checkbox in
 **Realtime propagation**.
 
-In **Layer options**, **Transparency** controls how much of the underlying
-map shows through. At 0% the layer keeps its original colours and shading.
-At 100% it disappears from both maps. Each raster and algebra operation
-remembers its own setting during the session.
+Hover over either map to read the raster value and units at the pointer.
+The readout uses the same sampling and threshold limits as the map.
+For H3 histograms it shows each bin's range and count. For categorical
+raytrace results it shows the category name. Calculations combining
+different units are labelled **Mixed units**.
+
+In **Layer options**, use **Display** to choose how to draw the field.
+
+| Mode | What the map shows |
+| --- | --- |
+| Value | The original raster or calculation. |
+| Contours | Lines of equal value, spaced evenly across the colour range. |
+| Gradient vector | Arrows pointing toward the steepest increase. Longer arrows indicate steeper changes. Hover for magnitude and compass bearing. |
+| Gradient magnitude | The rate of horizontal change in the layer's units per kilometre. |
+| Vertical derivative | The signed change in electron density per kilometre of altitude. This mode is available for 3D density fields. |
+
+In **Contours** mode, **Contour density** offers **Sparse** (5 levels),
+**Default** (11), **Dense** (23) and **Very dense** (47). Choose **Custom**
+to set 1–64 levels. Each denser preset adds a level halfway between the
+previous ones. With **Auto scale** on, the levels follow the visible range.
+
+The horizontal gradients use distances on the Earth. For H3 histograms,
+the field modes use the mean of the samples in each cell, mapped back to
+the finest input grid. For a categorical raytrace, choose a category to
+trace its boundary or gradient. Its presence is 100% and other categories
+are 0%. Missing data stays blank.
+
+Enable **Auto scale** to stretch the colour range over visible values
+inside the threshold. Each map updates independently as you zoom or pan.
+For H3 charts, the visible bins determine the colours and the counts stay
+the same. Category names have no numeric scale in **Value** mode.
+
+Under **Layer options**, open **Gradient** to preview 30 colour scales,
+including Viridis, Cividis, Turbo, Coolwarm and Grayscale. Choose **Default**
+to restore the layer's original colours. The presets interpolate between
+colour stops and leave the underlying values and thresholds unchanged.
+
+**Transparency** controls how much of the underlying map shows through.
+At 0% the layer keeps its usual shading. At 100% it disappears from both
+maps. Each raster and algebra operation remembers its display settings
+during the session.
 
 For an individual raster or **X-Y**, enable **Threshold** to select a
 range. Drag either handle or edit the numbers underneath. Drag the blue
@@ -854,7 +893,8 @@ section between the handles to move both limits together while keeping
 the same interval. Values at either limit stay in range. Values outside it are completely transparent.
 The limits use the displayed units and apply after interpolation. Changing
 a layer's display settings leaves its values available for raster algebra.
-Statistics and H3 histograms have no threshold filter.
+Switching to a different unit resets the threshold. Statistics and H3
+histograms have no threshold filter.
 
 ### Electron density by height
 
@@ -863,6 +903,12 @@ under **Realtime ionosphere**. Search `parameter:"Electron density"` for
 all sources, including the built-in IRI-2026, NeQuick 2 and E-CHAIM models and
 saved configurations with a usable 3D density field. This includes ready
 SAMI3 runs, WAM-IPE captures and archived density grids.
+
+**Vertical derivative** has a separate single-height slider. It starts at
+the midpoint of the selected band. Positive values mean electron density
+increases with altitude. The calculation uses the available altitude levels
+for stored profiles and 1 km steps for analytic models. Switching back
+restores the original height band.
 
 Under **Layer options**, drag either end of **Height (km)** or edit the
 numbers beside the slider. Drag between the handles to move both heights
@@ -913,6 +959,96 @@ largest count. Constant data fills a single circle. Hover for the H3 index,
 value ranges and exact counts. When a chart is too small, a dot shows its
 most frequent range. Dense views show a subset of these dots. Zoom in for
 more detail.
+
+### Job log
+
+Open **Log…** to the right of **Library…** for this session’s background work.
+Running jobs appear first with live elapsed times. Each entry shows its status,
+UTC start and completion times, and duration. Search by job name or error, filter
+by status, or click a job name to read the full details. Downloads, refreshes,
+retries, raytraces and benchmark runs each have their own entries. The log
+opens as a full page like Library and Settings. Choose **Back** to return
+to the map. The history stays available until you quit the app.
+
+### Live Verify
+
+Open **Live Verify** just left of **Settings…** or start with `--live-verify`.
+Check one or more ionosphere models, raytracers and WSPR bands. Set
+**WSPR slots** to 1–5 for the most recent 2–10 minutes of completed
+transmissions. The default is five slots. **Verify** fetches the selected
+history once from [WSPR Live](https://wspr.live/). Every model and
+raytracer combination uses those same observations.
+
+**New verification** appears above **Verification history**. While a run
+is active, returning to Live Verify shows its progress and **Cancel**.
+After completion or cancellation, use the back arrow to return to the
+configuration and history list. Cancelled runs retain any finished
+model and raytracer results.
+
+Click a history entry to open its map, rankings and comparisons without
+downloading reports or tracing again. Runs are saved locally across
+restarts under `live_verify/v1` in the app's configuration directory.
+Each file includes the WSPR station callsigns and grids for that run.
+
+Set **Transmitter** and **Receiver** independently. **Anywhere** has no
+geographic limit. **Maidenhead square** accepts a 2-, 4-, 6- or 8-character
+locator. For example, `FM19` includes all its smaller squares. **Radius**
+uses a distance in kilometers from Station A or B, a saved location, a
+city, a country center, coordinates or a grid center. Choose the center
+from the search results or enter latitude and longitude directly.
+
+**Path length** defaults to **Off**. Choose **≤**, **Between** or **≥**
+to limit the great-circle distance between the transmitter and receiver
+in kilometers. Click a value to type it or drag to adjust it. Both limits
+are inclusive. For example, **Between** 1,000 and 3,000 km includes links
+at exactly 1,000 km and 3,000 km.
+
+Both stations must have valid 6- or 8-character Maidenhead locators.
+Reports with a coarser grid at either end are excluded, even when searching
+a broad area. Live Verify uses precise reports outside the chosen areas to
+confirm activity, then traces only pairs that pass all filters. After a run,
+**Filter results by location and path length** narrows the rankings, map, counts and
+comparison table without rerunning the tracers. **Clear** restores the
+original run. Widen the setup filters and run again to cover more territory.
+
+Each reported transmission gets one comparison per eligible listener.
+The listener must have decoded WSPR in that same slot and band, within
+500 Hz of the transmission's median reported frequency. This separates
+different WSPR channels on a band. Duplicate reports count once. Ambiguous
+locations, self-reports and paths with no distinct bearing are excluded.
+Station totals count distinct callsigns, including stations that took
+both roles. Only transmissions heard by at least one reporter are visible.
+
+**Adaptive azimuths** samples listener bearings, interpolating across
+gaps of at most 6°. **Fixed increment** uses a grid from north in
+1°–90° steps. The last sector ends at north even when the increment
+doesn't divide 360°. Planar fans skip unused sectors. Set 0° to trace
+every distinct receiver bearing. Larger steps can speed up busy bands
+but can miss changes in coverage between bearings.
+
+Each model snapshot is reused for all selected tracers. The fan tests
+short-path coverage for up to three hops, with 10 km of range tolerance.
+It refines near skip boundaries and interpolates between neighboring
+returns with matching hop and mode histories. The azimuth setting applies
+to fans. Stationary paths (F) and Airy diffraction (J) require receiver
+endpoints and can take longer. Any qualifying return predicts reception.
+Reported outcomes are never used to select the path.
+
+Filter the **Results map** and accuracy ranking by band, model and
+raytracer. Each receiver's pie shows its mix of true positives, true
+negatives, false positives and false negatives. Each completed combination
+contributes one prediction per matching observation. Each callsign appears
+once, at its latest included location. Hover over a receiver for counts,
+double-click to zoom and drag to pan.
+
+The ranking shows the percentage of correct comparisons for each pair.
+Click its model or tracer to inspect individual paths, filter by result or
+search for either callsign. A **false negative** is a reported
+decode inside a predicted skip zone. A **false positive** is predicted
+coverage without a matching report. An asterisk flags a solver limit.
+Missing reports are inferred misses. Noise, antenna direction, local
+conditions and delayed uploads can all affect reporting. Treat the scores
+as agreement with the reports, especially on bands with few decodes.
 
 ### Live feeds
 
@@ -1761,6 +1897,52 @@ receive antenna at A).
 The Library's third tab, *Ionosphere models*, keeps named model
 configurations, WAM-IPE captures and [archived grids](#archived-3d-electron-density).
 
+### Real-time model inputs
+
+Open **Library → Ionosphere models** and create or edit a config. For each
+eligible input, **Now** shows the available value or grid time in UTC.
+**Capture now** copies that value, history or grid into the config when you
+save. **Update at run time** reads the available feed for the model time
+each time a calculation starts. You can mix both choices in one config.
+A capture fixes the input while the model clock continues to advance.
+
+| Model | Available inputs |
+|---|---|
+| IRI-2026 | Smoothed sunspot number R12, IG12, daily F10.7, its 81-day and 365-day means, and three-hourly ap history. Select **Real-time inputs** for both members of each pair to use them independently. A single manual R12 or IG12 determines its partner. A single manual daily or 81-day flux sets both values and the yearly mean. |
+| NeQuick 2 | **Live R12** or **Daily solar flux**. The bundled R12 table uses the live index outside its date range. Capturing R12 takes precedence over the table. |
+| E-CHAIM | Daily, 27-day and 81-day F10.7, IG12, three-hourly ap and, with storm perturbations enabled, integrated Dst. |
+| NEDM | Daily F10.7 when the solar flux source is **Looked up for the date**. |
+| SAMI3 | Previous day's F10.7, 81-day mean F10.7, previous UTC day's Ap and current Kp. Weimer convection also accepts GSM By and Bz, solar wind speed and proton density. |
+
+For spatial inputs, select **GloTEC** or **WAM-IPE** in the F2 peak
+controls. IRI uses foF2 and hmF2, E-CHAIM uses NmF2 and hmF2, and NeQuick
+uses foF2 with its own M(3000)F2 map. IRI also accepts foE, hmE and foF1
+from WAM-IPE profiles. A capture stores the selected grid in
+`ionosphere_models.json`. Maps, slices and raytraces interpolate the grid
+at each location. Automatic selection uses the closest available grid
+within 45 minutes of the requested time. Missing grids and missing peaks
+at individual locations leave the model estimate in place.
+
+The app combines [SWPC observations](https://services.swpc.noaa.gov/),
+[GFZ time series](https://kp.gfz.de/en/data) and the [IRI index files](https://irimodel.org/indices/).
+The monthly indices may include predictions. Solar flux means use full
+trailing windows. The IRI daily series fills gaps in the other sources.
+The app estimates ap from planetary Kp where necessary and stops at the
+first missing three-hour interval. E-CHAIM weights hourly Dst with the
+[model's persistence factor](https://agupubs.onlinelibrary.wiley.com/doi/10.1002/2017JA024398).
+
+If a live value is unavailable, the editor disables capture. Automatic
+empirical models retain their fallback estimates when data is missing.
+These include R12 of 70, flux and IG12 estimated from R12, and quiet
+magnetic conditions. SAMI3 starts with manual inputs for compatibility.
+If an explicitly selected live input is unavailable, generation stops
+and identifies the missing input. **Generate model** or **Regenerate**
+resolves the inputs once and saves the numbers with the simulation.
+Reopening that result keeps its original conditions. Archived densities
+and saved WAM-IPE grids also keep their original data.
+
+### Captures and simulations
+
 **WAM-IPE Nowcast Capture.** Choose *Add new → WAM-IPE Nowcast Capture*,
 enter a name and click **Save**. There are no model settings. The editor
 shows the latest downloaded run's initialization and valid times in UTC.
@@ -1775,7 +1957,7 @@ The saved config supplies TEC, foF2, hmF2, foE, hmE, foF1, hmF1 and ymF2
 rasters, E and F slice layers and the full electron density profile. Select
 it by name in the map, slice, raytrace or benchmark controls. Raytraces
 and benchmarks use the captured density grid and epoch with the app's
-solar indices at launch. Live refreshes never replace the capture.
+solar indices for that epoch. Live refreshes never replace the capture.
 Renaming and duplicating preserve the original data. Add a new config to
 capture another time. Keep the `wam_ipe/` folder with `ionosphere_models.json`
 when moving or backing up the Library.
@@ -1856,7 +2038,7 @@ The label includes the config name, type and output, for example
 `Jons model (NeQuick 2): foF2`. WAM-IPE captures retain their native
 grids and timestamps. The other models use a 2.5° geographic grid.
 SAMI3 remains at the generated time. Computed maps otherwise follow the current
-five-minute interval and live indices (R12, F10.7, Kp).
+five-minute interval and the inputs selected in the config.
 Deleting a config removes its layers. `--model-layer "CONFIG/output"` draws
 one at launch and `--slice-model "CONFIG/output"` adds one to the slice
 (outputs by key: `fof2`, `nmf2`, `hmf2`, `m3000`, `foe`, `fof1`, `hmf1`,
@@ -1921,8 +2103,8 @@ spread-F, sporadic-E and bubble probability, equatorial drift, the auroral
 boundary and TEC between the configured heights. Not computed: electron
 and ion temperatures and ion composition (they need NRLMSIS), the FT-2001
 D region (IRI-1990 is used), the LAY profile, FIELDG and CGM coordinates.
-The storm models need recent ap values, which the app does not pass yet,
-so they act as quiet. The IRI licence notice and the acknowledgement IRI
+The foF2 storm model uses the last 13 three-hourly ap values and stays
+quiet if the history is too short. The IRI licence notice and the acknowledgement IRI
 asks for are in the module's header.
 
 **E-CHAIM** is computed (`src/ionomodel/echaim/`): a Rust rewrite of the
@@ -1933,33 +2115,23 @@ auroral precipitation (with NRLMSISE-00) and the AACGM-v2 coordinates. It
 matches the C, built against its own databases, at 256 places and times
 from 2000 to 2024 to within the rounding of the stored reference (densities
 to 5 parts in 10 million). Maps cover 45° AACGM latitude and north only,
-as the model does. The app has no AE, Dst or polar cap index history, so
-the model's own stand-ins are used: this affects the thicknesses, hmF1, the
-topside, TEC, the storm ratio and the precipitation, not foF2/NmF2/hmF2
-with the storm model off. AACGM coefficients end at 2025; the 2020 to 2025
+as the model does. The app uses synthetic integrated AE with the polar cap
+index set to zero and the model's default AE for precipitation. If Dst or
+ap is missing, the model uses its standard substitutes. AACGM coefficients end at 2025; the 2020 to 2025
 change is carried on to 2030, after which the model refuses to run.
 **Licence:** E-CHAIM is GPL-3.0-or-later (AACGM-v2 GPL-2.0-or-later), and
 the rewrite is a derivative work, so building the app with it puts the app
 under the GPL version 3 or later.
 The prediction engine does not use any config.
 
-| Type | Model | Options | Taken from |
-|---|---|---|---|
-| IRI-2026 | International Reference Ionosphere 2026 | 45, and 16 value fields | the table of the 50 `JF` switches in `irisub.for` (version 2026.04), the prompts of `iritest.for` and `00_readme.txt` at irimodel.org/IRI-2026 |
-| NeQuick 2 | NeQuick 2 (ITU-R P.531) | 8, and 5 value fields | the ITU-R P.531 software supplement (`README.txt`, `NeQuick_2.for`, `slQu_2.for`), Report ITU-R P.2297-1, ICTP's web model |
-| E-CHAIM | Empirical Canadian High Arctic Ionospheric Model | 8, and 2 value fields | the E-CHAIM Primer (version 3.0) and the C package (version 3.2.4) |
-| SAMI3 | NRL SAMI3 3.22 | 16 | [Native Rust solver](https://github.com/jweisbaum/sami3_rust/blob/main/README.md), [configuration](https://github.com/jweisbaum/sami3_rust/blob/main/CONFIGURATION.md) and [profiles](https://github.com/jweisbaum/sami3_rust/blob/main/OUTPUTS.md) |
-| WAM-IPE Nowcast Capture | NOAA WAM-IPE | None | Trayzers download of ipe05 maps and matching ipe10 density |
-| NEDM | Neustrelitz Electron Density Model (NEDM2020) | 4, and 1 value field | Hoque, Jakowski and Prol (2022), DLR's model page, the IMPC models service interface, the CCMC run forms |
-
-The lists hold only what each model's own documentation lets a user choose,
-so they differ greatly in length. IRI has a switch for nearly every part of
-the model. NeQuick 2 and NEDM run on a single solar activity number, and
-their layer formulas, maps and coefficients are fixed in the code. E-CHAIM
-has three optional parts and reads its indices only from its own database;
-what its version 4 added (solar proton precipitation, a sporadic-E
-probability) is not listed, because the version 4 documentation could not
-be reached and no switch for either was found.
+| Type | Model | Taken from |
+|---|---|---|
+| IRI-2026 | International Reference Ionosphere 2026 | the table of the 50 `JF` switches in `irisub.for` (version 2026.04), the prompts of `iritest.for` and `00_readme.txt` at irimodel.org/IRI-2026 |
+| NeQuick 2 | NeQuick 2 (ITU-R P.531) | the ITU-R P.531 software supplement (`README.txt`, `NeQuick_2.for`, `slQu_2.for`), Report ITU-R P.2297-1, ICTP's web model |
+| E-CHAIM | Empirical Canadian High Arctic Ionospheric Model | the E-CHAIM Primer (version 3.0) and the C package (version 3.2.4) |
+| SAMI3 | NRL SAMI3 3.22 | [Native Rust solver](https://github.com/jweisbaum/sami3_rust/blob/main/README.md), [configuration](https://github.com/jweisbaum/sami3_rust/blob/main/CONFIGURATION.md) and [profiles](https://github.com/jweisbaum/sami3_rust/blob/main/OUTPUTS.md) |
+| WAM-IPE Nowcast Capture | NOAA WAM-IPE | Trayzers download of ipe05 maps and matching ipe10 density |
+| NEDM | Neustrelitz Electron Density Model (NEDM2020) | Hoque, Jakowski and Prol (2022), DLR's model page, the IMPC models service interface, the CCMC run forms |
 
 *Add new* opens a form with a name and a type. Picking the type brings up
 that model's options, in groups, each with:
@@ -2105,7 +2277,7 @@ requests and assembles a universal macOS `.app` from the two Mac builds.
 Keep the version in `Cargo.toml`, `Cargo.lock`, `packaging/Info.plist` and
 `packaging/Trayzers.rc` in sync. Check the two library revisions pinned in
 `tools/checkout-libraries.sh` before tagging the release commit.
-Push an annotated version tag such as `v0.1.1` with the release notes in
+Push an annotated version tag such as `v0.1.2` with the release notes in
 the tag message. GitHub Actions checks out both libraries on each runner,
 runs the tests and builds all six targets. Once all checks pass, it publishes
 the Mac disk images, Windows and Linux executables, archives, license notices

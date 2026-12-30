@@ -57,9 +57,17 @@ impl Current {
         let stop = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         rayon::spawn(move || {
-            if !stop.load(Ordering::Relaxed) {
-                let _ = tx.send(slice_density::sample(section, &model, &stop));
+            let name = match model.as_ref() {
+                Input::WamIpe(_) => "WAM-IPE",
+                Input::Config(c, ..) => &c.name,
+            };
+            let activity = crate::job_log::Job::start(format!("Density slice · {name}"));
+            if stop.load(Ordering::Relaxed) {
+                return activity.cancel();
             }
+            let result = slice_density::sample(section, &model, &stop);
+            activity.complete(&result, stop.load(Ordering::Relaxed));
+            let _ = tx.send(result);
         });
         Self {
             section,

@@ -133,15 +133,51 @@ impl<'a> Description<'a> {
     }
 }
 
+/// Keep the raw labels with a prepared grid so a language change applies
+/// immediately and pointer movement never needs to query the model registry.
+pub(super) struct Readout {
+    pub parameter: String,
+    pub dataset: String,
+    pub unit: &'static str,
+}
+
+impl Readout {
+    pub fn title(&self) -> String {
+        if self.dataset.is_empty() {
+            return tr(&self.parameter).to_owned();
+        }
+        let name = crate::i18n::logical(&self.parameter);
+        crate::i18n::display(&format!("{name} ({})", self.dataset))
+    }
+}
+
 impl Raster {
-    pub(super) fn label(self) -> String {
-        let models = match self {
+    fn models(self) -> Vec<crate::ionomodel::Entry> {
+        match self {
             Raster::Model(_) | Raster::Density(DensitySource::Saved(_)) => {
                 crate::ionomodel::entries()
             }
             _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn readout(self, density: &super::raster_density::State) -> Readout {
+        let models = self.models();
+        let Some(d) = Description::new(self, &models) else {
+            return Readout { parameter: self.slice_title(), dataset: String::new(), unit: "" };
         };
-        Description::new(self, &models).map_or_else(|| self.slice_title(), |d| d.label())
+        let (parameter, unit) = match self {
+            Self::Density(source) => match density.unit(source, false) {
+                "TECU" => ("Vertical electron content", "TECU"),
+                unit => (d.parameter, unit),
+            },
+            _ => (d.parameter, d.units),
+        };
+        Readout { parameter: parameter.to_owned(), dataset: d.dataset, unit }
+    }
+
+    pub(super) fn label(self) -> String {
+        Description::new(self, &self.models()).map_or_else(|| self.slice_title(), |d| d.label())
     }
 }
 

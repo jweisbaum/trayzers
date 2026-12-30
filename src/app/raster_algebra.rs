@@ -1,11 +1,11 @@
 //! Raster algebra operates on physical grid values, before colour mapping.
-use crate::i18n::tr;
 use super::{
     raster_picker::{self, Choice, Mode},
     Raster, TrayzersApp,
 };
-use crate::raster::Grid;
-use crate::realtime::{self, Colormap, LatLonGrid};
+use crate::i18n::tr;
+use crate::raster::{Gradient, Grid};
+use crate::realtime::{Colormap, LatLonGrid};
 use rayon::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,6 +49,21 @@ impl Operation {
             Self::Median => "Median",
             Self::H3Histogram => "H3 Index Histogram",
         }
+    }
+
+    /// None means the inputs have incompatible units. The second operand
+    /// of X-Y can use an independent density height range.
+    pub fn unit(
+        self,
+        inputs: impl Iterator<Item = Raster>,
+        density: &super::raster_density::State,
+    ) -> Option<&'static str> {
+        let mut units = inputs.enumerate().map(|(i, r)| match r {
+            Raster::Density(s) => density.unit(s, self == Self::Difference && i == 1),
+            _ => raster_picker::units(r).unwrap_or(""),
+        });
+        let first = units.next().unwrap_or("");
+        units.all(|unit| unit == first).then_some(first)
     }
 
     pub fn hint(self) -> &'static str {
@@ -248,35 +263,40 @@ impl Algebra {
     }
 }
 
+pub(super) fn value_text(v: f32) -> String {
+    if v == 0. {
+        "0".into()
+    } else if !(0.01..10000.).contains(&v.abs()) {
+        format!("{v:.3e}")
+    } else {
+        format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
+
 impl crate::raster::ValueRange {
-    pub fn legend(self, ui: &mut egui::Ui, unit: &str) {
-        let text = |v: f32| {
-            if v != 0. && !(0.01..10000.).contains(&v.abs()) {
-                format!("{v:.3e}")
-            } else {
-                format!("{v:.3}").trim_end_matches('0').trim_end_matches('.').to_owned()
-            }
-        };
+    pub fn legend(self, ui: &mut egui::Ui, unit: &str, gradient: Gradient, map: Option<Colormap>) {
         let (bar, response) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.), egui::Sense::hover());
         let flat = self.low == self.high;
-        for i in 0..64 {
-            let t = i as f32 / 64.;
-            let rgb = realtime::spectral(if flat { 0.5 } else { t });
-            let rect = egui::Rect::from_x_y_ranges(
-                egui::lerp(bar.x_range(), t)..=egui::lerp(bar.x_range(), t + 1. / 64.),
-                bar.y_range(),
-            );
-            ui.painter().rect_filled(
-                rect,
-                0.,
-                egui::Color32::from_rgb(rgb[0] as u8, rgb[1] as u8, rgb[2] as u8),
-            );
+        let color = |t| {
+            let [r, g, b] = map.map_or_else(|| gradient.rgb(t), |m| m.color(t, gradient));
+            egui::Color32::from_rgb(r as u8, g as u8, b as u8)
+        };
+        if flat {
+            ui.painter().rect_filled(bar, 0., color(0.5));
+        } else if map.is_some() && gradient == Gradient::Native {
+            for i in 0..64 {
+                let x = |j| egui::lerp(bar.x_range(), j as f32 / 64.);
+                let segment = egui::Rect::from_x_y_ranges(x(i)..=x(i + 1) + 0.5, bar.y_range());
+                ui.painter().rect_filled(segment, 0., color(i as f32 / 63.));
+            }
+        } else {
+            gradient.paint(ui.painter(), bar);
         }
         response.on_hover_text(if flat {
-            format!("{} {unit}", text(self.low))
+            format!("{} {unit}", value_text(self.low))
         } else {
-            format!("{} – {} {unit}", text(self.low), text(self.high))
+            format!("{} – {} {unit}", value_text(self.low), value_text(self.high))
         });
     }
 }
@@ -342,31 +362,35 @@ impl TrayzersApp {
                 self.retry_raster(r);
             }
         }
-        let units = |i, r| match r {
-            Raster::Density(s) => {
-                Some(self.raster_density.unit(s, op == Operation::Difference && i == 1))
-            }
-            _ => raster_picker::units(r),
-        };
-        let unit = inputs.first().and_then(|&r| units(0, r));
-        let mixed = inputs.iter().enumerate().skip(1).any(|(i, &r)| units(i, r) != unit);
-        let unit = if mixed { "" } else { unit.unwrap_or("") };
+        let unit = op.unit(inputs.iter().copied(), &self.raster_density);
+        let mixed = unit.is_none();
+        let unit = unit.unwrap_or("");
         let ready = !inputs.is_empty()
             && (op != Operation::Difference || inputs.len() == 2)
             && self.map_rasters.matches(op, &inputs);
         ui.add_space(4.);
         let heading = ui.strong(tr("Layer options"));
+        let mode = self.map_rasters.display_ui(ui, Choice::Algebra(op), &[]);
+        let unit = mode.unit(unit);
+        let unit = unit.as_str();
         self.map_rasters.options(ui, Choice::Algebra(op), unit);
+        let gradient = self.map_rasters.gradient(Choice::Algebra(op));
         let details = if op == Operation::H3Histogram {
             let slider =
                 ui.add(egui::Slider::new(&mut self.algebra.h3_level, 0..=6).text(tr("H3 level")));
-            if let Some(data) = self.map_rasters.histogram.data.as_ref().filter(|_| ready) {
+            if mode != crate::raster::FieldMode::Value {
+                ui.small(tr("H3 cell mean"));
+                if let Some(scale) = self.map_rasters.scale().filter(|_| ready) {
+                    scale.legend(ui, unit, gradient, None);
+                }
+            } else if let Some(data) = self.map_rasters.histogram.data.as_mut().filter(|_| ready) {
+                data.set_gradient(gradient);
                 data.preview_total(ui);
             }
             slider
         } else {
             if let Some(scale) = self.map_rasters.scale().filter(|_| ready) {
-                scale.legend(ui, unit);
+                scale.legend(ui, unit, gradient, None);
             }
             heading
         };

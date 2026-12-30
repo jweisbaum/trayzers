@@ -237,26 +237,28 @@ fn fetch_tile(key: TileKey, cache: Option<&std::path::Path>) -> Result<Vec<u8>, 
         }
     }
     let url = format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .user_agent(USER_AGENT)
-        .build()
-        .into();
-    let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
-    let bytes = resp
-        .body_mut()
-        .with_config()
-        .limit(4 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|e| e.to_string())?;
-    let rgb = decode_png(&bytes)?;
-    if let Some(p) = &path {
-        if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    crate::job_log::run(format!("Download · OpenStreetMap tile {z}/{x}/{y}"), || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .user_agent(USER_AGENT)
+            .build()
+            .into();
+        let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| e.to_string())?;
+        let rgb = decode_png(&bytes)?;
+        if let Some(p) = &path {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(p, &bytes);
         }
-        let _ = std::fs::write(p, &bytes);
-    }
-    Ok(rgb)
+        Ok(rgb)
+    })
 }
 
 fn decode_png(bytes: &[u8]) -> Result<Vec<u8>, String> {

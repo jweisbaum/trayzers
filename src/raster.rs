@@ -6,7 +6,11 @@ use crate::osm::{tile_pixel, TileStore, TILE_SIZE};
 use crate::realtime::Colormap;
 use rayon::prelude::*;
 
+mod field;
+mod gradient;
 mod grid;
+pub use field::{FieldMode, Vectors};
+pub use gradient::Gradient;
 pub use grid::{Grid, Polar};
 
 const NE1_JPEG: &[u8] = include_bytes!("../assets/ne1_4096.jpg");
@@ -213,7 +217,11 @@ impl ValueRange {
 
 pub struct Overlay<'a> {
     pub grid: &'a Grid,
+    pub mode: FieldMode,
+    pub contour_levels: u8,
+    pub vectors: Option<&'a Vectors>,
     pub map: Colormap,
+    pub gradient: Gradient,
     pub opacity: f32,
     pub threshold: Option<ValueRange>,
     pub scale: Option<ValueRange>,
@@ -221,15 +229,27 @@ pub struct Overlay<'a> {
 
 impl Overlay<'_> {
     #[inline]
-    fn rgba(&self, lat: f32, lon: f32) -> Option<([f32; 3], f32)> {
+    fn in_range(&self, v: f32) -> bool {
+        v.is_finite() && self.threshold.is_none_or(|r| (r.low..=r.high).contains(&v))
+    }
+
+    #[inline]
+    pub fn value(&self, p: LatLon) -> Option<f32> {
         // Filter the interpolated sample. Masking grid nodes before sampling
         // would change nearby values and leave gaps along threshold edges.
-        let v = self.grid.sample(self.map, LatLon::new(lat as f64, lon as f64));
-        if !v.is_finite() || self.threshold.is_some_and(|r| v < r.low || v > r.high) {
-            return None;
-        }
-        let value = self.scale.map_or(v, |scale| scale.normalized(v));
-        let (color, alpha) = self.map.rgba(value)?;
+        let v = match self.vectors {
+            Some(field) => field.magnitude(p)?,
+            None => self.grid.sample(self.map, p),
+        };
+        self.in_range(v).then_some(v)
+    }
+
+    #[inline]
+    fn rgba(&self, lat: f32, lon: f32) -> Option<([f32; 3], f32)> {
+        let v = self.value(LatLon::new(lat as f64, lon as f64))?;
+        let (t, alpha) = self.map.transfer(v)?;
+        let t = self.scale.map_or(t, |scale| scale.normalized(v).clamp(0., 1.));
+        let color = self.map.color(t, self.gradient);
         Some((color, alpha * self.opacity))
     }
 }
@@ -301,6 +321,9 @@ pub fn compose(grid: &PixelGrid, opts: &ComposeOptions) -> Vec<u8> {
                     }
                 }
                 for overlay in &opts.overlays {
+                    if matches!(overlay.mode, FieldMode::Contours | FieldMode::Vector) {
+                        continue;
+                    }
                     if let Some((col, alpha)) = overlay.rgba(lat, lon) {
                         for k in 0..3 {
                             rgb[k] = rgb[k] * (1.0 - alpha) + col[k] * alpha;
@@ -314,6 +337,11 @@ pub fn compose(grid: &PixelGrid, opts: &ComposeOptions) -> Vec<u8> {
                 row[o + 3] = 255;
             }
         });
+    for overlay in &opts.overlays {
+        if overlay.mode == FieldMode::Contours {
+            field::contours(grid, overlay, &mut out);
+        }
+    }
     out
 }
 
@@ -357,6 +385,10 @@ mod tests {
             values: vec![0., 8., 16., f32::NAN],
         }));
         let mut layer = Overlay {
+            mode: FieldMode::Value,
+            contour_levels: 11,
+            vectors: None,
+            gradient: Gradient::Native,
             grid: &grid,
             map: Colormap::Profile { lo_milli: 0, hi_milli: 1000 },
             scale: ValueRange::of_values(grid.values()),
@@ -365,12 +397,17 @@ mod tests {
         };
         for lon in [0., 44., 136., 180., 270.] {
             assert!(layer.rgba(0., lon).is_none(), "lon {lon}");
+            assert!(layer.value(LatLon::new(0., lon as f64)).is_none());
         }
         for (lon, fraction) in [(45., 0.25), (90., 0.5), (135., 0.75)] {
             let (color, alpha) = layer.rgba(0., lon).unwrap();
             assert_eq!(color, crate::realtime::spectral(fraction));
             assert_eq!(alpha, 0.65 * 0.5);
         }
+        layer.gradient = Gradient::Grayscale;
+        assert_eq!(layer.value(LatLon::new(0., 45.)), Some(4.));
+        assert_eq!(layer.rgba(0., 45.), Some(([63.75; 3], 0.325)));
+        layer.gradient = Gradient::Native;
         layer.threshold = None;
         assert!(layer.rgba(0., 0.).is_some());
         assert!(layer.rgba(0., 270.).is_none());

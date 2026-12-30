@@ -525,7 +525,11 @@ impl Cache {
         let fetched: Vec<(String, Result<IonoFile, String>)> = missing
             .par_iter()
             .with_min_len(missing.len().div_ceil(MAP_CONNECTIONS).max(1))
-            .map(|c| (c.url.clone(), download(c)))
+            .map(|c| {
+                let name = format!("WAM-IPE map · {} · {} UTC", c.label(), c.valid.format("%H:%M"));
+                let result = crate::job_log::run(name, || download(c));
+                (c.url.clone(), result)
+            })
             .collect();
         let mut failures = Vec::new();
         let n_new = fetched.len();
@@ -634,7 +638,10 @@ impl Cache {
                 .par_iter()
                 .with_min_len(missing.len().div_ceil(PROFILE_CONNECTIONS).max(1))
                 .map(|((url, time), label)| {
-                    let result = fetch_hour(url, layout, *time, label.clone(), *time > valid);
+                    let name = format!("WAM-IPE hourly density · {label} · {} UTC", time.format("%H:%M"));
+                    let result = crate::job_log::run(name, || {
+                        fetch_hour(url, layout, *time, label.clone(), *time > valid)
+                    });
                     (url.clone(), result)
                 })
                 .collect();
@@ -661,7 +668,9 @@ impl Cache {
             return Ok(());
         }
         let chunks = previous.map_or(&[][..], |p| p.chunks.as_slice());
-        let (density, layout) = density::fetch(url, valid, label, chunks)?;
+        let (density, layout) = crate::job_log::run(format!("WAM-IPE density · {label}"), || {
+            density::fetch(url, valid, label, chunks)
+        })?;
         let data = CachedProfile::now(&layout, density);
         self.layout = Some(layout);
         self.profiles.insert(url.to_owned(), data);

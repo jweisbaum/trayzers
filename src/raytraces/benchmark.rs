@@ -238,6 +238,7 @@ pub struct Page {
     viewer: output::Viewer,
     notice: Option<String>,
     session: Option<Box<Session>>,
+    activity: Option<crate::job_log::Job>,
 }
 
 impl Page {
@@ -264,7 +265,7 @@ impl Page {
         locations: &LocationStore,
         configs: &[IonoConfig],
         antennas: &AntennaStore,
-        drivers: Drivers,
+        drivers: impl FnOnce(&IonoConfig, DateTime<Utc>) -> Drivers,
         environment: impl FnOnce(&Drivers) -> Env,
         ground: Ground,
         voa: Arc<crate::voacap::Voacap>,
@@ -278,6 +279,7 @@ impl Page {
         let Some(plan) = self.draft.clone() else {
             return;
         };
+        let activity = crate::job_log::Job::start(format!("Raytrace benchmark · {}", plan.name));
         match Session::new(
             plan,
             locations,
@@ -291,9 +293,13 @@ impl Page {
             Ok(s) => {
                 self.viewing = None;
                 self.notice = None;
+                self.activity = Some(activity);
                 self.session = Some(Box::new(s));
             }
-            Err(err) => self.notice = Some(err),
+            Err(err) => {
+                activity.fail(&err);
+                self.notice = Some(err);
+            }
         }
     }
 
@@ -308,8 +314,20 @@ impl Page {
                 let s = self.session.take().unwrap();
                 self.viewer = Default::default();
                 self.viewing = Some(self.book.history.len());
+                let cancelled = s.record.cancelled;
+                let failure = s.record.steps.iter().find(|step| step.failed)
+                    .map(|step| format!("{} · {} · {}", step.method, step.result, step.details));
                 self.book.history.push(s.record);
                 self.notice = self.book.save().err();
+                if let Some(activity) = self.activity.take() {
+                    if cancelled {
+                        activity.cancel();
+                    } else if let Some(err) = failure.as_ref().or(self.notice.as_ref()) {
+                        activity.fail(err);
+                    } else {
+                        activity.succeed();
+                    }
+                }
             } else if s.record.steps.len() != before {
                 // Include completed steps on disk between methods. An interrupted
                 // run can be inspected after restart, without duplicate rows.

@@ -9,6 +9,7 @@
 //!   L1 solar wind summary.
 
 use crate::geo::{normalize_lon, LatLon};
+use crate::raster::Gradient;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -147,118 +148,121 @@ impl Colormap {
     /// Returns (rgb, alpha) or `None` for fully transparent.
     #[inline]
     pub fn rgba(self, v: f32) -> Option<([f32; 3], f32)> {
+        self.rgba_with_gradient(v, Gradient::Native)
+    }
+
+    /// Return colour position and opacity separately. A local colour
+    /// stretch must leave the physical visibility and quiet zones unchanged.
+    #[inline]
+    pub fn transfer(self, v: f32) -> Option<(f32, f32)> {
         if !v.is_finite() {
             return None;
         }
-        match self {
-            Colormap::Aurora => {
-                if v < 3.0 {
+        let (t, alpha) = match self {
+            Self::Aurora => {
+                if v < 3. {
                     return None;
                 }
-                let t = ((v - 3.0) / 60.0).clamp(0.0, 1.0);
-                let rgb = ramp(
-                    &[
-                        (0.0, [40.0, 230.0, 110.0]),
-                        (0.5, [230.0, 240.0, 60.0]),
-                        (1.0, [255.0, 60.0, 40.0]),
-                    ],
-                    t,
-                );
-                Some((rgb, 0.15 + 0.7 * t))
+                let t = ((v - 3.) / 60.).min(1.);
+                (t, 0.15 + 0.7 * t)
             }
-            Colormap::Absorption => {
+            Self::Absorption => {
                 if v <= 0.05 {
                     return None;
                 }
-                let t = (v / 35.0).clamp(0.0, 1.0);
-                let rgb = ramp(
-                    &[
-                        (0.0, [255.0, 235.0, 90.0]),
-                        (0.5, [255.0, 140.0, 40.0]),
-                        (1.0, [220.0, 30.0, 30.0]),
-                    ],
-                    t,
-                );
-                Some((rgb, 0.2 + 0.6 * t))
+                let t = (v / 35.).min(1.);
+                (t, 0.2 + 0.6 * t)
             }
-            Colormap::Tec => {
-                let t = (v / 80.0).clamp(0.0, 1.0);
-                Some((spectral(t), 0.5))
-            }
-            Colormap::Fof2 => {
-                let t = ((v - 2.0) / 14.0).clamp(0.0, 1.0);
-                Some((spectral(t), 0.5))
-            }
-            Colormap::FoEs => {
-                let t = ((v - 1.0) / 8.0).clamp(0.0, 1.0);
-                Some((spectral(t), 0.5))
-            }
-            Colormap::SoilMoisture => {
-                let t = (v / 0.5).clamp(0.0, 1.0);
-                let rgb = ramp(
-                    &[
-                        (0.0, [150.0, 95.0, 40.0]),
-                        (0.3, [225.0, 200.0, 90.0]),
-                        (0.6, [70.0, 185.0, 95.0]),
-                        (1.0, [30.0, 80.0, 220.0]),
-                    ],
-                    t,
-                );
-                Some((rgb, 0.6))
-            }
-            Colormap::Anomaly | Colormap::Difference { .. } => {
+            Self::Tec => (v / 80., 0.5),
+            Self::Fof2 => ((v - 2.) / 14., 0.5),
+            Self::FoEs => ((v - 1.) / 8., 0.5),
+            Self::SoilMoisture => (v / 0.5, 0.6),
+            Self::Anomaly | Self::Difference { .. } => {
                 let full = match self {
-                    Colormap::Difference { full } => full.max(1) as f32,
-                    _ => 50.0,
+                    Self::Difference { full } => full.max(1) as f32,
+                    _ => 50.,
                 };
-                let t = (v / full).clamp(-1.0, 1.0);
-                let m = t.abs();
-                if m < 0.04 {
+                let t = (v / full).clamp(-1., 1.);
+                if t.abs() < 0.04 {
                     return None;
                 }
-                // White at no difference, deepening to blue or red.
-                let end = if t < 0.0 {
-                    [30.0, 70.0, 220.0]
-                } else {
-                    [225.0, 35.0, 35.0]
-                };
-                let rgb = [0, 1, 2].map(|i| 245.0 + (end[i] - 245.0) * m.sqrt());
-                Some((rgb, 0.15 + 0.6 * m))
+                (0.5 + 0.5 * t, 0.15 + 0.6 * t.abs())
             }
-            Colormap::Noise { lo, hi } => {
-                let t = ((v - lo as f32) / (hi - lo).max(1) as f32).clamp(0.0, 1.0);
-                Some((spectral(t), 0.5))
+            Self::Noise { lo, hi } => ((v - lo as f32) / (hi - lo).max(1) as f32, 0.5),
+            Self::Span { lo10, hi10 } => {
+                let (lo, hi) = (lo10 as f32 / 10., hi10 as f32 / 10.);
+                ((v - lo) / (hi - lo).max(1e-3), 0.5)
             }
-            Colormap::Span { lo10, hi10 } => {
-                let (lo, hi) = (lo10 as f32 / 10.0, hi10 as f32 / 10.0);
-                let t = ((v - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0);
-                Some((spectral(t), 0.5))
-            }
-            Colormap::Profile { lo_milli, hi_milli } => {
+            Self::Profile { lo_milli, hi_milli } => {
                 let t = if hi_milli > lo_milli {
                     (v * 1000. - lo_milli as f32) / (hi_milli as f32 - lo_milli as f32)
                 } else {
                     0.5
                 };
-                Some((spectral(t), 0.65))
+                (t, 0.65)
             }
-            Colormap::Rise { full } => {
-                let t = (v / full.max(1) as f32).clamp(0.0, 1.0).sqrt();
-                // Under 4 % of the scale is quiet: left clear.
+            Self::Rise { full } => {
+                let t = (v / full.max(1) as f32).clamp(0., 1.).sqrt();
                 if t < 0.2 {
                     return None;
                 }
-                let rgb = ramp(
-                    &[
-                        (0.0, [255.0, 240.0, 120.0]),
-                        (0.5, [255.0, 150.0, 40.0]),
-                        (1.0, [215.0, 25.0, 35.0]),
-                    ],
-                    t,
-                );
-                Some((rgb, 0.15 + 0.6 * t))
+                (t, 0.15 + 0.6 * t)
             }
-        }
+        };
+        Some((t.clamp(0., 1.), alpha))
+    }
+
+    #[inline]
+    pub fn color(self, t: f32, gradient: Gradient) -> [f32; 3] {
+        gradient.rgb_or(t, || match self {
+            Self::Aurora => ramp(
+                &[
+                    (0.0, [40.0, 230.0, 110.0]),
+                    (0.5, [230.0, 240.0, 60.0]),
+                    (1.0, [255.0, 60.0, 40.0]),
+                ],
+                t,
+            ),
+            Self::Absorption => ramp(
+                &[
+                    (0.0, [255.0, 235.0, 90.0]),
+                    (0.5, [255.0, 140.0, 40.0]),
+                    (1.0, [220.0, 30.0, 30.0]),
+                ],
+                t,
+            ),
+            Self::SoilMoisture => ramp(
+                &[
+                    (0.0, [150.0, 95.0, 40.0]),
+                    (0.3, [225.0, 200.0, 90.0]),
+                    (0.6, [70.0, 185.0, 95.0]),
+                    (1.0, [30.0, 80.0, 220.0]),
+                ],
+                t,
+            ),
+            Self::Rise { .. } => ramp(
+                &[
+                    (0.0, [255.0, 240.0, 120.0]),
+                    (0.5, [255.0, 150.0, 40.0]),
+                    (1.0, [215.0, 25.0, 35.0]),
+                ],
+                t,
+            ),
+            Self::Anomaly | Self::Difference { .. } => {
+                let end = if t < 0.5 {
+                    [30., 70., 220.]
+                } else {
+                    [225., 35., 35.]
+                };
+                let m = (2. * t - 1.).abs().sqrt();
+                [0, 1, 2].map(|i| 245. + (end[i] - 245.) * m)
+            }
+            _ => spectral(t),
+        })
+    }
+
+    pub fn rgba_with_gradient(self, v: f32, gradient: Gradient) -> Option<([f32; 3], f32)> {
+        self.transfer(v).map(|(t, a)| (self.color(t, gradient), a))
     }
 
     pub fn legend(self) -> &'static str {
@@ -397,9 +401,15 @@ pub fn parse_time_tag(s: &str) -> Option<i64> {
         .map(|d| d.and_utc().timestamp())
 }
 
-/// Space-weather index histories (NOAA SWPC).
+pub mod conditions;
+
+/// Space-weather index histories (NOAA SWPC, GFZ and IRI).
 #[derive(Clone, Debug, Default)]
 pub struct Indices {
+    pub published_at: i64,
+    pub history: Arc<conditions::History>,
+    pub ap: Series,
+    pub sw_by: Series,
     /// Planetary Kp, 3-hourly, about a week.
     pub kp: Series,
     /// SWPC estimated planetary Kp, 1-minute, last few hours.
@@ -972,7 +982,8 @@ impl<T: Send + Sync + 'static> Feed<T> {
                 if due {
                     feed.state.lock().unwrap().fetching = true;
                     on_change();
-                    let result = fetch();
+                    let action = if feed.data().is_some() { "Refresh" } else { "Load" };
+                    let result = crate::job_log::run(format!("{action} · {}", feed.name), &mut fetch);
                     {
                         let mut s = feed.state.lock().unwrap();
                         s.fetching = false;
@@ -1048,7 +1059,7 @@ impl Feeds {
         // KC2G gathers the ionosondes every 15 minutes.
         let stations = Feed::new("KC2G ionosondes", Duration::from_secs(15 * 60));
         // Solar wind, X-rays and Kp move within minutes.
-        let indices = Feed::new("indices", Duration::from_secs(5 * 60));
+        let indices = Feed::new("Space-weather indices", Duration::from_secs(5 * 60));
         // The rapid GIM file is a day's maps, replaced a few times a day.
         let gim = Feed::new("IONEX GIM", Duration::from_secs(3 * 60 * 60));
         // WAM-IPE: 5-minute output, published in batches.
@@ -1097,7 +1108,8 @@ impl Feeds {
         drap.spawn(fetch_drap, Arc::clone(&on_change));
         glotec.spawn(fetch_glotec, Arc::clone(&on_change));
         stations.spawn(fetch_stations, Arc::clone(&on_change));
-        indices.spawn(fetch_indices, on_change);
+        let mut history = conditions::Cache::default();
+        indices.spawn(move || fetch_indices(&mut history), on_change);
         Self {
             ovation,
             drap,
@@ -1131,15 +1143,17 @@ pub(crate) fn get_text(url: &str, limit: u64) -> Result<String, String> {
 
 /// Text download with its own overall timeout (directory listings should fail fast).
 pub(crate) fn get_text_timeout(url: &str, limit: u64, timeout: Duration) -> Result<String, String> {
-    let mut resp = agent(timeout)
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
-    resp.body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_string()
-        .map_err(|e| format!("{url}: {e}"))
+    crate::job_log::download(url, || {
+        let mut resp = agent(timeout)
+            .get(url)
+            .call()
+            .map_err(|e| format!("{url}: {e}"))?;
+        resp.body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_string()
+            .map_err(|e| format!("{url}: {e}"))
+    })
 }
 
 /// Download byte ranges of one file in a single request. One range returns
@@ -1153,46 +1167,48 @@ pub(crate) fn get_ranges(
     if ranges.is_empty() {
         return Ok((Vec::new(), None));
     }
-    let spec: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
-    let mut resp = agent(Duration::from_secs(120))
-        .get(url)
-        .header("Range", format!("bytes={}", spec.join(",")))
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
-    if resp.status().as_u16() != 206 {
-        return Err(format!(
-            "{url}: server ignored the byte range (HTTP {})",
-            resp.status().as_u16()
-        ));
-    }
-    let header = |name: &str| {
-        resp.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-    };
-    let ctype = header("content-type").unwrap_or_default();
-    let crange = header("content-range");
-    let body = resp
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|e| format!("{url}: {e}"))?;
-    if let Some(b) = ctype.split("boundary=").nth(1) {
-        let boundary = b.trim().trim_matches('"').to_owned();
-        let (parts, total) = split_byteranges(&body, &boundary)?;
-        if parts.len() != ranges.len() {
+    crate::job_log::download(url, || {
+        let spec: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
+        let mut resp = agent(Duration::from_secs(120))
+            .get(url)
+            .header("Range", format!("bytes={}", spec.join(",")))
+            .call()
+            .map_err(|e| format!("{url}: {e}"))?;
+        if resp.status().as_u16() != 206 {
             return Err(format!(
-                "{url}: asked for {} byte ranges, got {}",
-                ranges.len(),
-                parts.len()
+                "{url}: server ignored the byte range (HTTP {})",
+                resp.status().as_u16()
             ));
         }
-        Ok((parts, total))
-    } else {
-        Ok((vec![body], crange.as_deref().and_then(content_range_total)))
-    }
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let ctype = header("content-type").unwrap_or_default();
+        let crange = header("content-range");
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|e| format!("{url}: {e}"))?;
+        if let Some(b) = ctype.split("boundary=").nth(1) {
+            let boundary = b.trim().trim_matches('"').to_owned();
+            let (parts, total) = split_byteranges(&body, &boundary)?;
+            if parts.len() != ranges.len() {
+                return Err(format!(
+                    "{url}: asked for {} byte ranges, got {}",
+                    ranges.len(),
+                    parts.len()
+                ));
+            }
+            Ok((parts, total))
+        } else {
+            Ok((vec![body], crange.as_deref().and_then(content_range_total)))
+        }
+    })
 }
 
 /// Total file length from a `bytes a-b/total` header value.
@@ -1252,15 +1268,17 @@ pub(crate) fn split_byteranges(
 
 /// Raw download with a size limit (compressed products are decoded by the caller).
 pub fn get_bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
-    let mut resp = agent(Duration::from_secs(120))
-        .get(url)
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
-    resp.body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|e| format!("{url}: {e}"))
+    crate::job_log::download(url, || {
+        let mut resp = agent(Duration::from_secs(120))
+            .get(url)
+            .call()
+            .map_err(|e| format!("{url}: {e}"))?;
+        resp.body_mut()
+            .with_config()
+            .limit(limit)
+            .read_to_vec()
+            .map_err(|e| format!("{url}: {e}"))
+    })
 }
 
 fn get_json(url: &str, limit: u64) -> Result<Value, String> {
@@ -1551,14 +1569,17 @@ pub fn flare_class(flux: f64) -> String {
     format!("{letter}{:.1}", flux / base)
 }
 
-fn fetch_indices() -> Result<Indices, String> {
+fn fetch_indices(history: &mut conditions::Cache) -> Result<Indices, String> {
     let mut idx = Indices::default();
     let mut errors = Vec::new();
     match get_json(
         "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json",
         1 << 20,
     ) {
-        Ok(v) => idx.kp = series_from_rows(&v, "time_tag", "Kp", |_| true),
+        Ok(v) => {
+            idx.kp = series_from_rows(&v, "time_tag", "Kp", |_| true);
+            idx.ap = series_from_rows(&v, "time_tag", "a_running", |_| true);
+        }
         Err(e) => errors.push(e),
     }
     match get_json(
@@ -1664,6 +1685,7 @@ fn fetch_indices() -> Result<Indices, String> {
         Ok(v) => {
             let active = rtsw_active_filter(&v);
             idx.sw_bt = series_from_rows(&v, "time_tag", "bt", &active);
+            idx.sw_by = series_from_rows(&v, "time_tag", "by_gsm", &active);
             idx.sw_bz = series_from_rows(&v, "time_tag", "bz_gsm", &active);
         }
         Err(e) => errors.push(e),
@@ -1693,10 +1715,11 @@ fn fetch_indices() -> Result<Indices, String> {
         }
         Err(e) => errors.push(e),
     }
-    if idx.is_empty() && !errors.is_empty() {
-        return Err(errors.join("; "));
-    }
     idx.errors = errors;
+    history.update(&mut idx);
+    if idx.is_empty() && !idx.has_model_history() && !idx.errors.is_empty() {
+        return Err(idx.errors.join("; "));
+    }
     Ok(idx)
 }
 

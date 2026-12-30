@@ -3,6 +3,7 @@
 
 mod antenna;
 pub mod benchmark;
+pub mod verify;
 mod color;
 pub mod map;
 mod medium;
@@ -213,6 +214,15 @@ impl Options {
             PathPolicy::OffGreatCircleOnly => "Non-great-circle only",
             PathPolicy::Automatic => "Either",
         }
+    }
+
+    fn job_label(&self, input: &Input, frequency: String) -> String {
+        let method = if self.ensemble { "Ensemble".into() } else { ui::method_name(self.method) };
+        let model = match input {
+            Input::Config(c) => c.name.as_str(),
+            Input::WamIpe(_) => "WAM-IPE",
+        };
+        format!("{method} · {model} · {frequency}")
     }
 
     fn methods(&self) -> &[Method] {
@@ -630,9 +640,29 @@ impl State {
         };
         let worker_progress = progress.clone();
         self.error = None;
+        let o = &request.options;
+        let mode = match o.mode() {
+            RunMode::Fan => "fan",
+            RunMode::Homing => "homing",
+            RunMode::Ranges => "frequency ranges",
+        };
+        let frequency = if o.mode() == RunMode::Ranges {
+            format!("{}–{} MHz", o.ranges.start_mhz, o.ranges.stop_mhz)
+        } else {
+            format!("{} MHz", o.mhz)
+        };
+        let label = o.job_label(&request.input, frequency);
+        let geometry = if o.volume() { "3D" } else { "2D" };
+        let activity = crate::job_log::Job::start(format!(
+            "{geometry} raytrace #{id} · slice {mode} · {label}"
+        ));
         let worker = std::thread::Builder::new()
             .name("slice-raytrace".into())
-            .spawn(move || request.compute(id, drivers, env, ground, sites, &worker_progress));
+            .spawn(move || {
+                let result = request.compute(id, drivers, env, ground, sites, &worker_progress);
+                activity.complete(&result, worker_progress.control.cancelled());
+                result
+            });
         match worker {
             Ok(worker) => {
                 self.job = Some(Job {

@@ -46,7 +46,7 @@ impl Session {
         locations: &LocationStore,
         configs: &[IonoConfig],
         antennas: &AntennaStore,
-        mut drivers: Drivers,
+        drivers: impl FnOnce(&IonoConfig, DateTime<Utc>) -> Drivers,
         environment: impl FnOnce(&Drivers) -> Env,
         ground: Ground,
         voa: Arc<crate::voacap::Voacap>,
@@ -58,8 +58,7 @@ impl Session {
             sites,
             time,
         } = plan.resolve(locations, configs)?;
-        drivers.time = time;
-        drivers = config.ray_drivers(drivers);
+        let drivers = config.ray_drivers(drivers(config, time));
         let coords = sites.map(|l| l.center);
         let section = plan.section(coords, Kind::Single);
         let placements = [0, 1].map(|i| {
@@ -113,7 +112,7 @@ impl Session {
         let inputs = json!({
             "stations":station_data,"model":config.to_json(),
             "utc":time.to_rfc3339(),"r12":drivers.r12,"ig12":drivers.ig12,"kp":drivers.kp,
-            "f107":drivers.f107,"f107_81":drivers.f107_81,"f107_365":drivers.f107_365,"ap_3h":drivers.ap_3h,
+            "f107":drivers.f107,"f107_27":drivers.f107_27,"dsti":drivers.dsti,"f107_81":drivers.f107_81,"f107_365":drivers.f107_365,"ap_3h":drivers.ap_3h,
             "compute_backend":policy.label(),"backend":format!("{backend:?}"),"threads":rayon::current_num_threads(),
             "map":"3D · Short path · Average land / sea",
         });

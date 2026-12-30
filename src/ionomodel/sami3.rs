@@ -180,6 +180,8 @@ pub fn grid(values: Vec<f32>) -> LatLonGrid {
 
 pub struct Snapshot {
     pub values: Values,
+    /// Numeric inputs resolved from the feed at generation, independent of later updates.
+    pub used: std::collections::BTreeMap<String, f64>,
     pub valid_at: DateTime<Utc>,
     pub completed_at: DateTime<Utc>,
     /// Committed field steps only, in CubeCL, direct wgpu, CPU order.
@@ -260,6 +262,9 @@ impl InitialDensity {
             r12,
             ig12: r12,
             f107: drivers.f107_previous_day,
+            peaks: Default::default(),
+            f107_27: None,
+            dsti: None,
             f107_81: drivers.f107_mean,
             f107_365: drivers.f107_mean,
             kp: drivers.kp,
@@ -470,6 +475,10 @@ pub fn generate_on(
         *WARM.lock().unwrap() = Some((backend, accelerator));
     }
     Ok(Snapshot {
+        used: values.iter().filter_map(|(k,v)| match v {
+            Val::Number(n) => Some((k.clone(), *n)),
+            _ => None,
+        }).collect(),
         values,
         valid_at,
         field_steps,

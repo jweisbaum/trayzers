@@ -237,10 +237,10 @@ fn map_outputs_follow_transmitter_and_station_and_can_be_edited() {
     state.select(Some(outputs[3]));
     assert_eq!(state.valid(outputs[3]), Some(chrono::DateTime::UNIX_EPOCH));
     assert_eq!(state.grid(outputs[3]).unwrap().values(), &[1.; 8]);
-    state.set_appearance(0., None);
+    state.set_appearance(0., None, Default::default());
     assert!(!state.showing(A, true));
     assert_eq!(state.current_output(A, true), Some(outputs[3]));
-    state.set_appearance(1., None);
+    state.set_appearance(1., None, Default::default());
     let mut output = ctx.run_ui(RawInput::default(), |ui| {
         ui.set_width(300.);
         state.ui(ui, A, 10., &[], None, true);

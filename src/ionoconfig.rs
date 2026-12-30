@@ -12,6 +12,8 @@
 pub mod archive;
 mod echaim;
 mod iri;
+pub mod live;
+pub mod peaks;
 mod nedm;
 mod nequick;
 mod sami3;
@@ -130,14 +132,14 @@ impl ModelType {
         static CELLS: [OnceLock<Vec<Opt>>; ModelType::ALL.len()] =
             [const { OnceLock::new() }; ModelType::ALL.len()];
         let i = Self::ALL.iter().position(|m| *m == self).expect("listed");
-        CELLS[i].get_or_init(|| match self {
+        CELLS[i].get_or_init(|| live::options(self, match self {
             ModelType::Iri2026 => iri::options(),
             ModelType::NeQuick2 => nequick::options(),
             ModelType::EChaim => echaim::options(),
             ModelType::Nedm => nedm::options(),
             ModelType::Sami3 => sami3::options(),
             ModelType::WamCapture | Self::Archive(_) => Vec::new(),
-        })
+        }))
     }
 
     pub fn option(self, key: &str) -> Option<&'static Opt> {
@@ -156,6 +158,8 @@ impl ModelType {
 /// A value of one option.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
+    Grid(Option<std::sync::Arc<peaks::Saved>>),
+    Source(live::Source),
     /// The key of one of the option's choices.
     Choice(String),
     Toggle(bool),
@@ -174,6 +178,8 @@ impl Val {
             Val::Toggle(false) => "off".into(),
             Val::Number(x) => x.to_string(),
             Val::Text(t) => t.clone(),
+            Val::Grid(g) => if g.is_some() { "captured" } else { "runtime" }.into(),
+            Val::Source(s) => s.key().into(),
         }
     }
 
@@ -183,6 +189,8 @@ impl Val {
             Val::Toggle(b) => json!(b),
             Val::Number(x) => json!(x),
             Val::Text(t) => json!(t),
+            Val::Grid(g) => g.as_ref().map_or(Value::Null, |s| s.to_json()),
+            Val::Source(s) => json!(s),
         }
     }
 }
@@ -192,6 +200,8 @@ pub type Values = BTreeMap<String, Val>;
 /// What kind of setting an option is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    Peak(peaks::Peak),
+    Driver(live::Field),
     /// One of several alternatives: (key, name shown).
     Choice(Vec<(&'static str, &'static str)>),
     Toggle,
@@ -348,6 +358,8 @@ impl Opt {
                 c.iter().any(|(ck, _)| ck == k).then(|| v.clone())
             }
             (Kind::Toggle, Val::Toggle(_)) => Some(v.clone()),
+            (Kind::Peak(_), Val::Grid(_)) => Some(v.clone()),
+            (Kind::Driver(f), Val::Source(s)) if f.valid(s) => Some(v.clone()),
             (Kind::Number { min, max, .. }, Val::Number(x)) if x.is_finite() => {
                 Some(Val::Number(x.clamp(*min, *max)))
             }
@@ -362,6 +374,9 @@ impl Opt {
         let raw = match (&self.kind, v) {
             (Kind::Choice(_), Value::String(s)) => Val::Choice(s.clone()),
             (Kind::Toggle, Value::Bool(b)) => Val::Toggle(*b),
+            (Kind::Peak(_), Value::Null) => Val::Grid(None),
+            (Kind::Peak(_), value) => Val::Grid(Some(peaks::Saved::read(value)?)),
+            (Kind::Driver(_), value) => Val::Source(serde_json::from_value(value.clone()).ok()?),
             (Kind::Number { .. }, Value::Number(n)) => Val::Number(n.as_f64()?),
             (Kind::Text { .. }, Value::String(t)) => Val::Text(t.clone()),
             _ => return None,
@@ -455,6 +470,19 @@ pub struct IonoConfig {
 }
 
 impl IonoConfig {
+    pub fn builtin(model: ModelType) -> Self {
+        Self {
+            id: format!("default-{}", model.key()),
+            name: model.label().to_owned(),
+            model,
+            values: model.defaults(),
+            saved_at: String::new(),
+            sami3: None,
+            archive: None,
+            capture: None,
+        }
+    }
+
     pub fn ready(&self) -> bool {
         match self.model {
             ModelType::Sami3 => self.sami3.as_ref().is_some_and(|s| s.values == self.values),
@@ -824,7 +852,8 @@ mod tests {
                         let ok = match &parent.kind {
                             Kind::Choice(c) => c.iter().any(|(k, _)| k == w),
                             Kind::Toggle => *w == "on" || *w == "off",
-                            Kind::Number { .. } | Kind::Text { .. } => false,
+                            Kind::Driver(_) => *w == "manual",
+                            Kind::Number { .. } | Kind::Text { .. } | Kind::Peak(_) => false,
                         };
                         assert!(ok, "{at}: {key} cannot be {w}");
                     }

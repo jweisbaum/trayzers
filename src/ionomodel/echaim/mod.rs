@@ -126,11 +126,11 @@ pub struct Indices {
 impl Indices {
     /// What the app can give: F10.7 and its 81-day mean, IG12 and 3-hourly ap.
     ///
-    /// - The 27-day F10.7 mean is taken as the 81-day mean (the app has no 27-day mean).
+    /// - Use the 81-day value when 27 days of observations are unavailable.
     /// - AE is never known, so the time-integrated AE is the C's own synthetic
     ///   AE for a time past its AE and PC records: its PC-based AE model run
     ///   with PC = 0 (F10.7, season, dipole tilt), at least 15.
-    /// - Dst is never known: the C's all-time stand-in, -10.215.
+    /// - Use integrated hourly Dst when available, otherwise the C default of -10.215.
     /// - Integrated ap: the C's database recursion api = 0.75 api + 0.25 ap over
     ///   the 3-hourly values (weights renormalised when fewer than 48 are
     ///   given); 9.106, the C's stand-in, when there are none.
@@ -157,11 +157,11 @@ impl Indices {
         };
         Self {
             f10: d.f107,
-            f10_27: d.f107_81,
+            f10_27: d.f107_27.unwrap_or(d.f107_81),
             f10_81: d.f107_81,
             ig: d.ig12,
             aei,
-            dsti: DST_SUBSTITUTE,
+            dsti: d.dsti.unwrap_or(DST_SUBSTITUTE),
             api,
             ap8,
             ae: f64::NAN,
@@ -587,6 +587,8 @@ pub const HME: f64 = 102.0;
 
 /// E-CHAIM made ready for one time.
 pub struct Model {
+    peaks: crate::ionoconfig::peaks::Peaks,
+    dst_fallback: bool,
     s: Settings,
     pub ind: Indices,
     jd: f64,
@@ -643,7 +645,10 @@ pub struct Profile {
 
 impl Model {
     pub fn new(s: &Settings, d: &Drivers, _env: &Env) -> Self {
-        Self::with_indices(s, time_parts(d), Indices::from_drivers(d))
+        let mut model = Self::with_indices(s, time_parts(d), Indices::from_drivers(d));
+        model.peaks = d.peaks.clone();
+        model.dst_fallback = d.dsti.is_none();
+        model
     }
 
     /// For a time (year, month, day, hour, minute, second UT) and indices.
@@ -671,6 +676,8 @@ impl Model {
         let tilt = dp_tilt(jd);
         let doy = frac_doy(jd);
         Self {
+            peaks: Default::default(),
+            dst_fallback: false,
             s: s.clone(),
             ind,
             jd,
@@ -776,7 +783,9 @@ impl Model {
         if let Some(u) = self.s.nmf2_user {
             nmf2 = u * 1e11;
         }
-        let hmf2 = self.s.hmf2_user.unwrap_or(hmf2_model);
+        use crate::ionoconfig::peaks::Peak;
+        nmf2 = self.peaks.sample(Peak::NmF2, p).unwrap_or(nmf2);
+        let hmf2 = self.peaks.sample(Peak::HmF2, p).or(self.s.hmf2_user).unwrap_or(hmf2_model);
 
         let firi = self.firi.as_ref().map(|f| f.point(ind.f10, self.doy, sza, lat));
         let precip = self.precip.as_ref().and_then(|pr| {
@@ -977,9 +986,10 @@ impl super::Model for Model {
         }
         let i = &self.ind;
         format!(
-            "Run on F10.7 81-day mean {:.1} (also standing in for the 27-day mean), IG {:.1}, \
-             synthetic integrated AE {:.0} (the C's AE model with PC = 0), integrated ap {:.1}, Dst {:.1} (stand-in).",
-            i.f10_81, i.ig, i.aei, i.api, i.dsti
+            "F10.7 means (27 and 81 days) {:.1} and {:.1}, IG {:.1}, \
+             synthetic integrated AE {:.0} (PC = 0), integrated ap {:.1}, integrated Dst {:.1}{}.",
+            i.f10_27, i.f10_81, i.ig, i.aei, i.api, i.dsti,
+            if self.dst_fallback { " (stand-in)" } else { "" }
         )
     }
 }

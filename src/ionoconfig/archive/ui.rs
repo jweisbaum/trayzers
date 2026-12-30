@@ -27,7 +27,9 @@ impl Picker {
         self.days.clear();
         self.error = None;
         self.listing = Some(std::thread::spawn(move || {
-            catalog::load(source).map(Listing::Dates)
+            crate::job_log::run(format!("{} archive dates", source.label()), || {
+                catalog::load(source).map(Listing::Dates)
+            })
         }));
     }
 
@@ -126,7 +128,9 @@ impl Picker {
             self.minute = None;
             if source == Source::Gis && times.is_empty() {
                 self.listing = Some(std::thread::spawn(move || {
-                    catalog::gis_slots(date).map(|s| Listing::Times(date, s))
+                    crate::job_log::run(format!("GIS archive times · {date}"), || {
+                        catalog::gis_slots(date).map(|s| Listing::Times(date, s))
+                    })
                 }));
             }
         }

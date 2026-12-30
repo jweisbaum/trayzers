@@ -245,6 +245,7 @@ struct Point {
 
 /// IRI-2026 made ready for one time.
 pub struct Model {
+    peaks: crate::ionoconfig::peaks::Peaks,
     s: Settings,
     year: i32,
     month: usize,
@@ -302,7 +303,9 @@ impl Model {
         let iday = d.time.day();
         let ut = d.time.hour() as f64 + d.time.minute() as f64 / 60.0 + d.time.second() as f64 / 3600.0;
         let file = Indices::from_drivers(d);
-        Self::build(s, year, month, iday, ut, &file)
+        let mut model = Self::build(s, year, month, iday, ut, &file);
+        model.peaks = d.peaks.clone();
+        model
     }
 
     /// The model for a date, UT and the values that IRI would read from
@@ -473,6 +476,7 @@ impl Model {
         }
 
         Model {
+            peaks: Default::default(),
             s: s.clone(),
             year,
             month,
@@ -518,7 +522,9 @@ impl Model {
 
     /// IRI_SUB without the height loop: all parameters of one place.
     fn point(&self, pt: LatLon) -> Point {
-        let s = &self.s;
+        let mut local = self.s.clone();
+        self.peaks.iri_at(&mut local, pt);
+        let s = &local;
         let jf = |n: usize| s.jf(n);
         let lati = pt.lat;
         let longi = if pt.lon < 0.0 { pt.lon + 360.0 } else { pt.lon };
