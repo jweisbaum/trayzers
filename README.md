@@ -48,6 +48,13 @@ and [SHA-256 checksums](https://github.com/jweisbaum/trayzers/releases/latest/do
 
 ## Layers
 
+Use the search bar at the top of the sidebar or press **⌘F** or **⌘K**
+on macOS, **Ctrl+F** or **Ctrl+K** on Windows and Linux. Search for a layer
+or setting by name, or try a filter like `dataset:WAM-IPE`, `units:MHz` or
+`parameter:foF2`. Tab completes a field suggestion. Click a result or use
+the arrow keys and Enter to reveal and highlight it. This leaves the current
+raster and all layer switches unchanged. Escape closes search.
+
 | Layer | Source | Notes |
 |---|---|---|
 | Basemap | Natural Earth I, 1:50m, shaded relief with water (public domain), downsampled to 4096×2048 | embedded |
@@ -2191,16 +2198,23 @@ few minutes and after each terrain download, and the files changed longest
 ago are deleted until it fits. Saved locations (with their own terrain
 profile and scans) and antennas are not in the cache.
 
-Open **Settings…** beside **Library…** at the bottom right. Use **Language**
-to switch immediately between English (the default), French, Italian,
-German, Spanish, Simplified Chinese, Japanese, Korean, Portuguese, Arabic,
-Ukrainian, Russian and Hebrew. Each language appears under its own name.
+Open **Settings…** at the bottom right. The header shows the app version.
+Choose a saved location under **Station A at startup** to load it and
+center the map there on future launches. Select **None** to start at
+0°, 0° with Station A unset. The default follows a renamed location.
+`--location`, `--center` and `--locator` override it for a single launch.
+
+Use **Language** to switch immediately between English (the default),
+French, Italian, German, Spanish, Simplified Chinese, Japanese, Korean,
+Portuguese, Arabic, Ukrainian, Russian and Hebrew. Each language appears
+under its own name.
 The translations work offline. Some technical descriptions and diagnostics
 remain in English. Layer searches accept both English and translated names.
 
 Settings also lets you choose the [Compute Backend](#gpu-acceleration),
 check cache usage, set the cache limit (50 to 1024 MB) or delete the cache.
-Trayzers keeps the language, backend and cache limit in `settings.json`.
+Trayzers keeps the default station, language, backend and cache limit
+in `settings.json`.
 
 The views of the main window (location, azimuth, interactive) are put in
 another order by dragging the tab at the foot of a view onto another view.

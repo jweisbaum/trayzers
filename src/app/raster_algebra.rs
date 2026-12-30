@@ -1,4 +1,5 @@
 //! Raster algebra operates on physical grid values, before colour mapping.
+use super::find::Reveal;
 use super::{
     raster_picker::{self, Choice, Mode},
     Raster, TrayzersApp,
@@ -369,15 +370,16 @@ impl TrayzersApp {
             && (op != Operation::Difference || inputs.len() == 2)
             && self.map_rasters.matches(op, &inputs);
         ui.add_space(4.);
-        let heading = ui.strong(tr("Layer options"));
+        let heading = ui.strong(tr("Layer options")).reveal("Layer options");
         let mode = self.map_rasters.display_ui(ui, Choice::Algebra(op), &[]);
         let unit = mode.unit(unit);
         let unit = unit.as_str();
         self.map_rasters.options(ui, Choice::Algebra(op), unit);
         let gradient = self.map_rasters.gradient(Choice::Algebra(op));
         let details = if op == Operation::H3Histogram {
-            let slider =
-                ui.add(egui::Slider::new(&mut self.algebra.h3_level, 0..=6).text(tr("H3 level")));
+            let slider = ui
+                .add(egui::Slider::new(&mut self.algebra.h3_level, 0..=6).text(tr("H3 level")))
+                .reveal("H3 level");
             if mode != crate::raster::FieldMode::Value {
                 ui.small(tr("H3 cell mean"));
                 if let Some(scale) = self.map_rasters.scale().filter(|_| ready) {

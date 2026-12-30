@@ -37,7 +37,7 @@ pub fn current() -> ComputeBackend {
     *CURRENT.read().unwrap()
 }
 
-// Backend, language and cache controls all share this file.
+// Global settings share this file, including the default Station A.
 pub fn save_setting(key: &str, value: Value) -> Result<(), String> {
     let dir = crate::locations::config_dir().ok_or("No settings folder is available.")?;
     update(&dir, key, value).map_err(|e| format!("Could not save Settings. {e}"))
@@ -142,6 +142,7 @@ mod tests {
         update(&dir, "cache_limit_mb", 512.into()).unwrap();
         update(&dir, "other", true.into()).unwrap();
         update(&dir, "language", "ja".into()).unwrap();
+        update(&dir, "default_station_a", "home_id".into()).unwrap();
         for backend in [
             ComputeBackend::ForceGpu,
             ComputeBackend::ForceCpu,
@@ -154,6 +155,7 @@ mod tests {
             assert_eq!(json["cache_limit_mb"], 512);
             assert_eq!(json["other"], true);
             assert_eq!(json["language"], "ja");
+            assert_eq!(json["default_station_a"], "home_id");
             update(&dir, "cache_limit_mb", 512.into()).unwrap();
             assert_eq!(load(&dir), backend);
         }

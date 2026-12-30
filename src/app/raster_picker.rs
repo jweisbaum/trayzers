@@ -241,7 +241,8 @@ impl Picker {
             Choice::Layer(Some(r)) => r.label(),
             Choice::Algebra(op) => tr(op.label()).to_owned(),
         };
-        layer_picker::dropdown(ui, "raster_layer", caption, |ui, popup| {
+        let main = matches!(mode, Mode::Main);
+        let button = layer_picker::dropdown(ui, "raster_layer", caption, |ui, popup| {
             // A run can finish or be replaced while this popup is open.
             if popup.opening || self.items.iter().map(|item| item.key).ne(all.iter().copied()) {
                 self.search.cursor = None;
@@ -330,6 +331,9 @@ impl Picker {
                         row
                     } else {
                         let row = ui.selectable_label(highlight, text);
+                        if main {
+                            super::find::raster_row(&row, choice);
+                        }
                         if row.clicked() || keyboard {
                             pick = choice;
                             ui.close();
@@ -344,6 +348,9 @@ impl Picker {
                 },
             );
         });
+        if main {
+            super::find::picker_button(super::find::Picker::Raster, &button);
+        }
         pick
     }
 }

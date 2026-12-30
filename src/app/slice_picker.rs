@@ -13,7 +13,7 @@ use crate::{
 use egui::{Color32, RichText, Ui};
 
 #[derive(Clone, Debug, PartialEq)]
-enum Layer {
+pub(super) enum Layer {
     Trace(raytraces::LayerId, Color32),
     Density(density::Source),
     Band(SliceLayer, LayerSource),
@@ -94,6 +94,7 @@ fn selectable_layers(
         } else {
             checkbox(ui)
         };
+        super::find::slice_row(&row, &choice.layer);
         if choice.disabled.is_none() && (row.changed() || selection.activate) {
             change = Some((choice.layer.clone(), !choice.checked));
         }
@@ -112,9 +113,24 @@ fn selectable_layers(
 }
 
 impl TrayzersApp {
+    pub(super) fn searchable_slice_layers(&mut self) -> Vec<Item<super::find::Target>> {
+        let (az_deg, max_km) = self.slice_path();
+        let section = Section { center: self.center, az_deg, max_km };
+        let label = crate::i18n::logical("Slice layers");
+        self.slice_choices(section, false)
+            .into_iter()
+            .map(|item| {
+                let group = item.key.layer.group().0;
+                item.map_key(|choice| super::find::Target::Slice(choice.layer))
+                    .aliases("", "", &format!("slice {label} {group}"))
+            })
+            .collect()
+    }
+
     pub(super) fn slice_layers_ui(&mut self, ui: &mut Ui, section: Section) {
         let mut items = Vec::new();
-        layer_picker::dropdown(ui, "slice_layers", crate::i18n::tr("Select layers…"), |ui, popup| {
+        let caption = crate::i18n::tr("Select layers…");
+        let button = layer_picker::dropdown(ui, "slice_layers", caption, |ui, popup| {
             items = self.slice_choices(section, false);
             if let Some((layer, on)) = selectable_layers(
                 ui,
@@ -127,6 +143,7 @@ impl TrayzersApp {
                 items.clear();
             }
         });
+        super::find::picker_button(super::find::Picker::Slice, &button);
         // Keep all selections visible below the picker, even while filtering it.
         if items.is_empty() {
             items = self.slice_choices(section, true);
@@ -491,7 +508,8 @@ mod tests {
                 |ui| {
                     ui.set_width(290.);
                     let id = ui.make_persistent_id(egui::IdSalt::new("slice_layers"));
-                    layer_picker::dropdown(ui, "slice_layers", crate::i18n::tr("Select layers…"), |ui, popup| {
+                    let caption = crate::i18n::tr("Select layers…");
+                    let picker = layer_picker::dropdown(ui, "slice_layers", caption, |ui, popup| {
                         if let Some((layer, checked)) =
                             selectable_layers(ui, popup, &mut search, &items, Default::default())
                         {
@@ -503,6 +521,7 @@ mod tests {
                                 .checked = checked;
                         }
                     });
+                    super::super::find::picker_button(super::super::find::Picker::Slice, &picker);
                     button = ctx.read_response(id).unwrap().rect.center();
                     let behind = ui.add_sized([270., 320.], egui::Button::new("Behind the picker"));
                     assert!(!behind.clicked());
@@ -555,5 +574,17 @@ mod tests {
         assert_eq!(frame(key(Key::Enter)).4.len(), 1);
         frame(key(Key::Escape));
         assert!(!frame(vec![]).2.contains_key("dataset:"));
+
+        // A global jump clears the old popup filter and preserves every checkbox.
+        use super::super::find::{navigate, Target};
+        let before = frame(vec![]).4;
+        navigate(&ctx, Target::Slice(Layer::Raster(Raster::Fof2)));
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let (_, _, labels, query, selected) = frame(vec![]);
+        assert!(query.is_empty());
+        assert!(labels.contains_key("foF2 (GloTEC) MHz"));
+        assert_eq!(selected, before);
     }
 }

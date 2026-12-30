@@ -95,6 +95,20 @@ impl<K> Item<K> {
         self
     }
 
+    pub(super) fn map_key<T>(self, map: impl FnOnce(K) -> T) -> Item<T> {
+        Item {
+            key: map(self.key),
+            label: self.label,
+            hint: self.hint,
+            dataset: self.dataset,
+            units: self.units,
+            parameter: self.parameter,
+            dataset_search: self.dataset_search,
+            parameter_search: self.parameter_search,
+            free_text: self.free_text,
+        }
+    }
+
     fn value(&self, field: Field) -> &str {
         match field {
             Field::Dataset => &self.dataset,
@@ -198,9 +212,12 @@ pub(super) fn dropdown(
     salt: &'static str,
     caption: impl Into<egui::WidgetText>,
     contents: impl FnOnce(&mut Ui, Popup),
-) {
+) -> egui::Response {
     let id = ui.make_persistent_id(egui::IdSalt::new(salt));
-    let opening = !egui::ComboBox::is_open(ui.ctx(), id);
+    let requested = ui.ctx()
+        .data_mut(|data| data.remove_temp::<bool>(id.with("reveal")))
+        .unwrap_or(false);
+    let opening = requested || !egui::ComboBox::is_open(ui.ctx(), id);
     // The combo's outer scroll area remembers its last size. If it shrinks on
     // a narrow search, new completions can push results below its clip rect.
     // Reserve room on the larger side of the button and scroll the lists inside.
@@ -209,7 +226,7 @@ pub(super) fn dropdown(
     let above = y - screen.top();
     let below = screen.bottom() - y - ui.spacing().interact_size.y;
     let height = (above.max(below) - 24.).clamp(155., 470.);
-    egui::ComboBox::from_id_salt(salt)
+    let combo = egui::ComboBox::from_id_salt(salt)
         .width(ui.available_width() - 8.0)
         .wrap()
         .height(500.0)
@@ -219,6 +236,7 @@ pub(super) fn dropdown(
             ui.set_height(height.min(ui.available_height()));
             contents(ui, Popup { id, opening });
         });
+    combo.response
 }
 
 pub(super) struct Popup {

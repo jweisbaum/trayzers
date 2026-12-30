@@ -4,6 +4,8 @@ use crate::i18n::tr;
 mod density;
 mod range_slider;
 mod layer_picker;
+mod find;
+use find::Reveal;
 mod slice_picker;
 mod raster_picker;
 mod raster_algebra;
@@ -784,7 +786,7 @@ fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna
         *selected = RingColor::AngularElevation;
     }
     ui.horizontal(|ui| {
-        ui.label(tr("Colour by"));
+        ui.label(tr("Colour by")).reveal("Colour by");
         egui::ComboBox::from_id_salt("ring_color")
             .width(ui.available_width())
             .wrap()
@@ -1083,6 +1085,9 @@ pub struct TrayzersApp {
     terrain_staged: HashMap<String, Arc<TerrainResult>>,
     /// The Settings page is open in place of the map.
     settings_open: bool,
+    find: find::Bar,
+    /// Saved location ID for future launches, independent of the current station.
+    default_station_a: Option<String>,
     job_log: crate::job_log::View,
     live_verify: raytraces::verify::Page,
     /// Size limit of the download cache, MB.
@@ -1197,8 +1202,12 @@ impl TrayzersApp {
             let ctx = cc.egui_ctx.clone();
             Feeds::start(move || ctx.request_repaint())
         };
+        let locations = LocationStore::load();
+        let (cache_limit_mb, default_station_a) = load_map_settings(&locations);
+        let launch_station = launch_station_a(&startup, &locations, default_station_a.as_deref());
         let center = startup
             .center
+            .or_else(|| launch_station.map(|i| locations.items()[i].center))
             .map(|c| LatLon::new(c.lat.clamp(-90.0, 90.0), geo::normalize_lon(c.lon)))
             .unwrap_or(LatLon::new(0.0, 0.0));
         let terrain_height_m = startup.terrain_height_m.unwrap_or(0.0);
@@ -1364,9 +1373,11 @@ impl TrayzersApp {
             terrain_points: VecDeque::new(),
             terrain_staged: HashMap::new(),
             settings_open: startup.settings,
+            find: Default::default(),
             job_log: Default::default(),
             live_verify: raytraces::verify::Page::new(startup.live_verify),
-            cache_limit_mb: load_cache_limit_mb(),
+            cache_limit_mb,
+            default_station_a,
             settings_error: None,
             cache_checked: None,
             center_set: startup.center.is_some(),
@@ -1387,7 +1398,7 @@ impl TrayzersApp {
             terrain_base: None,
             terrain_result: None,
             terrain_gen: 0,
-            locations: LocationStore::load(),
+            locations,
             iono_configs: crate::ionoconfig::IonoConfigStore::load(),
             antennas: {
                 let mut a = AntennaStore::load();
@@ -1426,10 +1437,15 @@ impl TrayzersApp {
             screenshots_saved: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             frame_count: 0,
         };
-        app.location_current = app
-            .locations
-            .find_at(app.center)
-            .map(|i| app.locations.items()[i].name.clone());
+        if let Some(i) = launch_station {
+            let id = app.locations.items()[i].id.clone();
+            app.use_station(0, id, None);
+        } else {
+            app.location_current = app
+                .locations
+                .find_at(app.center)
+                .map(|i| app.locations.items()[i].name.clone());
+        }
         // The slice's own layers: a name at a time, so that several of
         // the further maps can be on together.
         for name in &startup.slice_layers {
@@ -2284,19 +2300,33 @@ impl TrayzersApp {
                 self.settings_open = false;
             }
             ui.separator();
-            ui.heading(tr("Settings"));
+            ui.heading(tr("Settings")).reveal("Settings");
+            ui.weak(concat!(env!("CARGO_PKG_NAME"), " v", env!("CARGO_PKG_VERSION")));
         });
         ui.separator();
-        crate::i18n::controls(ui, &mut self.settings_error);
+        ui.scope(|ui| crate::i18n::controls(ui, &mut self.settings_error)).response.reveal("Language");
         ui.separator();
-        crate::compute::controls(ui, &mut self.settings_error);
-        crate::raytraces::python::controls(ui);
+        let current = self.default_station_a.as_deref().and_then(|id| self.locations.find_id(id));
+        let selected = startup_station_picker(ui, &self.locations, current);
+        if selected != current {
+            let id = selected.map(|i| self.locations.items()[i].id.clone());
+            match crate::compute::save_setting("default_station_a", serde_json::json!(id)) {
+                Ok(()) => {
+                    self.default_station_a = id;
+                    self.settings_error = None;
+                }
+                Err(e) => self.settings_error = Some(e),
+            }
+        }
+        ui.separator();
+        ui.scope(|ui| crate::compute::controls(ui, &mut self.settings_error)).response.reveal("Compute Backend");
+        ui.scope(|ui| crate::raytraces::python::controls(ui)).response.reveal("Python raytracers");
         if let Some(error) = &self.settings_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.add_space(8.);
         ui.separator();
-        ui.label(egui::RichText::new(tr("Download cache")).strong());
+        ui.label(egui::RichText::new(tr("Download cache")).strong()).reveal("Download cache");
         crate::i18n::small(ui, "The cache holds map and elevation tiles, terrain profiles for individual stations, and soil and noise estimates shared within each H3 cell. When the cache exceeds its limit, the oldest files are deleted first.");
         if let Some(root) = crate::cache::root() {
             ui.small(crate::i18n::msg("In {0}", &[&root.display()]));
@@ -2322,7 +2352,7 @@ impl TrayzersApp {
         ui.add_space(6.0);
         let mut recount = false;
         ui.horizontal(|ui| {
-            ui.label(tr("Cache size limit"));
+            ui.label(tr("Cache size limit")).reveal("Cache size limit");
             let r = ui.add(
                 egui::DragValue::new(&mut self.cache_limit_mb)
                     .speed(5.0)
@@ -2343,7 +2373,7 @@ impl TrayzersApp {
         });
         ui.add_space(6.0);
         if ui
-            .button(tr("Delete cache"))
+            .button(tr("Delete cache")).reveal("Delete cache")
             .on_hover_text(tr("Delete everything in the cache now. Saved locations, their terrain profiles and point clouds, and antennas are not in the cache and stay."))
             .clicked()
         {
@@ -2360,107 +2390,105 @@ impl TrayzersApp {
     fn search_section(&mut self, ui: &mut egui::Ui) {
         use crate::places::{self, Mode};
         let mut search_station: Option<(usize, LatLon)> = None;
-        egui::CollapsingHeader::new(tr("Location search")).id_salt("Location search")
-            .default_open(true)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.layers.search, tr("Highlight on the map"));
-                    if ui
-                        .add_enabled(
-                            !self.search_text.is_empty() || self.search_found.is_some(),
-                            egui::Button::new(tr("Clear")).small(),
-                        )
-                        .clicked()
-                    {
-                        self.search_text.clear();
-                        self.search_found = None;
-                    }
-                });
-                let mut changed = false;
-                ui.horizontal(|ui| {
-                    ui.label(tr("Search by"));
-                    egui::ComboBox::from_id_salt("search_mode")
-                        .selected_text(tr(self.search_mode.label()))
-                        .show_ui(ui, |ui| {
-                            for m in Mode::ALL {
-                                changed |= ui
-                                    .selectable_value(&mut self.search_mode, m, tr(m.label()))
-                                    .changed();
-                            }
-                        });
-                });
-                if changed {
+        find::group(ui, "Location search", false, true, |ui| {
+            ui.horizontal(|ui| {
+                find::check(ui, &mut self.layers.search, "Highlight on the map");
+                if ui
+                    .add_enabled(
+                        !self.search_text.is_empty() || self.search_found.is_some(),
+                        egui::Button::new(tr("Clear")).small(),
+                    )
+                    .clicked()
+                {
                     self.search_text.clear();
                     self.search_found = None;
                 }
-                if self.search_mode == Mode::Place {
-                    if let Some(hit) = library::place_picker(
-                        ui,
-                        ui.scope_id().with("place_picker"),
-                        &mut self.search_text,
-                        self.search_found.as_ref(),
-                    ) {
-                        self.search_found = Some(hit);
-                        self.layers.search = true;
-                    }
-                } else if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.search_text)
-                            .hint_text(tr(self.search_mode.hint()))
-                            .desired_width(190.0),
-                    )
-                    .changed()
-                {
-                    self.search_found = places::parse(self.search_mode, &self.search_text);
-                    if self.search_found.is_some() {
-                        self.layers.search = true;
-                    }
-                }
-                match &self.search_found {
-                    Some(f) => {
-                        let d_km = angular_distance(self.center, f.center) * EARTH_RADIUS_KM;
-                        ui.small(format!(
-                            "{}  ·  {}°, {}°  {}",
-                            f.label,
-                            layers::fmt_deg(round6(f.center.lat)),
-                            layers::fmt_deg(round6(f.center.lon)),
-                            geo::maidenhead::encode(f.center, 6)
-                        ));
-                        ui.horizontal(|ui| {
-                            if ui.small_button(tr("Set as station A")).clicked() {
-                                search_station = Some((0, f.center));
-                            }
-                            if ui.small_button(tr("Set as station B")).clicked() {
-                                search_station = Some((1, f.center));
-                            }
-                        });
-                        ui.small(format!(
-                            "az {:.1}°, {d_km:.0} km from the centre{}",
-                            bearing(self.center, f.center),
-                            if d_km > self.radius_deg.to_radians() * EARTH_RADIUS_KM {
-                                " (outside the map: zoom out to see it)"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
-                    None if self.search_mode != Mode::Place
-                        && !self.search_text.trim().is_empty() =>
-                    {
-                        ui.small(
-                            egui::RichText::new(match self.search_mode {
-                                Mode::LatLon => {
-                                    tr("Type a latitude and a longitude, e.g. 39.4, -76.7.")
-                                }
-                                Mode::Grid => tr("Type a locator of 2, 4, 6 or 8 characters."),
-                                _ => tr("Type a 15-digit H3 cell index."),
-                            })
-                            .color(Color32::LIGHT_RED),
-                        );
-                    }
-                    None => {}
-                }
             });
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(tr("Search by")).reveal("Search by");
+                egui::ComboBox::from_id_salt("search_mode")
+                    .selected_text(tr(self.search_mode.label()))
+                    .show_ui(ui, |ui| {
+                        for m in Mode::ALL {
+                            changed |= ui
+                                .selectable_value(&mut self.search_mode, m, tr(m.label()))
+                                .changed();
+                        }
+                    });
+            });
+            if changed {
+                self.search_text.clear();
+                self.search_found = None;
+            }
+            if self.search_mode == Mode::Place {
+                if let Some(hit) = library::place_picker(
+                    ui,
+                    ui.scope_id().with("place_picker"),
+                    &mut self.search_text,
+                    self.search_found.as_ref(),
+                ) {
+                    self.search_found = Some(hit);
+                    self.layers.search = true;
+                }
+            } else if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search_text)
+                        .hint_text(tr(self.search_mode.hint()))
+                        .desired_width(190.0),
+                )
+                .changed()
+            {
+                self.search_found = places::parse(self.search_mode, &self.search_text);
+                if self.search_found.is_some() {
+                    self.layers.search = true;
+                }
+            }
+            match &self.search_found {
+                Some(f) => {
+                    let d_km = angular_distance(self.center, f.center) * EARTH_RADIUS_KM;
+                    ui.small(format!(
+                        "{}  ·  {}°, {}°  {}",
+                        f.label,
+                        layers::fmt_deg(round6(f.center.lat)),
+                        layers::fmt_deg(round6(f.center.lon)),
+                        geo::maidenhead::encode(f.center, 6)
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.small_button(tr("Set as station A")).clicked() {
+                            search_station = Some((0, f.center));
+                        }
+                        if ui.small_button(tr("Set as station B")).clicked() {
+                            search_station = Some((1, f.center));
+                        }
+                    });
+                    ui.small(format!(
+                        "az {:.1}°, {d_km:.0} km from the centre{}",
+                        bearing(self.center, f.center),
+                        if d_km > self.radius_deg.to_radians() * EARTH_RADIUS_KM {
+                            " (outside the map: zoom out to see it)"
+                        } else {
+                            ""
+                        }
+                    ));
+                }
+                None if self.search_mode != Mode::Place
+                    && !self.search_text.trim().is_empty() =>
+                {
+                    ui.small(
+                        egui::RichText::new(match self.search_mode {
+                            Mode::LatLon => {
+                                tr("Type a latitude and a longitude, e.g. 39.4, -76.7.")
+                            }
+                            Mode::Grid => tr("Type a locator of 2, 4, 6 or 8 characters."),
+                            _ => tr("Type a 15-digit H3 cell index."),
+                        })
+                        .color(Color32::LIGHT_RED),
+                    );
+                }
+                None => {}
+            }
+        });
         match search_station {
             Some((0, p)) => self.set_station_a_point(p),
             Some((_, p)) => self.set_station_b_point(p),
@@ -2675,7 +2703,7 @@ impl TrayzersApp {
                     tr("A · centre")
                 } else {
                     tr("B · far end")
-                });
+                }).reveal(if slot == 0 { "Station A" } else { "Station B" });
                 let is_tx = (slot == 0) == self.tx_is_a;
                 if slot == 0 {
                     ui.radio_value(&mut self.tx_is_a, true, "TX");
@@ -2872,7 +2900,7 @@ impl TrayzersApp {
         ui.horizontal_wrapped(|ui| {
             let both = self.stations[0].is_some() && self.stations[1].is_some();
             if ui
-                .add_enabled(both, egui::Button::new(tr("Swap stations")))
+                .add_enabled(both, egui::Button::new(tr("Swap stations"))).reveal("Swap stations")
                 .on_hover_text(
                     tr("Exchange A and B: the map recentres on B. Each location keeps its TX/RX role."),
                 )
@@ -2881,7 +2909,7 @@ impl TrayzersApp {
                 swap = true;
             }
             if ui
-                .button(tr("Swap TX/RX"))
+                .button(tr("Swap TX/RX")).reveal("Swap TX/RX")
                 .on_hover_text(tr("Exchange the transmit and receive roles"))
                 .clicked()
             {
@@ -3237,7 +3265,7 @@ impl TrayzersApp {
 
     fn time_switches(&mut self, ui: &mut egui::Ui) {
         use crate::clocks::Kind;
-        ui.checkbox(&mut self.show_utc, "UTC");
+        find::check(ui, &mut self.show_utc, "UTC");
         let has_b = self.slice_target.is_some();
         egui::Grid::new("time_switches")
             .num_columns(3)
@@ -3250,7 +3278,7 @@ impl TrayzersApp {
                 ui.end_row();
                 for kind in Kind::ALL {
                     let i = kind.index();
-                    ui.label(tr(kind.label())).on_hover_text(tr(kind.hint()));
+                    ui.label(tr(kind.label())).reveal(kind.label()).on_hover_text(tr(kind.hint()));
                     ui.checkbox(&mut self.station_clocks[0][i], "");
                     ui.checkbox(&mut self.station_clocks[1][i], "");
                     ui.end_row();
@@ -3258,7 +3286,7 @@ impl TrayzersApp {
             });
     }
 
-    fn side_panel(&mut self, ui: &mut egui::Ui) {
+    fn panel_header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.image((self.app_icon.id(), egui::vec2(28., 28.)));
             ui.heading(crate::identity::NAME);
@@ -3272,40 +3300,38 @@ impl TrayzersApp {
                 }
             });
         });
+        self.search_bar(ui);
         ui.separator();
+    }
 
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
         let open = PANEL_GROUPS_OPEN;
-        let top = |name: &str| egui::CollapsingHeader::new(egui::RichText::new(tr(name)).strong().size(15.0)).id_salt(name);
-        top("Time").default_open(true).show(ui, |ui| {
+        find::group(ui, "Time", true, true, |ui| {
             self.time_readouts(ui);
-            ui.collapsing(tr("Clocks to show"), |ui| self.time_switches(ui));
+            find::group(ui, "Clocks to show", false, false, |ui| {
+                self.time_switches(ui)
+            });
         });
 
-        top("Stations")
-            .default_open(true)
-            .show(ui, |ui| self.stations_section(ui));
+        find::group(ui, "Stations", true, true, |ui| self.stations_section(ui));
 
-        top("Map Layers")
-            .default_open(true)
-            .show(ui, |ui| self.map_layers_section(ui, open));
+        find::group(ui, "Map Layers", true, true, |ui| {
+            self.map_layers_section(ui, open)
+        });
 
-        top("3D Raytracing")
-            .default_open(open)
-            .show(ui, |ui| {
-                if self.tx_is_a {
-                    self.ray_map_section(ui);
-                } else {
-                    crate::i18n::small(ui, "The raytracing map traces from station A as the transmitter: set station A to TX under Stations.");
-                }
-            });
+        find::group(ui, "3D Raytracing", true, open, |ui| {
+            if self.tx_is_a {
+                self.ray_map_section(ui);
+            } else {
+                crate::i18n::small(ui, "The raytracing map traces from station A as the transmitter: set station A to TX under Stations.");
+            }
+        });
 
-        top("Slice")
-            .default_open(open)
-            .show(ui, |ui| self.slice_section(ui));
+        find::group(ui, "Slice", true, open, |ui| self.slice_section(ui));
 
-        top("Timeseries")
-            .default_open(open)
-            .show(ui, |ui| self.space_weather_section(ui));
+        find::group(ui, "Timeseries", true, open, |ui| {
+            self.space_weather_section(ui)
+        });
     }
 
     /// Map views and layers: search, grids, base layers, terrain, sun,
@@ -3313,94 +3339,94 @@ impl TrayzersApp {
     fn map_layers_section(&mut self, ui: &mut egui::Ui, open: bool) {
         self.search_section(ui);
         let l = &mut self.layers;
-        egui::CollapsingHeader::new(tr("Grids")).id_salt("Grids")
-            .default_open(open)
-            .show(ui, |ui| {
-                ui.checkbox(&mut l.radials, tr("Radial direction lines"));
-                ui.checkbox(&mut l.rings, tr("Distance rings"));
-                ui.checkbox(&mut l.latitude, tr("Latitude lines"));
-                ui.checkbox(&mut l.longitude, tr("Longitude lines"));
-                ui.checkbox(&mut l.maidenhead, tr("Maidenhead grid"));
-            });
-
-        egui::CollapsingHeader::new(tr("Views")).id_salt("Views")
-            .default_open(open)
-            .show(ui, |ui| {
-                ui.checkbox(&mut self.interactive, tr("Interactive view")).on_hover_text(
-                    tr("Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom"),
-                );
-                ui.checkbox(&mut self.location_view, tr("Location view")).on_hover_text(
-                    tr("Beside the azimuthal map, station A's or B's surroundings in 2D or 3D: the street map, the elevation, the LiDAR scan, the terrain horizon, the noise sources, the azimuth ring and the antenna patterns"),
-                );
-                if self.interactive || self.location_view {
-                    crate::i18n::small(ui, "Drag the tab under a view to put the views in another order.");
-                }
-            });
-
-        let tiles = &self.tiles;
-        egui::CollapsingHeader::new(tr("Map")).id_salt("Map")
-            .default_open(open)
-            .show(ui, |ui| {
-                ui.checkbox(&mut l.land_sea, tr("Land / sea mask"))
-                    .on_hover_text(
-                        tr("Salt water gives much lower reflection loss at intermediate hop points"),
-                    );
-                ui.checkbox(&mut l.locations, tr("Saved locations"))
-                    .on_hover_text(
-                        tr("Markers for the locations in the library; click one to make it station B"),
-                    );
-                ui.checkbox(&mut l.osm, tr("OpenStreetMap tiles"));
-                if l.osm {
-                    ui.indent("osm_status", |ui| {
-                        ui.small(crate::i18n::msg("{0} tiles loaded, {1} pending", &[&tiles.loaded_count(), &tiles.pending_count()]));
-                        if tiles.consecutive_failures() >= 3 {
-                            ui.small(
-                                egui::RichText::new(tr("Tile downloads failing (offline?)"))
-                                    .color(Color32::LIGHT_RED),
-                            );
-                            if ui.small_button(tr("Retry")).clicked() {
-                                tiles.retry_failed();
-                            }
-                        }
-                        ui.small(tr("© OpenStreetMap contributors"));
-                    });
-                }
-            });
-
-        egui::CollapsingHeader::new(tr("Terrain analysis")).id_salt("Terrain analysis")
-            .default_open(true)
-            .show(ui, |ui| {
-                self.terrain_section(ui);
-            });
-        let l = &mut self.layers;
-
-        egui::CollapsingHeader::new(tr("Sun")).id_salt("Sun")
-            .default_open(open)
-            .show(ui, |ui| {
-                ui.checkbox(&mut l.day_night, tr("Day / night terminator"));
-                ui.checkbox(&mut l.solar_zenith, tr("Solar zenith angle contours"))
-                    .on_hover_text(tr("D-layer absorption scales roughly with cos χ to a power"));
-                ui.checkbox(&mut l.alt_terminators, tr("Terminators at D / E / F height"))
-                    .on_hover_text(
-                        tr("Sunset at 70, 110 and 300 km; the band out to the F line is the grey line"),
-                    );
-            });
-
-        egui::CollapsingHeader::new(tr("Geomagnetic (WMM2025)")).id_salt("Geomagnetic (WMM2025)").default_open(open).show(ui, |ui| {
-        ui.checkbox(&mut l.geomagnetic, tr("Geomagnetic lat / lon (dipole)"));
-        ui.checkbox(&mut l.mlt, tr("Magnetic local time grid"));
-        ui.checkbox(&mut l.dip, tr("Dip equator and inclination"))
-            .on_hover_text(tr("Full WMM2025 field; the equatorial anomaly crests sit about 15–20° either side of the dip equator"));
-        ui.checkbox(&mut l.gyro, crate::i18n::msg("Electron gyrofrequency @ {0} km", &[&(GYRO_HEIGHT_KM as i64)]))
-            .on_hover_text("f_H = 28 Hz per nT of WMM2025 field strength; matters for 160 m absorption and O/X splitting");
-        ui.checkbox(&mut l.conjugate, tr("Magnetic conjugate point"));
+        find::group(ui, "Grids", false, open, |ui| {
+            find::check(ui, &mut l.radials, "Radial direction lines");
+            find::check(ui, &mut l.rings, "Distance rings");
+            find::check(ui, &mut l.latitude, "Latitude lines");
+            find::check(ui, &mut l.longitude, "Longitude lines");
+            find::check(ui, &mut l.maidenhead, "Maidenhead grid");
         });
 
-        egui::CollapsingHeader::new(tr("Propagation")).id_salt("Propagation").default_open(open).show(ui, |ui| {
-        ui.checkbox(&mut l.hops, tr("Hop rings, antipode, long path"))
-            .on_hover_text(tr("E hops ≈ 2000 km, F2 hops ≈ 3000–4000 km; long-path bearings inside the rim"));
-        let has_terrain = self.terrain_result.is_some();
-        ui.add_enabled(has_terrain, egui::Checkbox::new(&mut l.hops_terrain, tr("Account for take-off / arrival angles (terrain)")))
+        find::group(ui, "Views", false, open, |ui| {
+            find::check(ui, &mut self.interactive, "Interactive view").on_hover_text(
+                    tr("Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom"),
+                );
+            find::check(ui, &mut self.location_view, "Location view").on_hover_text(
+                    tr("Beside the azimuthal map, station A's or B's surroundings in 2D or 3D: the street map, the elevation, the LiDAR scan, the terrain horizon, the noise sources, the azimuth ring and the antenna patterns"),
+                );
+            if self.interactive || self.location_view {
+                crate::i18n::small(
+                    ui,
+                    "Drag the tab under a view to put the views in another order.",
+                );
+            }
+        });
+
+        let tiles = &self.tiles;
+        find::group(ui, "Map", false, open, |ui| {
+            find::check(ui, &mut l.land_sea, "Land / sea mask").on_hover_text(tr(
+                "Salt water gives much lower reflection loss at intermediate hop points",
+            ));
+            find::check(ui, &mut l.locations, "Saved locations").on_hover_text(tr(
+                "Markers for the locations in the library; click one to make it station B",
+            ));
+            find::check(ui, &mut l.osm, "OpenStreetMap tiles");
+            if l.osm {
+                ui.indent("osm_status", |ui| {
+                    ui.small(crate::i18n::msg(
+                        "{0} tiles loaded, {1} pending",
+                        &[&tiles.loaded_count(), &tiles.pending_count()],
+                    ));
+                    if tiles.consecutive_failures() >= 3 {
+                        ui.small(
+                            egui::RichText::new(tr("Tile downloads failing (offline?)"))
+                                .color(Color32::LIGHT_RED),
+                        );
+                        if ui.small_button(tr("Retry")).clicked() {
+                            tiles.retry_failed();
+                        }
+                    }
+                    ui.small(tr("© OpenStreetMap contributors"));
+                });
+            }
+        });
+
+        find::group(ui, "Terrain analysis", false, true, |ui| {
+            self.terrain_section(ui);
+        });
+        let l = &mut self.layers;
+
+        find::group(ui, "Sun", false, open, |ui| {
+            find::check(ui, &mut l.day_night, "Day / night terminator");
+            find::check(ui, &mut l.solar_zenith, "Solar zenith angle contours").on_hover_text(tr(
+                "D-layer absorption scales roughly with cos χ to a power",
+            ));
+            find::check(
+                ui,
+                &mut l.alt_terminators,
+                "Terminators at D / E / F height",
+            )
+            .on_hover_text(tr(
+                "Sunset at 70, 110 and 300 km; the band out to the F line is the grey line",
+            ));
+        });
+
+        find::group(ui, "Geomagnetic (WMM2025)", false, open, |ui| {
+            find::check(ui, &mut l.geomagnetic, "Geomagnetic lat / lon (dipole)");
+            find::check(ui, &mut l.mlt, "Magnetic local time grid");
+            find::check(ui, &mut l.dip, "Dip equator and inclination")
+            .on_hover_text(tr("Full WMM2025 field; the equatorial anomaly crests sit about 15–20° either side of the dip equator"));
+            ui.checkbox(&mut l.gyro, crate::i18n::msg("Electron gyrofrequency @ {0} km", &[&(GYRO_HEIGHT_KM as i64)])).reveal("Electron gyrofrequency")
+            .on_hover_text("f_H = 28 Hz per nT of WMM2025 field strength; matters for 160 m absorption and O/X splitting");
+            find::check(ui, &mut l.conjugate, "Magnetic conjugate point");
+        });
+
+        find::group(ui, "Propagation", false, open, |ui| {
+            find::check(ui, &mut l.hops, "Hop rings, antipode, long path").on_hover_text(tr(
+                "E hops ≈ 2000 km, F2 hops ≈ 3000–4000 km; long-path bearings inside the rim",
+            ));
+            let has_terrain = self.terrain_result.is_some();
+            ui.add_enabled(has_terrain, egui::Checkbox::new(&mut l.hops_terrain, tr("Account for take-off / arrival angles (terrain)"))).reveal("Account for take-off / arrival angles (terrain)")
             .on_hover_text(if has_terrain {
                 tr("Hop rings go transparent where the take-off angle needed for that distance and hop count is below the terrain horizon at that azimuth (E 110 km, F2 350 km reflection heights).")
             } else {
@@ -3410,37 +3436,32 @@ impl TrayzersApp {
 
         self.spot_cfg.station_a = Some(self.center);
         self.spot_cfg.station_b = self.slice_target;
-        egui::CollapsingHeader::new(tr("Realtime propagation")).id_salt("Realtime propagation")
-            .default_open(open)
-            .show(ui, |ui| {
-                Self::spots_ui(ui, &mut self.spot_cfg);
-                ui.separator();
-                self.ionosonde_ui(ui);
-            });
+        find::group(ui, "Realtime propagation", false, open, |ui| {
+            Self::spots_ui(ui, &mut self.spot_cfg);
+            ui.separator();
+            self.ionosonde_ui(ui);
+        });
 
-        egui::CollapsingHeader::new(tr("Raster layers")).id_salt("Raster layers")
-            .default_open(open)
-            .show(ui, |ui| {
-                self.raster_section(ui);
-            });
-
+        find::group(ui, "Raster layers", false, open, |ui| {
+            self.raster_section(ui);
+        });
     }
 
     /// The slice view's settings and layers.
     fn slice_section(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.slice_open, tr("Show slice view"));
+        find::check(ui, &mut self.slice_open, "Show slice view");
         ui.horizontal(|ui| {
-            ui.label(tr("Path"));
+            ui.label(tr("Path")).reveal("Path");
             ui.radio_value(&mut self.slice_long_path, false, tr("Short"));
             ui.radio_value(&mut self.slice_long_path, true, tr("Long"));
         });
         ui.horizontal(|ui| {
-            ui.label(tr("Earth"));
+            ui.label(tr("Earth")).reveal("Earth");
             ui.radio_value(&mut self.slice_curved, true, tr("Curved"));
             ui.radio_value(&mut self.slice_curved, false, tr("Flat"));
         });
         ui.horizontal(|ui| {
-            ui.label(tr("Height range"));
+            ui.label(tr("Height range")).reveal("Height range");
             egui::ComboBox::from_id_salt("slice_height")
                 .selected_text(tr(self.slice_height.label()))
                 .show_ui(ui, |ui| {
@@ -3452,10 +3473,10 @@ impl TrayzersApp {
         let (az_deg, max_km) = self.slice_path();
         let section = raytraces::Section { center: self.center, az_deg, max_km };
         ui.add_space(4.0);
-        ui.strong(tr("2D Raytracing"));
+        ui.strong(tr("2D Raytracing")).reveal("2D Raytracing");
         self.slice_raytracing_ui(ui, section);
         ui.add_space(4.0);
-        ui.strong(tr("Slice layers"));
+        ui.strong(tr("Slice layers")).reveal("Slice layers");
         self.slice_layers_ui(ui, section);
     }
 
@@ -3589,15 +3610,20 @@ impl TrayzersApp {
         }
     }
 
+    fn current_raster(&self, all: &[Raster]) -> raster_picker::Choice {
+        use raster_picker::Choice;
+        let active = self.ray_maps.current_output(self.center, self.tx_is_a).map(Raster::Raytrace);
+        self.algebra.operation.map_or_else(
+            || Choice::Layer(active.or_else(|| all.iter().copied().find(|r| r.is_on(&self.layers)))),
+            Choice::Algebra,
+        )
+    }
+
     /// Pick a single layer or an operation on several layers.
     fn raster_section(&mut self, ui: &mut egui::Ui) {
         use raster_picker::{Choice, Mode};
         let mut all = Raster::all();
-        let active = self.ray_maps.current_output(self.center, self.tx_is_a).map(Raster::Raytrace);
-        let current = self.algebra.operation.map_or_else(
-            || Choice::Layer(active.or_else(|| all.iter().copied().find(|r| r.is_on(&self.layers)))),
-            Choice::Algebra,
-        );
+        let current = self.current_raster(&all);
         all.extend(self.ray_maps.outputs(self.center, self.tx_is_a).map(Raster::Raytrace));
         let picker = ui.scope(|ui| self.raster_picker.show(ui, &all, current, Mode::Main));
         let pick = picker.inner;
@@ -3606,7 +3632,10 @@ impl TrayzersApp {
         }
         let r = match pick {
             Choice::Algebra(op) => return self.algebra_controls(ui, op, &all),
-            Choice::Layer(None) => return,
+            Choice::Layer(None) => {
+                find::missing(ui, "Raster layers", "Choose a raster to see its options.");
+                return;
+            }
             Choice::Layer(Some(r)) => r,
         };
         if let Some(valid) = self.raster_valid_time(r) {
@@ -3614,7 +3643,7 @@ impl TrayzersApp {
         }
         picker.response.on_hover_ui(|ui| self.raster_details(ui, r));
         ui.add_space(4.0);
-        ui.strong(tr("Layer options"));
+        ui.strong(tr("Layer options")).reveal("Layer options");
         let categories = match r {
             Raster::Raytrace(output) => self.ray_maps.categories(output),
             _ => &[],
@@ -3622,10 +3651,14 @@ impl TrayzersApp {
         let mode = self.map_rasters.display_ui(ui, pick, categories);
         let categorical = !categories.is_empty();
         let unit = match r {
-            Raster::Density(source) => self.density_options(ui, source, false),
+            Raster::Density(source) => {
+                let slider = ui.scope(|ui| self.density_options(ui, source, false));
+                slider.response.reveal("Height (km)");
+                slider.inner
+            }
             Raster::ClimNoiseAtmos | Raster::ClimNoiseTotal => {
                 ui.horizontal(|ui| {
-                    ui.label(tr("Noise frequency"));
+                    ui.label(tr("Noise frequency")).reveal("Noise frequency");
                     ui.add(
                         egui::DragValue::new(&mut self.model.f_mhz)
                             .speed(0.05)
@@ -3636,7 +3669,7 @@ impl TrayzersApp {
                 });
                 if r == Raster::ClimNoiseTotal {
                     ui.horizontal(|ui| {
-                        ui.label(tr("Man-made noise"));
+                        ui.label(tr("Man-made noise")).reveal("Man-made noise");
                         egui::ComboBox::from_id_salt("clim_noise_env")
                             .selected_text(tr(self.model.noise.label()))
                             .show_ui(ui, |ui| {
@@ -4034,7 +4067,7 @@ impl TrayzersApp {
 
     /// The ionosonde markers: a layer of points, with the paths heard.
     fn ionosonde_ui(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.layers.ionosondes, tr("Ionosonde MUF(3000) / foF2 (KC2G)"))
+        find::check(ui, &mut self.layers.ionosondes, "Ionosonde MUF(3000) / foF2 (KC2G)")
             .on_hover_text(tr("Latest autoscaled soundings from GIRO, NOAA/NCEI, BoM and INGV via prop.kc2g.com, refreshed in the background every 15 minutes. Stations older than 3 hours are hidden."));
         if !self.layers.ionosondes {
             return;
@@ -4059,8 +4092,7 @@ impl TrayzersApp {
     /// The space-weather time-series panel: whether it is shown, and which
     /// of its charts.
     fn space_weather_section(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .checkbox(&mut self.layers.indices, tr("Show space weather timeseries view"))
+        if find::check(ui, &mut self.layers.indices, "Show space weather timeseries view")
             .on_hover_text(tr("A panel below the map with charts of GOES X-ray and proton flux, Kp with the GFZ Hp30 nowcast and SWPC 1-minute estimate, Kyoto Dst, L1 solar wind, F10.7 and sunspot number, refreshed every 5 minutes."))
             .changed()
             && self.layers.indices
@@ -4091,21 +4123,18 @@ impl TrayzersApp {
         }
         ui.add_enabled_ui(self.layers.indices, |ui| {
             let c = &mut self.charts_on;
-            ui.checkbox(&mut c.xray, tr("GOES X-ray flux"));
-            ui.checkbox(&mut c.protons, tr("GOES proton flux"));
-            ui.checkbox(
-                &mut c.kp,
-                tr("Kp: 3-hour bars, Hp30 nowcast, estimated 1-min Kp"),
-            );
-            ui.checkbox(&mut c.dst, tr("Dst"));
-            ui.checkbox(&mut c.sw_speed, tr("Solar wind speed and density"));
-            ui.checkbox(&mut c.sw_imf, tr("IMF Bt and Bz"));
-            ui.checkbox(&mut c.f107, tr("Ottawa 10.7 cm flux (F10.7)"))
+            find::check(ui, &mut c.xray, "GOES X-ray flux");
+            find::check(ui, &mut c.protons, "GOES proton flux");
+            find::check(ui, &mut c.kp, "Kp: 3-hour bars, Hp30 nowcast, estimated 1-min Kp");
+            find::check(ui, &mut c.dst, "Dst");
+            find::check(ui, &mut c.sw_speed, "Solar wind speed and density");
+            find::check(ui, &mut c.sw_imf, "IMF Bt and Bz");
+            find::check(ui, &mut c.f107, "Ottawa 10.7 cm flux (F10.7)")
                 .on_hover_text(tr("The 10.7 cm (2800 MHz) solar radio flux measured at local noon, the series begun at Ottawa in 1947 and observed at Penticton since 1991."));
-            ui.checkbox(&mut c.ssn, tr("Sunspot number (SWPC daily, SILSO EISN)"));
-            ui.checkbox(&mut c.r12, tr("R12: 12-month smoothed sunspot number"))
+            find::check(ui, &mut c.ssn, "Sunspot number (SWPC daily, SILSO EISN)");
+            find::check(ui, &mut c.r12, "R12: 12-month smoothed sunspot number")
                 .on_hover_text(tr("The index HF predictions are built on. A smoothed value needs six months either side, so the recent months are SWPC's predicted smoothed values; drawn on the sunspot chart."));
-            ui.checkbox(&mut c.r5, tr("R5: 5-day mean sunspot number"))
+            find::check(ui, &mut c.r5, "R5: 5-day mean sunspot number")
                 .on_hover_text(tr("Mean of the SWPC daily sunspot number over the last 5 days, a day-to-day guide to conditions; drawn on the sunspot chart."));
         });
     }
@@ -4246,6 +4275,7 @@ impl TrayzersApp {
             ui.small(egui::RichText::new(e).color(Color32::LIGHT_RED));
         }
         if self.terrain_result.is_none() {
+            find::missing(ui, "Terrain analysis", "");
             ui.small(if self.terrain_job.is_running() || !self.terrain_queue.is_empty() {
                 tr("Terrain is downloading; progress is in the bar at the bottom.")
             } else if self.stations[0].is_some() {
@@ -4259,16 +4289,13 @@ impl TrayzersApp {
         let Some(t) = self.terrain_result.clone() else {
             return;
         };
-        ui.checkbox(&mut self.layers.terrain, tr("Show terrain"))
+        find::check(ui, &mut self.layers.terrain, "Show terrain")
             .on_hover_text(tr("Terrain silhouette around the outside of the map: the 0° horizon is a circle and the obstruction angle rises outward."));
-        ui.checkbox(&mut self.layers.horizon, tr("Show horizon lines"))
+        find::check(ui, &mut self.layers.horizon, "Show horizon lines")
             .on_hover_text(tr("Grey rings marking angular-elevation steps in the horizon band."));
-        ui.checkbox(
-            &mut self.layers.takeoff,
-            tr("Show blocked azimuths for angle threshold"),
-        )
-        .on_hover_text(tr("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does."));
-        ui.label(tr("Take-off/RX angle threshold"));
+        find::check(ui, &mut self.layers.takeoff, "Show blocked azimuths for angle threshold")
+            .on_hover_text(tr("Ring around the station: green where no terrain reaches the threshold angle at that azimuth, red where it does."));
+        ui.label(tr("Take-off/RX angle threshold")).reveal("Take-off/RX angle threshold");
         ui.add(
             egui::Slider::new(&mut self.takeoff_min_deg, 0.0..=90.0)
                 .suffix("°")
@@ -7390,7 +7417,7 @@ impl TrayzersApp {
         use crate::spots::{self, End, Near};
         // The filters, applied in the app to everything fetched.
         egui::Grid::new("spots_filters").num_columns(2).show(ui, |ui| {
-            ui.label(tr("Band"));
+            ui.label(tr("Band")).reveal("Band");
             egui::ComboBox::from_id_salt("spots_band")
                 .selected_text(c.band.unwrap_or("All bands"))
                 .show_ui(ui, |ui| {
@@ -7400,7 +7427,7 @@ impl TrayzersApp {
                     }
                 });
             ui.end_row();
-            ui.label(tr("Callsign"));
+            ui.label(tr("Callsign")).reveal("Callsign");
             ui.horizontal(|ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut c.call)
@@ -7416,7 +7443,7 @@ impl TrayzersApp {
                 }
             });
             ui.end_row();
-            ui.label(tr("Time window"));
+            ui.label(tr("Time window")).reveal("Time window");
             egui::ComboBox::from_id_salt("spots_window")
                 .selected_text(crate::i18n::msg("last {0} min", &[&c.window_min]))
                 .show_ui(ui, |ui| {
@@ -7425,7 +7452,7 @@ impl TrayzersApp {
                     }
                 });
             ui.end_row();
-            ui.label(tr("Near a station"))
+            ui.label(tr("Near a station")).reveal("Near a station")
                 .on_hover_text(tr("Only paths with an end within the distance of station A or station B: the transmitter, the receiver, or either. Station B is the far end chosen under Stations or by clicking the map; without one, nothing is near it. The stations' positions are not sent anywhere."));
             egui::ComboBox::from_id_salt("spots_near")
                 .selected_text(match c.near {
@@ -7467,7 +7494,7 @@ impl TrayzersApp {
             }
             // A filter that is off holds no value; ticking it starts from
             // a usual one.
-            ui.label(tr("TX power"));
+            ui.label(tr("TX power")).reveal("TX power");
             ui.horizontal(|ui| {
                 let mut on = c.max_power_w.is_some();
                 ui.checkbox(&mut on, tr("at most"))
@@ -7481,7 +7508,7 @@ impl TrayzersApp {
                 }
             });
             ui.end_row();
-            ui.label("SNR");
+            ui.label("SNR").reveal("SNR");
             ui.horizontal(|ui| {
                 let mut on = c.min_snr_db.is_some();
                 ui.checkbox(&mut on, tr("at least"))
@@ -7495,7 +7522,7 @@ impl TrayzersApp {
                 }
             });
             ui.end_row();
-            ui.label(tr("Path length"));
+            ui.label(tr("Path length")).reveal("Path length");
             ui.horizontal(|ui| {
                 let mut on = c.min_km.is_some();
                 ui.checkbox(&mut on, tr("from"));
@@ -7522,11 +7549,11 @@ impl TrayzersApp {
             crate::i18n::small(ui, "There is no station B: nothing passes this filter.");
         }
         ui.separator();
-        ui.checkbox(&mut c.wspr, "WSPR")
+        find::check(ui, &mut c.wspr, "WSPR")
             .on_hover_text(tr("From the public wspr.live database, asked every two minutes. One line per pair of stations and band, all of them: without a filter that can be tens of thousands of lines and slow to draw. WSPR sends in two-minute slots and reports take a while to arrive, so the 1-minute window is often empty."));
-        ui.checkbox(&mut c.rbn, "Reverse Beacon Network")
+        find::check(ui, &mut c.rbn, "Reverse Beacon Network")
             .on_hover_text(tr("CW and digital spots by the RBN skimmers, from the feed behind the RBN website's spot list, asked every 15 seconds. That feed gives the newest 100 spots per request, so the window fills as the app runs and busy periods are not complete."));
-        ui.checkbox(&mut c.psk, "PSK Reporter")
+        find::check(ui, &mut c.psk, "PSK Reporter")
             .on_hover_text(tr("Every reception report sent to pskreporter.info (FT8, FT4, CW, WSPR and the rest), live over its MQTT feed: the whole feed is taken, a few hundred spots a second, one line is kept per pair of stations and band, and anything older than the time window is thrown away. So the window fills from the moment this is switched on. Without a filter that is a great many lines and slow to draw. The connection is not encrypted; it carries nothing about you.\n\nData from PSK Reporter by Philip Gladstone. Live spots from mqtt.pskreporter.info by Tom Fanning M0LTE."));
         if !c.wspr && !c.rbn && !c.psk {
             return;
@@ -8482,14 +8509,59 @@ impl Raster {
     }
 }
 
-/// The cache size limit kept in `settings.json`, MB; 1024 without one.
-fn load_cache_limit_mb() -> f64 {
+fn load_map_settings(locations: &LocationStore) -> (f64, Option<String>) {
+    let settings = locations
+        .dir()
+        .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .unwrap_or_default();
     let default = crate::cache::MAX_BYTES as f64 / 1048576.0;
-    crate::locations::config_dir()
-        .and_then(|d| std::fs::read_to_string(d.join("settings.json")).ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("cache_limit_mb")?.as_f64())
-        .map_or(default, |mb| mb.clamp(crate::cache::MIN_BYTES as f64 / 1048576.0, default))
+    let limit = settings["cache_limit_mb"].as_f64()
+        .map_or(default, |mb| mb.clamp(crate::cache::MIN_BYTES as f64 / 1048576.0, default));
+    let station = settings["default_station_a"].as_str().map(str::to_owned);
+    (limit, station)
+}
+
+fn launch_station_a(
+    startup: &crate::StartupOptions,
+    locations: &LocationStore,
+    saved_id: Option<&str>,
+) -> Option<usize> {
+    // --center and --locator both set center. --location may specify a placement.
+    if startup.center.is_some() || startup.location.is_some() {
+        return None;
+    }
+    locations.find_id(saved_id?)
+}
+
+fn startup_station_picker(
+    ui: &mut egui::Ui,
+    locations: &LocationStore,
+    mut selected: Option<usize>,
+) -> Option<usize> {
+    let label = |i: usize| {
+        let location = &locations.items()[i];
+        format!("{} · {}", location.name, location.locator())
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(tr("Station A at startup")).reveal("Station A at startup");
+        ui.add_enabled_ui(!locations.is_empty(), |ui| {
+            egui::ComboBox::from_id_salt("default_station_a")
+                .width(260.)
+                .height(320.)
+                .selected_text(selected.map(label).unwrap_or_else(|| tr("None").to_owned()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selected, None, tr("None"));
+                    for i in 0..locations.len() {
+                        ui.selectable_value(&mut selected, Some(i), label(i));
+                    }
+                });
+        });
+        if locations.is_empty() {
+            ui.small(tr("No saved locations yet."));
+        }
+    });
+    selected
 }
 
 fn point_text(p: LatLon) -> String {
@@ -8643,6 +8715,7 @@ impl eframe::App for TrayzersApp {
         egui::Panel::bottom("utility")
             .resizable(false)
             .show(ui, |ui| self.utility_bar(ui));
+        self.find_shortcut(ui);
 
         // The cache is counted, and trimmed to its limit, now and then.
         if self.cache_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
@@ -8755,6 +8828,7 @@ impl eframe::App for TrayzersApp {
             .resizable(false)
             .default_size(290.0)
             .show_collapsible(ui, &mut open, |ui| {
+                self.panel_header(ui);
                 egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
             });
         // Keep the spot workers in sync even when the map isn't drawing paths.
@@ -8864,6 +8938,72 @@ fn cell_readout(ui: &mut egui::Ui, t: &predict::DayTable, h: usize, k: usize) {
             egui::RichText::new(crate::i18n::msg("unavailable: {0}", &[&shut.join(", ")]))
                 .color(Color32::from_gray(150)),
         );
+    }
+}
+
+#[cfg(test)]
+mod startup_station_tests {
+    use super::*;
+
+    #[test]
+    fn startup_uses_the_saved_id_unless_overridden_or_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || LocationStore::open(Some(dir.path().to_owned()));
+        let mut store = open();
+        let home = store.create("Home", LatLon::new(39., -77.), 10.).unwrap();
+        let id = store.items()[home].id.clone();
+        let startup = crate::StartupOptions::default();
+        assert_eq!(load_map_settings(&store).1, None);
+        let settings = serde_json::json!({"cache_limit_mb": 240, "default_station_a": id});
+        std::fs::write(dir.path().join("settings.json"), settings.to_string()).unwrap();
+        store.rename(home, "Z / Station").unwrap();
+        store.create("Home", LatLon::new(52., 20.), 8.).unwrap();
+
+        let mut store = open();
+        let (mb, saved) = load_map_settings(&store);
+        assert_eq!(mb, 240.);
+        let selected = launch_station_a(&startup, &store, saved.as_deref()).unwrap();
+        assert_eq!(store.items()[selected].name, "Z / Station");
+        let mut args = crate::StartupOptions::default();
+        args.location = Some("Home".into());
+        assert!(launch_station_a(&args, &store, saved.as_deref()).is_none());
+        args.location = None;
+        args.center = Some(LatLon::new(0., 0.));
+        assert!(launch_station_a(&args, &store, saved.as_deref()).is_none());
+
+        store.remove(selected).unwrap();
+        assert!(launch_station_a(&startup, &open(), saved.as_deref()).is_none());
+    }
+
+    #[test]
+    fn startup_picker_selects_and_clears_a_saved_location() {
+        let mut locations = LocationStore::open(None);
+        let index = locations.create("Home", LatLon::new(39., -77.), 10.).unwrap();
+        let home = format!("Home · {}", locations.items()[index].locator());
+        let ctx = egui::Context::default();
+        let mut selected = None;
+        let mut click = |label: &str| {
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    selected = startup_station_picker(ui, &locations, selected);
+                });
+                output.textures_delta.clear();
+                output.shapes
+            };
+            frame(vec![]);
+            let pos = frame(vec![]).into_iter().find_map(|shape| match shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                frame(layer_picker::input::click(pos, pressed));
+            }
+            selected
+        };
+        click(tr("None"));
+        assert_eq!(click(&home), Some(index));
+        click(&home);
+        assert_eq!(click(tr("None")), None);
     }
 }
 

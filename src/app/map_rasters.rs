@@ -1,5 +1,6 @@
 //! Resolve the same source grids for individual overlays and raster algebra.
 //! One cache serves both map projections. Zoom and pan only reproject the result.
+use super::find::Reveal;
 use super::{
     raster_algebra::Operation,
     raster_histogram::HistogramLayer,
@@ -136,7 +137,7 @@ impl ContourDensity {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Contour density"));
+            ui.label(tr("Contour density")).reveal("Contour density");
             egui::ComboBox::from_id_salt("contour_density")
                 .width(ui.available_size_before_wrap().x.max(130.))
                 .selected_text(self.label())
@@ -178,11 +179,14 @@ impl Appearance {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, bounds: Option<ValueRange>, unit: Option<&str>) {
-        self.gradient.picker(ui);
+        ui.scope(|ui| self.gradient.picker(ui)).response.reveal("Gradient");
         ui.add(
             egui::Slider::new(&mut self.transparency, 0..=100).suffix("%").text(tr("Transparency")),
-        );
-        let Some(unit) = unit else { return };
+        ).reveal("Transparency");
+        let Some(unit) = unit else {
+            super::find::unavailable(ui, "Threshold", "");
+            return;
+        };
         let mut enabled = self.threshold.is_some();
         let label = if unit.is_empty() || unit == "unitless" {
             tr("Threshold").to_owned()
@@ -191,6 +195,7 @@ impl Appearance {
         };
         if ui
             .add_enabled(bounds.is_some() || enabled, egui::Checkbox::new(&mut enabled, label))
+            .reveal("Threshold")
             .changed()
         {
             self.threshold = if enabled { bounds } else { None };
@@ -309,7 +314,7 @@ impl Cache {
         let before = *style;
         ui.push_id(("field", choice), |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Display"));
+                ui.label(tr("Display")).reveal("Display");
                 egui::ComboBox::from_id_salt("mode")
                     .width(ui.available_size_before_wrap().x.max(156.))
                     .selected_text(tr(style.mode.label()))
@@ -325,6 +330,8 @@ impl Cache {
             });
             if style.mode == Contours {
                 style.contour_density.ui(ui);
+            } else {
+                super::find::unavailable(ui, "Contour density", "Contours");
             }
             // A categorical output has no ordinal scale. Differentiate the
             // selected category's presence (0 or 100%), never its table index.
@@ -343,8 +350,9 @@ impl Cache {
                 style.category = None;
             }
             if categories.is_empty() || style.mode != Value {
-                ui.checkbox(&mut style.auto_scale, tr("Auto scale"));
+                ui.checkbox(&mut style.auto_scale, tr("Auto scale")).reveal("Auto scale");
             } else {
+                super::find::unavailable(ui, "Auto scale", "");
                 style.auto_scale = false;
             }
         });
