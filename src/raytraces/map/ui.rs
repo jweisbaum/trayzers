@@ -1,3 +1,4 @@
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use crate::i18n::tr;
 use super::super::{details, ui::MapControls};
@@ -350,7 +351,7 @@ impl Settings {
                 )
                 .show_ui(ui, |ui| {
                     for (value, label) in choices {
-                        ui.selectable_value(&mut self.off_gc.policy, value, label);
+                        ui.dropdown_value(&mut self.off_gc.policy, value, label);
                     }
                 });
         });
@@ -445,7 +446,7 @@ impl Settings {
                     .selected_text(format!("{}°", self.spacing_deg))
                     .show_ui(ui, |ui| {
                         for v in [10, 5, 3, 2, 1] {
-                            ui.selectable_value(&mut self.spacing_deg, v, format!("{v}°"));
+                            ui.dropdown_value(&mut self.spacing_deg, v, format!("{v}°"));
                         }
                     });
             });

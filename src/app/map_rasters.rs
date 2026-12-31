@@ -1,5 +1,6 @@
 //! Resolve the same source grids for individual overlays and raster algebra.
 //! One cache serves both map projections. Zoom and pan only reproject the result.
+use crate::dropdown::DropdownUi;
 use super::find::Reveal;
 use crate::units::WithUnit;
 use super::{
@@ -150,7 +151,7 @@ impl ContourDensity {
                         Self::VeryDense,
                         Self::Custom(self.levels()),
                     ] {
-                        ui.selectable_value(self, density, density.label());
+                        ui.dropdown_value(self, density, density.label());
                     }
                 });
         });
@@ -325,7 +326,7 @@ impl Cache {
                             if mode != Vertical
                                 || matches!(choice, Choice::Layer(Some(Raster::Density(_))))
                             {
-                                ui.selectable_value(&mut style.mode, mode, tr(mode.label()));
+                                ui.dropdown_value(&mut style.mode, mode, tr(mode.label()));
                             }
                         }
                     });
@@ -346,7 +347,7 @@ impl Cache {
                     .selected_text(&categories[*index])
                     .show_ui(ui, |ui| {
                         for (i, name) in categories.iter().enumerate() {
-                            ui.selectable_value(index, i, name);
+                            ui.dropdown_value(index, i, name);
                         }
                     }).response.on_hover_text(&categories[*index]);
             } else {

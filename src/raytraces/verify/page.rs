@@ -1,3 +1,4 @@
+use crate::dropdown::DropdownUi;
 use super::super::Source;
 use super::*;
 use crate::{
@@ -515,11 +516,11 @@ impl Page {
                 .selected_text(self.model_filter.map_or(tr("All models"), |m| &models[m].0))
                 .show_ui(ui, |ui| {
                     changed |= ui
-                        .selectable_value(&mut self.model_filter, None, tr("All models"))
+                        .dropdown_value(&mut self.model_filter, None, tr("All models"))
                         .changed();
                     for (i, (model, _)) in models.iter().enumerate() {
                         changed |= ui
-                            .selectable_value(&mut self.model_filter, Some(i), model)
+                            .dropdown_value(&mut self.model_filter, Some(i), model)
                             .changed();
                     }
                 });
@@ -532,7 +533,7 @@ impl Page {
                 )
                 .show_ui(ui, |ui| {
                     changed |= ui
-                        .selectable_value(&mut self.algorithm_filter, None, tr("All raytracers"))
+                        .dropdown_value(&mut self.algorithm_filter, None, tr("All raytracers"))
                         .changed();
                     let names = rows
                         .iter()
@@ -540,7 +541,7 @@ impl Page {
                         .collect::<std::collections::BTreeSet<_>>();
                     for name in names {
                         changed |= ui
-                            .selectable_value(&mut self.algorithm_filter, Some(name.clone()), name)
+                            .dropdown_value(&mut self.algorithm_filter, Some(name.clone()), name)
                             .changed();
                     }
                 });
@@ -623,7 +624,7 @@ impl Page {
                 .selected_text(tr(FILTERS[self.comparison]))
                 .show_ui(ui, |ui| {
                     for (i, f) in FILTERS.iter().enumerate() {
-                        ui.selectable_value(&mut self.comparison, i, tr(f));
+                        ui.dropdown_value(&mut self.comparison, i, tr(f));
                     }
                 });
             self.refresh |= before != self.comparison;

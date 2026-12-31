@@ -1,5 +1,6 @@
 //! A polar texture for the azimuthal map and a cached reprojection for
 //! Mercator or globe. Hover readouts always sample the original grid.
+use super::super::{color::swatch, filters::Propagation};
 use super::{Metric, Raster};
 use crate::geo::LatLon;
 use crate::layers::{Alt, MapView, Style};
@@ -71,26 +72,6 @@ fn category(value: f32, count: usize) -> Option<usize> {
     (i < count && i as f32 == value).then_some(i)
 }
 
-fn swatch(i: usize) -> Color32 {
-    // Keep a category's color stable when only a subset appears in the map.
-    const COLORS: [[u8; 3]; 10] = [
-        [44, 202, 179],
-        [248, 110, 73],
-        [83, 156, 255],
-        [250, 212, 66],
-        [194, 127, 250],
-        [159, 221, 78],
-        [246, 119, 174],
-        [71, 220, 253],
-        [250, 165, 67],
-        [153, 140, 245],
-    ];
-    match COLORS.get(i) {
-        Some(&[r, g, b]) => Color32::from_rgb(r, g, b),
-        None => egui::ecolor::Hsva::new((i as f32 * 0.618_034).fract(), 0.84, 1., 1.).into(),
-    }
-}
-
 // The order of first occurrence in the raster changes between runs.
 // Keep the same semantics in the texture and its legend.
 pub(super) fn category_color(raster: &Raster, i: usize) -> Color32 {
@@ -105,14 +86,14 @@ pub(super) fn category_color(raster: &Raster, i: usize) -> Color32 {
             _ => Color32::from_gray(200),
         },
         Metric::Mode => {
-            let key = if let Some(h) = name.strip_suffix("F2") {
-                h.parse::<usize>().ok().map(|n| 2 * n)
+            let mode = if let Some(h) = name.strip_suffix("F2") {
+                h.parse().ok().map(Propagation::F2)
             } else if let Some(h) = name.strip_suffix('E') {
-                h.parse::<usize>().ok().map(|n| 2 * n + 1)
+                h.parse().ok().map(Propagation::E)
             } else {
-                (name == "Mixed").then_some(0)
+                (name == "Mixed").then_some(Propagation::Mixed)
             };
-            swatch(key.unwrap_or(i))
+            mode.map_or_else(|| swatch(i), Propagation::color)
         }
         Metric::BestBand => crate::spots::BANDS
             .iter()

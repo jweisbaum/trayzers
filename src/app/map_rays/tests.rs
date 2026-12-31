@@ -5,6 +5,41 @@ use hf_raytracers::Geometry;
 use layer_picker::{input::click, matches};
 
 #[test]
+fn propagation_mode_is_selectable_in_both_ray_color_pickers() {
+    use egui::accesskit::Role;
+    use egui_kittest::{kittest::Queryable, Harness};
+    use raytraces::filters::Propagation;
+
+    let ray = RayMetrics {
+        propagation: Propagation::F2(2),
+        hop: 1,
+        ..Default::default()
+    };
+    let domain = Domain::new([&ray].into_iter());
+    for map in [true, false] {
+        let mut harness = Harness::builder().with_size([335., 400.]).build_ui_state(
+            |ui, (by, polarization): &mut (ColorBy, bool)| {
+                if map {
+                    let scale = by.scale(std::iter::once(&ray));
+                    color_options(ui, "Color rays by", by, polarization, &domain, &scale);
+                } else {
+                    raytraces::color_picker(ui, by);
+                }
+            },
+            (ColorBy::Layer, map),
+        );
+        harness.get_by_role(Role::ComboBox).click();
+        harness.run();
+        harness
+            .get_by_role(Role::ListBox)
+            .get_by_label("Propagation mode")
+            .click();
+        harness.run();
+        assert_eq!(harness.state(), &(ColorBy::Propagation, false));
+    }
+}
+
+#[test]
 fn catalog_includes_hidden_slices_and_each_map_frequency_but_no_rasters() {
     let mut slices = raytraces::State::test_slice_rays();
     let id = slices.graph_layers().next().unwrap().1.id;

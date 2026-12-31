@@ -1,5 +1,6 @@
 //! Offline UI catalogs. English is both the key and the fallback. Only look up
 //! display text, never identifiers, model inputs or names supplied by the user.
+use crate::dropdown::DropdownUi;
 use std::{cell::Cell, collections::HashMap, fmt::Display, path::Path, sync::OnceLock};
 use unicode_bidi::{BidiInfo, Level};
 
@@ -283,7 +284,7 @@ fn picker(ui: &mut egui::Ui, current: &Language) -> &'static str {
             .selected_text(current.display(current.name))
             .show_ui(ui, |ui| {
                 for lang in &LANGUAGES {
-                    ui.selectable_value(&mut selected, lang.code, lang.display(lang.name));
+                    ui.dropdown_value(&mut selected, lang.code, lang.display(lang.name));
                 }
             });
     });

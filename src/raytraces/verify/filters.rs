@@ -1,4 +1,5 @@
 //! Link filters shared by verification setup and completed results.
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use super::data::Point;
 use crate::{
@@ -223,7 +224,7 @@ impl Endpoint {
                     .selected_text(self.kind.label())
                     .show_ui(ui, |ui| {
                         for kind in [Kind::Anywhere, Kind::Grid, Kind::Radius] {
-                            ui.selectable_value(&mut self.kind, kind, kind.label());
+                            ui.dropdown_value(&mut self.kind, kind, kind.label());
                         }
                     });
                 if self.kind == Kind::Radius {

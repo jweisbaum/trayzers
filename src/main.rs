@@ -14,6 +14,7 @@ mod cloud3d;
 mod compute;
 mod contour;
 mod dem;
+mod dropdown;
 mod ecmwf;
 mod geo;
 mod hdf5;

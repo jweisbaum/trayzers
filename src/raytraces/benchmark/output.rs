@@ -1,4 +1,5 @@
 //! Keep large plots out of the history index. Only the expanded row is decoded.
+use crate::dropdown::DropdownUi;
 use super::super::{ColorBy, Layer, LayerId, Ray, State};
 use super::*;
 use crate::i18n::tr;
@@ -298,7 +299,7 @@ impl SlicePreview {
                 .selected_text(&self.layers[self.selected].name)
                 .show_ui(ui, |ui| {
                     for (index, layer) in self.layers.iter().enumerate() {
-                        ui.selectable_value(&mut self.selected, index, &layer.name);
+                        ui.dropdown_value(&mut self.selected, index, &layer.name);
                     }
                 });
         }
@@ -352,7 +353,7 @@ impl SlicePreview {
                 .selected_text(tr(self.colors.label()))
                 .show_ui(ui, |ui| {
                     for c in ColorBy::ALL {
-                        ui.selectable_value(&mut self.colors, c, tr(c.label()));
+                        ui.dropdown_value(&mut self.colors, c, tr(c.label()));
                     }
                 });
             ui.label(crate::i18n::msg(

@@ -1,4 +1,5 @@
 //! Benchmark map outputs and compatibility with older saved setups.
+use crate::dropdown::DropdownUi;
 use super::*;
 use crate::i18n::tr;
 use crate::raytraces::benchmark::{Plan, Step};
@@ -220,7 +221,7 @@ impl MapPreview {
                         } else {
                             format!("{} · empty", label(r))
                         };
-                        ui.selectable_value(&mut choice, i, name)
+                        ui.dropdown_value(&mut choice, i, name)
                             .on_hover_text(&r.note);
                     }
                 });

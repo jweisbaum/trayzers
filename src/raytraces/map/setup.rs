@@ -1,6 +1,7 @@
 //! One editor for geographic coverage, directed fans and receiver searches.
 //! A submission owns a snapshot of the inputs. The two result catalogues stay
 //! independent so editing a fan into a search cannot replace an unrelated map.
+use crate::dropdown::DropdownUi;
 use super::{Geometry, Input, PathPolicy, Request, Settings, State, Sweep};
 use crate::{
     i18n::tr,
@@ -147,7 +148,7 @@ fn dropdown<T: Copy + PartialEq>(
         .selected_text(tr(selected))
         .show_ui(ui, |ui| {
             for &(v, name) in choices {
-                ui.selectable_value(value, v, tr(name));
+                ui.dropdown_value(value, v, tr(name));
             }
         }).response.on_hover_text(tr(selected));
 }
@@ -505,7 +506,7 @@ impl Draft {
         let width = ui.available_width();
         let station_b_choice = |ui: &mut Ui, selected: &mut bool, value: bool, label: &str| {
             ui.add_enabled_ui(ctx.target, |ui| {
-                ui.selectable_value(selected, value, tr(label));
+                ui.dropdown_value(selected, value, tr(label));
             })
             .response
             .on_disabled_hover_text(tr("Choose different locations for A and B."));
@@ -515,7 +516,7 @@ impl Draft {
             .width(width)
             .selected_text(tr(if self.homing { "Homing" } else { "Ray Fan" }))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.homing, false, tr("Ray Fan"));
+                ui.dropdown_value(&mut self.homing, false, tr("Ray Fan"));
                 station_b_choice(ui, &mut self.homing, true, "Homing");
             });
         if self.homing != was_homing {
@@ -530,7 +531,7 @@ impl Draft {
                 .truncate()
                 .selected_text(tr(if self.entire { full } else { restricted }))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.entire, true, tr(full));
+                    ui.dropdown_value(&mut self.entire, true, tr(full));
                     station_b_choice(ui, &mut self.entire, false, restricted);
                 }).response.on_hover_text(tr(if self.entire { full } else { restricted }));
         }

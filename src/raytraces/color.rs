@@ -1,6 +1,9 @@
 //! Display-only mapping for a raytrace and its legend.
-use super::RayMetrics;
+use super::{filters::Propagation, RayMetrics};
+use crate::i18n::tr;
+use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Vec2};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColorBy {
@@ -12,10 +15,11 @@ pub enum ColorBy {
     Delay,
     Elevation,
     Hop,
+    Propagation,
 }
 
 impl ColorBy {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Layer,
         Self::Signal,
         Self::Loss,
@@ -23,6 +27,7 @@ impl ColorBy {
         Self::Delay,
         Self::Elevation,
         Self::Hop,
+        Self::Propagation,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -34,6 +39,7 @@ impl ColorBy {
             Self::Delay => "Group delay",
             Self::Elevation => "Launch angle",
             Self::Hop => "Hop number",
+            Self::Propagation => "Propagation mode",
         }
     }
 
@@ -46,12 +52,13 @@ impl ColorBy {
             Self::Delay => "Group travel time in milliseconds. Yellow means a longer delay.",
             Self::Elevation => "Launch elevation at A, in degrees. Yellow marks higher angles.",
             Self::Hop => "Number each hop starting at 1. Yellow marks later hops.",
+            Self::Propagation => Propagation::HINT,
         }
     }
 
     pub(crate) fn value(self, m: &RayMetrics) -> Option<f64> {
         match self {
-            Self::Layer => None,
+            Self::Layer | Self::Propagation => None,
             Self::Signal => m.signal_dbm,
             Self::Loss => m.loss_db,
             Self::Absorption => m.absorption_db,
@@ -68,7 +75,7 @@ impl ColorBy {
             Self::Loss | Self::Absorption => "dB",
             Self::Delay => "ms",
             Self::Elevation => "°",
-            Self::Hop | Self::Layer => "",
+            Self::Hop | Self::Layer | Self::Propagation => "",
         }
     }
 
@@ -85,6 +92,13 @@ impl ColorBy {
         match (self, self.value(metrics)) {
             (Self::Loss, Some(v)) => format!(" · path loss {v:.1} dB"),
             (Self::Absorption, Some(v)) => format!(" · absorption {v:.1} dB"),
+            (Self::Propagation, _) => {
+                format!(
+                    " · {} {}",
+                    tr(self.label()),
+                    tr(&metrics.propagation.label())
+                )
+            }
             (Self::Layer, _) => String::new(),
             (_, None) => format!(" · {} N/A", self.label()),
             _ => String::new(),
@@ -96,8 +110,11 @@ impl ColorBy {
             by: self,
             range: None,
             missing: false,
+            modes: BTreeSet::new(),
         };
-        if self != Self::Layer {
+        if self == Self::Propagation {
+            scale.modes.extend(rays.map(|m| m.propagation));
+        } else if self != Self::Layer {
             for m in rays {
                 if let Some(v) = self.value(m) {
                     let (min, max) = scale.range.unwrap_or((v, v));
@@ -119,6 +136,27 @@ impl ColorBy {
     }
 }
 
+// Shared with categorical coverage rasters.
+pub(super) fn swatch(i: usize) -> Color32 {
+    // Keep a category's color stable when only a subset appears in the map.
+    const COLORS: [[u8; 3]; 10] = [
+        [44, 202, 179],
+        [248, 110, 73],
+        [83, 156, 255],
+        [250, 212, 66],
+        [194, 127, 250],
+        [159, 221, 78],
+        [246, 119, 174],
+        [71, 220, 253],
+        [250, 165, 67],
+        [153, 140, 245],
+    ];
+    match COLORS.get(i) {
+        Some(&[r, g, b]) => Color32::from_rgb(r, g, b),
+        None => egui::ecolor::Hsva::new((i as f32 * 0.618_034).fract(), 0.84, 1., 1.).into(),
+    }
+}
+
 // Bright enough for fine lines on the dark slice and the density backdrop.
 const RAMP: [Color32; 4] = [
     Color32::from_rgb(113, 143, 255),
@@ -128,11 +166,24 @@ const RAMP: [Color32; 4] = [
 ];
 const MISSING: Color32 = Color32::from_gray(158);
 
-#[derive(Clone, Copy)]
+impl Propagation {
+    pub(super) fn color(self) -> Color32 {
+        // Preserve the native mode raster palette, independent of visibility.
+        match self {
+            Self::Mixed => swatch(0),
+            Self::F2(n) => swatch(n.saturating_mul(2)),
+            Self::E(n) => swatch(n.saturating_mul(2).saturating_add(1)),
+            Self::Unknown => MISSING,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct RayScale {
     pub by: ColorBy,
     range: Option<(f64, f64)>,
     missing: bool,
+    modes: BTreeSet<Propagation>,
 }
 
 impl RayScale {
@@ -150,6 +201,9 @@ impl RayScale {
     pub fn color(&self, layer: Color32, metrics: &RayMetrics) -> Color32 {
         if self.by == ColorBy::Layer {
             return layer;
+        }
+        if self.by == ColorBy::Propagation {
+            return metrics.propagation.color();
         }
         let (Some(v), Some((min, max))) = (self.by.value(metrics), self.range) else {
             return MISSING;
@@ -189,6 +243,21 @@ impl RayScale {
         painter.add(Shape::mesh(mesh));
     }
 
+    pub(crate) fn mode_key(&self, font: &FontId) -> LayoutJob {
+        let mut job = LayoutJob::default();
+        for &mode in &self.modes {
+            if !job.text.is_empty() {
+                job.append("   ", 0., TextFormat::simple(font.clone(), Color32::WHITE));
+            }
+            job.append(
+                tr(&mode.label()),
+                0.,
+                TextFormat::simple(font.clone(), mode.color()),
+            );
+        }
+        job
+    }
+
     /// Draw a key before the layer names. Use one swatch for a constant
     /// value, and explicitly distinguish unscored paths from weak signals.
     pub fn legend(&self, painter: &Painter, area: Rect, font: &FontId) -> f32 {
@@ -196,6 +265,24 @@ impl RayScale {
             return 0.;
         }
         let ink = Color32::from_gray(239);
+        if self.by == ColorBy::Propagation {
+            if self.modes.is_empty() {
+                return 0.;
+            }
+            let mut job = self.mode_key(font);
+            job.wrap.max_width = area.width();
+            job.wrap.max_rows = 1;
+            let key = painter.layout_job(job);
+            let size = key.size();
+            let painter = painter.with_clip_rect(area.expand(3.));
+            painter.rect_filled(
+                Rect::from_min_size(area.min, size).expand(3.),
+                3.,
+                Color32::from_black_alpha(174),
+            );
+            painter.galley(area.min, key, ink);
+            return size.x + 16.;
+        }
         let text = |s| painter.layout_no_wrap(s, font.clone(), ink);
         let unit = self.by.unit();
         let name = self.by.label();
@@ -270,6 +357,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn propagation_colors_follow_the_path_across_layers_and_filters() {
+        use Propagation::{Mixed, Unknown, E, F2};
+        let rays = [E(1), F2(1), F2(2), Mixed, Unknown, F2(2)].map(|propagation| RayMetrics {
+            propagation,
+            hop: 1,
+            ..Default::default()
+        });
+        let by = ColorBy::Propagation;
+        let scale = by.scale(rays.iter());
+        let colors = rays.map(|m| scale.color(Color32::GOLD, &m));
+        assert_eq!(
+            colors,
+            [
+                swatch(3),
+                swatch(2),
+                swatch(4),
+                swatch(0),
+                MISSING,
+                swatch(4)
+            ]
+        );
+        let filtered = by.scale(rays[2..3].iter());
+        assert_eq!(filtered.color(Color32::RED, &rays[2]), colors[2]);
+        assert!(by.hover_suffix(&rays[2]).contains("2F2"));
+        let font = FontId::proportional(crate::MIN_FONT_PT);
+        let key = scale.mode_key(&font);
+        for label in ["1E", "1F2", "2F2", "Mixed", "N/A"] {
+            assert_eq!(key.text.matches(label).count(), 1);
+        }
+        assert_eq!(filtered.modes.len(), 1);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(110., 24.));
+            let used = scale.legend(ui.painter(), area, &font);
+            assert!(used > 0. && used - 16. <= area.width());
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
     fn consistent_scale_across_layers_and_inverse_loss() {
         let weak = RayMetrics {
             signal_dbm: Some(-121.),
@@ -333,7 +460,11 @@ mod tests {
             let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(215., 24.));
             for n in 1..=3 {
                 let key = ColorBy::Signal.scale(rays[..n].iter());
-                let used = key.legend(ui.painter(), area, &FontId::proportional(crate::MIN_FONT_PT));
+                let used = key.legend(
+                    ui.painter(),
+                    area,
+                    &FontId::proportional(crate::MIN_FONT_PT),
+                );
                 assert!(used > 0. && used - 16. <= area.width());
             }
         });

@@ -308,7 +308,7 @@ pub(super) fn dropdown(
         .selected_text(caption)
         .show_ui(ui, |ui| {
             ui.set_height(height.min(ui.available_height()));
-            contents(ui, Popup { id, opening });
+            contents(ui, Popup { id, opening, requested });
         });
     combo.response
 }
@@ -321,6 +321,8 @@ pub(super) fn layer_name(ui: &mut Ui, name: &str, hint: &str) {
 pub(super) struct Popup {
     id: egui::Id,
     pub opening: bool,
+    /// A settings search jump has its own scroll target.
+    pub requested: bool,
 }
 
 impl Popup {

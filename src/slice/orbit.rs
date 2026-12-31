@@ -1,5 +1,6 @@
 //! Orthographic orbit around the A–B section. Yaw always rotates about
 //! the upright axis. Elevation is independent of the chosen bearing.
+use crate::dropdown::DropdownUi;
 use super::{cross_track_side, nice_step, RayPoint, SliceTransform, SliceView};
 use crate::raytraces::Layer;
 use egui::{Color32, FontId, Painter, PointerButton, Rect, Shape, Stroke, Vec2};
@@ -196,7 +197,7 @@ impl SliceTransform {
                 .selected_text("View")
                 .show_ui(&mut overlay, |ui| {
                     for (name, orbit, _) in views {
-                        ui.selectable_value(&mut self.orbit, Some(orbit), name);
+                        ui.dropdown_value(&mut self.orbit, Some(orbit), name);
                     }
                 });
         }

@@ -1,3 +1,4 @@
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use crate::i18n::tr;
 use super::{
@@ -107,7 +108,7 @@ pub(crate) fn color_picker(ui: &mut Ui, selected: &mut ColorBy) {
             .selected_text(tr(selected.label()))
             .show_ui(ui, |ui| {
                 for by in ColorBy::ALL {
-                    ui.selectable_value(selected, by, tr(by.label())).on_hover_text(tr(by.hint()));
+                    ui.dropdown_value(selected, by, tr(by.label())).on_hover_text(tr(by.hint()));
                 }
             })
             .response.on_hover_text(format!("{}\n{}", tr(selected.label()), tr(selected.hint())));
@@ -449,7 +450,7 @@ impl Options {
                             "Allow both great-circle and non-great-circle paths in 3D.",
                         ),
                     ] {
-                        ui.selectable_value(&mut self.off_gc.policy, policy, tr(label))
+                        ui.dropdown_value(&mut self.off_gc.policy, policy, tr(label))
                             .on_hover_text(tr(hint));
                     }
                 });
@@ -634,7 +635,7 @@ impl Options {
                 // initial 400-point viewport at the default text size.
                 ui.spacing_mut().item_spacing.y = 2.;
                 if ui
-                    .selectable_label(o.ensemble, ENSEMBLE)
+                    .dropdown_label(o.ensemble, ENSEMBLE)
                     .on_hover_text(tr(hint))
                     .clicked()
                 {
@@ -649,7 +650,7 @@ impl Options {
                         continue;
                     }
                     if ui
-                        .selectable_label(!o.ensemble && o.method == m, method_name(m))
+                        .dropdown_label(!o.ensemble && o.method == m, method_name(m))
                         .on_hover_text(description(m).1)
                         .clicked()
                     {
@@ -709,10 +710,10 @@ impl Options {
                 .width(width).truncate()
                 .selected_text(&source_name)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut o.source_id, None, WAM)
+                    ui.dropdown_value(&mut o.source_id, None, WAM)
                         .on_hover_text(tr("Uses the same WAM-IPE density profile as the raster layers. Trayzers refreshes it automatically."));
                     for c in configs.iter().filter(|c| medium::supports(c)) {
-                        ui.selectable_value(&mut o.source_id, Some(c.id.clone()), config_label(c));
+                        ui.dropdown_value(&mut o.source_id, Some(c.id.clone()), config_label(c));
                     }
                 }).response.on_hover_text(format!("{source_name}\n{}", tr("Choose live WAM-IPE or a density profile saved in the Library. SAMI3 requires a generated model.")));
         let config = source(o);
@@ -737,7 +738,7 @@ impl Options {
             .selected_text(tr(o.soil.label()))
             .show_ui(ui, |ui| {
                 for source in SoilSource::ALL {
-                    ui.selectable_value(&mut o.soil, source, tr(source.label()))
+                    ui.dropdown_value(&mut o.soil, source, tr(source.label()))
                         .on_hover_text(tr(source.hint()));
                 }
             }).response.on_hover_text(tr(o.soil.hint()));
@@ -1000,7 +1001,7 @@ fn powers(ui: &mut Ui, key: &str, value: &mut f64, exponents: std::ops::RangeInc
         .selected_text(format!("{value:e}"))
         .show_ui(ui, |ui| {
             for exponent in exponents {
-                ui.selectable_value(value, 10.0_f64.powi(-exponent), format!("1e-{exponent}"));
+                ui.dropdown_value(value, 10.0_f64.powi(-exponent), format!("1e-{exponent}"));
             }
         });
 }

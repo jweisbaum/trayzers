@@ -1,4 +1,5 @@
 //! One persistent policy, captured when a benchmark or interactive job starts.
+use crate::dropdown::DropdownUi;
 use crate::i18n::tr;
 use hf_raytracers::Backend;
 use sami_rust::sami3::acceleration::{Accelerator, Backend as SamiBackend};
@@ -103,7 +104,7 @@ pub fn controls(ui: &mut egui::Ui, error: &mut Option<String>) {
             .show_ui(ui, |ui| {
                 use ComputeBackend::*;
                 for b in [Auto, ForceGpu, ForceCpu] {
-                    ui.selectable_value(&mut selected, b, tr(b.label()));
+                    ui.dropdown_value(&mut selected, b, tr(b.label()));
                 }
             });
     });

@@ -1,3 +1,4 @@
+use crate::dropdown::DropdownUi;
 use super::*;
 use crate::i18n::tr;
 use chrono::Datelike;
@@ -78,7 +79,7 @@ impl Picker {
                 .selected_text(year.to_string())
                 .show_ui(ui, |ui| {
                     for y in year_set.into_iter().rev() {
-                        changed |= ui.selectable_value(&mut year, y, y.to_string()).clicked();
+                        changed |= ui.dropdown_value(&mut year, y, y.to_string()).clicked();
                     }
                 });
             let months: BTreeSet<_> = self
@@ -96,7 +97,7 @@ impl Picker {
                 .show_ui(ui, |ui| {
                     for m in months {
                         changed |= ui
-                            .selectable_value(&mut month, m, format!("{m:02}"))
+                            .dropdown_value(&mut month, m, format!("{m:02}"))
                             .clicked();
                     }
                 });
@@ -120,7 +121,7 @@ impl Picker {
                 .show_ui(ui, |ui| {
                     for d in dates {
                         changed |= ui
-                            .selectable_value(&mut day, d.day(), format!("{:02}", d.day()))
+                            .dropdown_value(&mut day, d.day(), format!("{:02}", d.day()))
                             .clicked();
                     }
                 });
@@ -173,7 +174,7 @@ impl Picker {
                     )
                     .show_ui(ui, |ui| {
                         for slot in self.slots() {
-                            ui.selectable_value(
+                            ui.dropdown_value(
                                 &mut valid,
                                 Some(slot.valid),
                                 catalog::time_label(slot),

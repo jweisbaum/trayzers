@@ -271,6 +271,9 @@ impl Picker {
                 }
             }
             choices.extend(rows.into_iter().map(|i| (Choice::Layer(Some(i.key)), Some(i))));
+            if popup.opening && !popup.requested && !matches!(mode, Mode::Multiple(_)) {
+                self.search.cursor = choices.iter().position(|(choice, _)| *choice == current);
+            }
             let mut category = None;
             let mut algebra_heading = false;
             results.show(
@@ -335,6 +338,7 @@ impl Picker {
                         row
                     } else {
                         let row = ui.selectable_label(highlight, &text);
+                        crate::dropdown::reveal_selected(&row, !popup.requested && choice == current);
                         if main {
                             super::find::raster_row(&row, choice);
                         }
@@ -568,6 +572,20 @@ mod tests {
         let (button, ..) = frame(vec![]);
         frame(click(button, true));
         frame(click(button, false));
+        let (_, _, rows, ..) = frame(vec![]);
+        let selected = rows.iter().find(|(l, p)| l == &Raster::Fof2.label() && p.y > before.bottom()).unwrap().1;
+        // Scroll back up from the selected raster to None.
+        frame(vec![
+            Event::PointerMoved(selected),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., 600.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        for _ in 0..20 { frame(vec![]); }
         let (_, _, labels, ..) = frame(vec![]);
         let none = labels.iter().find(|(l, _)| l == "None").unwrap().1;
         frame(click(none, true));

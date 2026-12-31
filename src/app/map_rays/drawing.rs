@@ -40,8 +40,8 @@ fn sets(active: &[Active]) -> Vec<Set> {
                 tint: a.tint,
                 tracks: a.tracks.clone()?,
                 style: a.style.clone(),
-                scale: a.scale,
-                ground_scale: a.ground_scale,
+                scale: a.scale.clone(),
+                ground_scale: a.ground_scale.clone(),
             })
         })
         .collect()
@@ -71,9 +71,9 @@ impl Set {
 
     fn color(&self, track: &Track, ground: bool) -> Color32 {
         let (mode, scale) = if ground {
-            (self.style.ground_mode, self.ground_scale)
+            (self.style.ground_mode, &self.ground_scale)
         } else {
-            (self.style.mode, self.scale)
+            (self.style.mode, &self.scale)
         };
         if mode {
             mode_color((!track.metrics.unreported_mode).then_some(track.mode))

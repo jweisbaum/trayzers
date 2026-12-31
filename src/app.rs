@@ -1,5 +1,6 @@
 //! The eframe application: side panel, zoomable azimuthal map, layer toggles.
 
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use crate::i18n::tr;
 mod density;
@@ -808,7 +809,7 @@ fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna
                     if !mode.available(has_antenna) {
                         continue;
                     }
-                    let response = ui.selectable_value(selected, mode, tr(mode.label()));
+                    let response = ui.dropdown_value(selected, mode, tr(mode.label()));
                     let hint = match mode {
                         RingColor::Gain(GainMode::AtAngle) => {
                             "Station A’s antenna gain at the selected take-off/RX angle in each direction"
@@ -2444,7 +2445,7 @@ impl TrayzersApp {
                     .show_ui(ui, |ui| {
                         for m in Mode::ALL {
                             changed |= ui
-                                .selectable_value(&mut self.search_mode, m, tr(m.label()))
+                                .dropdown_value(&mut self.search_mode, m, tr(m.label()))
                                 .changed();
                         }
                     });
@@ -2831,7 +2832,7 @@ impl TrayzersApp {
                             .width(ui.available_width().min(220.0))
                             .show_ui(ui, |ui| {
                                 if ui
-                                    .selectable_label(
+                                    .dropdown_label(
                                         pick.placement.is_none(),
                                         crate::i18n::msg("none ({0} m AGL)", &[&layers::fmt_deg(entry.antenna_height_m)]),
                                     )
@@ -2842,7 +2843,7 @@ impl TrayzersApp {
                                 for p in &entry.placements {
                                     let sel = pick.placement.as_deref() == Some(p.id.as_str());
                                     if ui
-                                        .selectable_label(
+                                        .dropdown_label(
                                             sel,
                                             library::placement_label(p, &self.antennas),
                                         )
@@ -3427,7 +3428,7 @@ impl TrayzersApp {
                 .selected_text(tr(self.slice_height.label()))
                 .show_ui(ui, |ui| {
                     for h in HeightRange::ALL {
-                        ui.selectable_value(&mut self.slice_height, h, tr(h.label()));
+                        ui.dropdown_value(&mut self.slice_height, h, tr(h.label()));
                     }
                 });
         });
@@ -3660,7 +3661,7 @@ impl TrayzersApp {
                             .selected_text(tr(self.model.noise.label()))
                             .show_ui(ui, |ui| {
                                 for n in NoiseEnv::ALL {
-                                    ui.selectable_value(&mut self.model.noise, n, tr(n.label()));
+                                    ui.dropdown_value(&mut self.model.noise, n, tr(n.label()));
                                 }
                             });
                     });
@@ -7458,9 +7459,9 @@ impl TrayzersApp {
             egui::ComboBox::from_id_salt("spots_band")
                 .selected_text(c.band.unwrap_or("All bands"))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.band, None, tr("All bands"));
+                    ui.dropdown_value(&mut c.band, None, tr("All bands"));
                     for b in spots::BANDS {
-                        ui.selectable_value(&mut c.band, Some(b.2), b.2);
+                        ui.dropdown_value(&mut c.band, Some(b.2), b.2);
                     }
                 });
             ui.end_row();
@@ -7485,7 +7486,7 @@ impl TrayzersApp {
                 .selected_text(crate::i18n::msg("last {0} min", &[&c.window_min]))
                 .show_ui(ui, |ui| {
                     for m in spots::WINDOWS_MIN {
-                        ui.selectable_value(&mut c.window_min, m, crate::i18n::msg("last {0} min", &[&m]));
+                        ui.dropdown_value(&mut c.window_min, m, crate::i18n::msg("last {0} min", &[&m]));
                     }
                 });
             ui.end_row();
@@ -7499,10 +7500,10 @@ impl TrayzersApp {
                     Near::Either => tr("Station A or B"),
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.near, Near::Off, tr("Off"));
-                    ui.selectable_value(&mut c.near, Near::A, tr("Station A"));
-                    ui.selectable_value(&mut c.near, Near::B, tr("Station B"));
-                    ui.selectable_value(&mut c.near, Near::Either, tr("Station A or B"));
+                    ui.dropdown_value(&mut c.near, Near::Off, tr("Off"));
+                    ui.dropdown_value(&mut c.near, Near::A, tr("Station A"));
+                    ui.dropdown_value(&mut c.near, Near::B, tr("Station B"));
+                    ui.dropdown_value(&mut c.near, Near::Either, tr("Station A or B"));
                 });
             ui.end_row();
             if c.near != Near::Off {
@@ -7514,9 +7515,9 @@ impl TrayzersApp {
                         End::Rx => tr("RX (station hearing)"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut c.near_end, End::Either, tr("TX or RX"));
-                        ui.selectable_value(&mut c.near_end, End::Tx, tr("TX (station heard)"));
-                        ui.selectable_value(&mut c.near_end, End::Rx, tr("RX (station hearing)"));
+                        ui.dropdown_value(&mut c.near_end, End::Either, tr("TX or RX"));
+                        ui.dropdown_value(&mut c.near_end, End::Tx, tr("TX (station heard)"));
+                        ui.dropdown_value(&mut c.near_end, End::Rx, tr("RX (station hearing)"));
                     });
                 ui.end_row();
                 ui.label(tr("Within"));
@@ -8613,9 +8614,9 @@ fn startup_station_picker(
                 .height(320.)
                 .selected_text(selected.map(label).unwrap_or_else(|| tr("None").to_owned()))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut selected, None, tr("None"));
+                    ui.dropdown_value(&mut selected, None, tr("None"));
                     for i in 0..locations.len() {
-                        ui.selectable_value(&mut selected, Some(i), label(i));
+                        ui.dropdown_value(&mut selected, Some(i), label(i));
                     }
                 });
         });

@@ -1,5 +1,6 @@
 //! Session history for work performed by the desktop app. Workers never call egui.
 //! A handle owns one row, even when several jobs have the same name.
+use crate::dropdown::DropdownUi;
 use crate::i18n::tr;
 use chrono::{DateTime, Utc};
 use egui::{Color32, RichText, Ui};
@@ -273,14 +274,14 @@ impl View {
             egui::ComboBox::from_id_salt("job_status")
                 .selected_text(tr(self.filter.map_or("All statuses", Status::label)))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.filter, None, tr("All statuses"));
+                    ui.dropdown_value(&mut self.filter, None, tr("All statuses"));
                     for status in [
                         Status::Running,
                         Status::Succeeded,
                         Status::Failed,
                         Status::Cancelled,
                     ] {
-                        ui.selectable_value(&mut self.filter, Some(status), tr(status.label()));
+                        ui.dropdown_value(&mut self.filter, Some(status), tr(status.label()));
                     }
                 });
         });

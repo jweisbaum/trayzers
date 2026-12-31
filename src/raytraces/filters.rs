@@ -17,6 +17,8 @@ pub(crate) enum Propagation {
 }
 
 impl Propagation {
+    pub(super) const HINT: &'static str = "Hop count and estimated region. Apexes below 150 km count as E, higher ones as F2. Mixed paths visit both.";
+
     pub(crate) fn from_span(hops: usize, (low, high): (f64, f64)) -> Self {
         if low > high || !low.is_finite() || !high.is_finite() {
             Self::Unknown
@@ -153,7 +155,7 @@ impl Domain {
 
     pub(crate) fn has(&self, by: ColorBy) -> bool {
         let field = match by {
-            ColorBy::Layer | ColorBy::Hop => return true,
+            ColorBy::Layer | ColorBy::Hop | ColorBy::Propagation => return true,
             ColorBy::Signal => Signal,
             ColorBy::Loss => Loss,
             ColorBy::Absorption => Absorption,
@@ -269,7 +271,7 @@ impl Filters {
                         ui.checkbox(on, tr(label));
                     }
                 });
-                ui.label(tr("Propagation mode")).on_hover_text(tr("Hop count and estimated region. Apexes below 150 km count as E, higher ones as F2. Mixed paths visit both."));
+                ui.label(tr("Propagation mode")).on_hover_text(tr(Propagation::HINT));
                 ui.horizontal_wrapped(|ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     for &mode in data.propagation.union(&self.excluded_modes.clone()) {

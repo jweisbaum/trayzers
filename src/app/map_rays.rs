@@ -1,4 +1,5 @@
 //! A map overlay independent of the current raster, station pair and slice visibility.
+use crate::dropdown::DropdownUi;
 use super::{
     find::{self, Reveal},
     layer_picker::{self, Item, Search},
@@ -614,8 +615,8 @@ impl Overlay {
                 .truncate()
                 .selected_text(tr(if *heat { "Heat map" } else { "Points" }))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(heat, false, tr("Points"));
-                    ui.selectable_value(heat, true, tr("Heat map"));
+                    ui.dropdown_value(heat, false, tr("Points"));
+                    ui.dropdown_value(heat, true, tr("Heat map"));
                 });
         });
         let mut rebuild = previous != *heat;
@@ -719,7 +720,7 @@ impl Active {
             &mut style.by,
             &mut style.mode,
             &self.domain,
-            self.scale,
+            &self.scale,
         );
         style.filter.ui(ui, "Filters", &self.domain);
         crate::units::slider(
@@ -740,7 +741,7 @@ impl Active {
                 &mut style.ground_by,
                 &mut style.ground_mode,
                 &self.ground_domain,
-                self.ground_scale,
+                &self.ground_scale,
             );
         }
         style
@@ -755,7 +756,7 @@ fn color_options(
     by: &mut ColorBy,
     mode: &mut bool,
     data: &Domain,
-    scale: RayScale,
+    scale: &RayScale,
 ) {
     ui.horizontal(|ui| {
         super::control_label(ui, tr(label));
@@ -770,20 +771,21 @@ fn color_options(
             .selected_text(tr(selected))
             .show_ui(ui, |ui| {
                 for choice in ColorBy::ALL {
-                    if ui
+                    let active = !*mode && choice == *by;
+                    let row = ui
                         .add_enabled(
                             data.max_hop == 0 || data.has(choice),
-                            egui::Button::selectable(!*mode && choice == *by, tr(choice.label())),
+                            egui::Button::selectable(active, tr(choice.label())),
                         )
-                        .on_hover_text(tr(choice.hint()))
-                        .clicked()
-                    {
+                        .on_hover_text(tr(choice.hint()));
+                    crate::dropdown::reveal_selected(&row, active);
+                    if row.clicked() {
                         *mode = false;
                         *by = choice;
                     }
                 }
                 if ui
-                    .selectable_label(*mode, tr("Polarization mode"))
+                    .dropdown_label(*mode, tr("Polarization mode"))
                     .clicked()
                 {
                     *mode = true;
@@ -803,6 +805,11 @@ fn color_options(
                 ui.colored_label(drawing::mode_color(mode), tr(text));
             }
         });
+    } else if *by == ColorBy::Propagation && scale.by == *by {
+        let key = scale.mode_key(&egui::TextStyle::Small.resolve(ui.style()));
+        if !key.text.is_empty() {
+            ui.add(egui::Label::new(key).wrap());
+        }
     } else if scale.by != ColorBy::Layer && scale.by == *by {
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 21.), egui::Sense::hover());

@@ -1,4 +1,5 @@
 //! Both the plot list and the source list use the builder's input contracts.
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use super::{data::Offer, schema::*, Definition, Source};
 use crate::i18n::tr;
@@ -36,7 +37,7 @@ impl Editor {
                 .selected_text(self.draft.options.kind.label())
                 .width(ui.available_width())
                 .height(365.)
-                .show_ui(ui, |ui| self.kinds(ui, all));
+                .show_ui(ui, |ui| self.kinds(ui, all, true));
             ui.separator();
             ScrollArea::vertical()
                 .id_salt("options")
@@ -50,7 +51,7 @@ impl Editor {
                     ScrollArea::vertical()
                         .id_salt("kinds")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.kinds(ui, all));
+                        .show(ui, |ui| self.kinds(ui, all, false));
                 });
                 ui.separator();
                 ui.allocate_ui_with_layout(
@@ -68,7 +69,7 @@ impl Editor {
         save
     }
 
-    fn kinds(&mut self, ui: &mut Ui, all: &[Offer]) {
+    fn kinds(&mut self, ui: &mut Ui, all: &[Offer], dropdown: bool) {
         let mut group = "";
         for &kind in Kind::ALL {
             if group != kind.group() {
@@ -85,6 +86,7 @@ impl Editor {
                 )
                 .on_hover_text(kind.hint())
                 .on_disabled_hover_text(reason(kind));
+            crate::dropdown::reveal_selected(&response, dropdown && kind == self.draft.options.kind);
             if response.clicked() && self.draft.options.kind != kind {
                 let Some(mut options) = default else { continue };
                 options.name = std::mem::take(&mut self.draft.options.name);
@@ -478,7 +480,7 @@ fn controls(ui: &mut Ui, o: &mut Options, site: [f64; 2], all: &[Offer]) {
                                 candidate.y = m
                             }
                             if all.iter().any(|a| candidate.accepts(&a.meta.schema)) {
-                                ui.selectable_value(
+                                ui.dropdown_value(
                                     if x { &mut o.x } else { &mut o.y },
                                     m,
                                     m.label(),

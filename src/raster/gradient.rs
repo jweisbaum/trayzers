@@ -1,4 +1,5 @@
 //! Display-only colour ramps. The source supplies the scale, mask and opacity.
+use crate::dropdown::DropdownUi;
 use crate::i18n::tr;
 use egui::{Color32, Mesh, Painter, Rect, Ui};
 
@@ -134,9 +135,9 @@ impl Gradient {
                 menu.selected_text((self.preview(), self.name()))
             };
             menu.show_ui(ui, |ui| {
-                ui.selectable_value(self, Self::Native, Self::Native.name());
+                ui.dropdown_value(self, Self::Native, Self::Native.name());
                 for &g in Self::PRESETS {
-                    ui.selectable_value(self, g, (g.preview(), g.name()));
+                    ui.dropdown_value(self, g, (g.preview(), g.name()));
                 }
             }).response.on_hover_text(self.name());
         });

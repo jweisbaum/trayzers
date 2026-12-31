@@ -400,8 +400,10 @@ and colors. **Show rays** and **Show ground returns** work independently.
 For example, turn off **Show rays** and turn on **Show ground returns**
 to see just the reflection points. **Color rays by** and **Color ground
 returns by** offer the layer color, signal strength, path loss, absorption,
-group delay, launch angle, hop number and polarization. Each color scale
-uses the matching visible data in that layer. Gray marks missing values.
+group delay, launch angle, hop number, polarization and propagation mode.
+Numeric scales use the visible data in each layer. **Propagation mode**
+uses the same colors for each mode across maps, ground returns and slices,
+even when filters hide other modes. Gray marks missing values.
 
 Use **Filters** for the paths and **Ground return filters** for the points
 that appear on the map or contribute to the heat map. Each set has its own
@@ -898,8 +900,11 @@ and dense frequency scans can take longer, especially with multiple methods.
 - **Color rays by** changes the selected slice raytrace immediately. Choose
   **Raytrace** for the original colors, or compare signal strength (dBm),
   path loss (dB), ionospheric absorption (dB), group delay (ms), launch
-  angle (°), or hop number. The legend scales to the visible rays in that layer and
-  stays fixed as you pan and zoom. Yellow means stronger signal, lower
+  angle (°), hop number or **Propagation mode**. The mode legend shows
+  the estimated region and hop count, such as **1E** or **2F2**. **Mixed**
+  means the path visits both regions. Hover over a ray to see its mode.
+  Numeric legends scale to visible rays in the layer and stay fixed as
+  you pan and zoom. Yellow means stronger signal, lower
   loss or absorption, or a higher value for the other measurements.
   Gray marks unavailable values. Hover over a ray for its reading.
   Fan colors use each landing. Homed paths use the end-to-end values

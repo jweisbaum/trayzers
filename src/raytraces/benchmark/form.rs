@@ -1,3 +1,4 @@
+use crate::dropdown::DropdownUi;
 use super::*;
 use crate::i18n::tr;
 use crate::raytraces::ui::EditorLayout;
@@ -457,7 +458,7 @@ impl Plan {
                     .show_ui(ui, |ui| {
                         if slot == 1
                             && ui
-                                .selectable_value(
+                                .dropdown_value(
                                     &mut self.stations[slot],
                                     String::new(),
                                     tr("None"),
@@ -468,7 +469,7 @@ impl Plan {
                         }
                         for l in locations.items() {
                             if ui
-                                .selectable_value(&mut self.stations[slot], l.id.clone(), &l.name)
+                                .dropdown_value(&mut self.stations[slot], l.id.clone(), &l.name)
                                 .changed()
                             {
                                 self.placements[slot] = None;
@@ -488,13 +489,13 @@ impl Plan {
                         .truncate()
                         .selected_text(current.unwrap_or_else(|| "Isotropic · 0 dBi".into()))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
+                            ui.dropdown_value(
                                 &mut self.placements[slot],
                                 None,
                                 tr("Isotropic · 0 dBi"),
                             );
                             for p in &l.placements {
-                                ui.selectable_value(
+                                ui.dropdown_value(
                                     &mut self.placements[slot],
                                     Some(p.id.clone()),
                                     name(p),

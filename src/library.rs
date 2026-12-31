@@ -6,6 +6,7 @@
 //! (choosing a station, fetching terrain), so the window never reaches into
 //! the map state.
 
+use crate::dropdown::DropdownUi;
 use crate::units::WithUnit;
 use crate::i18n::tr;
 use crate::antenna::store::{AntennaStore, SolveQueue};
@@ -1557,7 +1558,8 @@ pub fn location_picker(
                         tokens.iter().all(|t| hay.contains(t.as_str()))
                     }
                 })
-                .take(200)
+                // The selected station can be past the first page when browsing.
+                .take(if tokens.is_empty() { candidates.len() } else { 200 })
                 .collect()
         },
         |(cid, label, detail)| (label, detail, current == Some(cid.as_str())),
@@ -1658,6 +1660,7 @@ pub(crate) fn picker<T>(
                     for item in matches {
                         let (label, detail, selected) = row_info(&item);
                         let resp = ui.add(egui::Button::selectable(selected, label).truncate());
+                        crate::dropdown::reveal_selected(&resp, selected);
                         if enter || resp.clicked() {
                             label.clone_into(query);
                             picked = Some(item);
@@ -3079,7 +3082,7 @@ impl Library {
                     .width(180.0)
                     .show_ui(ui, |ui| {
                         for a in ants {
-                            ui.selectable_value(&mut self.new_placement_antenna, Some(a.id.clone()), &a.name);
+                            ui.dropdown_value(&mut self.new_placement_antenna, Some(a.id.clone()), &a.name);
                         }
                     });
                 ui.add(
@@ -3172,7 +3175,7 @@ impl Library {
                         .width(70.0)
                         .show_ui(ui, |ui| {
                             for (i, b) in catalog::BANDS.iter().enumerate() {
-                                ui.selectable_value(
+                                ui.dropdown_value(
                                     &mut self.std_band,
                                     i,
                                     format!("{}  ({} MHz)", b.name, b.freq_mhz),
@@ -3544,7 +3547,7 @@ impl Library {
                 .selected_text(tr(n.mode.label()))
                 .show_ui(ui, |ui| {
                     for m in Mode::ALL {
-                        ui.selectable_value(&mut n.mode, m, tr(m.label()));
+                        ui.dropdown_value(&mut n.mode, m, tr(m.label()));
                     }
                 });
             match n.mode {
@@ -3554,7 +3557,7 @@ impl Library {
                         .selected_text(tr(n.class.label()))
                         .show_ui(ui, |ui| {
                             for c in Class::ALL {
-                                ui.selectable_value(&mut n.class, c, tr(c.label()))
+                                ui.dropdown_value(&mut n.class, c, tr(c.label()))
                                     .on_hover_text(c.describe());
                             }
                         });
@@ -3576,7 +3579,7 @@ impl Library {
                         .selected_text(tr(n.dataset.label()))
                         .show_ui(ui, |ui| {
                             for d in Dataset::ALL {
-                                ui.selectable_value(&mut n.dataset, d, tr(d.label()));
+                                ui.dropdown_value(&mut n.dataset, d, tr(d.label()));
                             }
                         });
                     if n.dataset == Dataset::Voacap {
@@ -3584,7 +3587,7 @@ impl Library {
                             .selected_text(tr(n.voacap.label()))
                             .show_ui(ui, |ui| {
                                 for a in VoacapArea::ALL {
-                                    ui.selectable_value(&mut n.voacap, a, tr(a.label()))
+                                    ui.dropdown_value(&mut n.voacap, a, tr(a.label()))
                                         .on_hover_text(crate::i18n::msg("{0} dBW in 1 Hz at 3 MHz", &[&format_args!("{:.1}", a.dbw_3mhz())]));
                                 }
                             });
@@ -3780,7 +3783,7 @@ impl Library {
                 .height(420.0)
                 .show_ui(ui, |ui| {
                     for k in Kind::ALL {
-                        ui.selectable_value(&mut nm.add_kind, k, tr(k.label()));
+                        ui.dropdown_value(&mut nm.add_kind, k, tr(k.label()));
                     }
                 });
             match nm.tool {
@@ -3858,7 +3861,7 @@ impl Library {
                 .selected_text(tr(n.background.label()))
                 .show_ui(ui, |ui| {
                     for c in Class::ALL {
-                        ui.selectable_value(&mut n.background, c, tr(c.label()))
+                        ui.dropdown_value(&mut n.background, c, tr(c.label()))
                             .on_hover_text(c.describe());
                     }
                 })
@@ -4305,7 +4308,7 @@ impl Library {
                 .selected_text(tr(s.mode.label()))
                 .show_ui(ui, |ui| {
                     for m in Mode::ALL {
-                        ui.selectable_value(&mut s.mode, m, tr(m.label()));
+                        ui.dropdown_value(&mut s.mode, m, tr(m.label()));
                     }
                 });
             match s.mode {
@@ -4316,7 +4319,7 @@ impl Library {
                         .show_ui(ui, |ui| {
                             for c in SoilClass::ALL {
                                 let (sigma, eps_r) = c.values();
-                                ui.selectable_value(&mut s.class, c, tr(c.label())).on_hover_text(format!(
+                                ui.dropdown_value(&mut s.class, c, tr(c.label())).on_hover_text(format!(
                                     "{}: {}",
                                     c.describe(),
                                     soil::ground_label(eps_r, sigma)
@@ -4355,7 +4358,7 @@ impl Library {
                         .selected_text(tr(s.dataset.label()))
                         .show_ui(ui, |ui| {
                             for d in Dataset::ALL {
-                                ui.selectable_value(&mut s.dataset, d, tr(d.label()));
+                                ui.dropdown_value(&mut s.dataset, d, tr(d.label()));
                             }
                         });
                     match s.dataset {
@@ -4364,7 +4367,7 @@ impl Library {
                                 .selected_text(soil::P832_VALUES[s.p832.min(soil::P832_VALUES.len() - 1)].0)
                                 .show_ui(ui, |ui| {
                                     for (i, (label, _, eps_r)) in soil::P832_VALUES.iter().enumerate() {
-                                        ui.selectable_value(&mut s.p832, i, *label)
+                                        ui.dropdown_value(&mut s.p832, i, *label)
                                             .on_hover_text(crate::i18n::msg("paired with εr {0} (ITU-R P.368)", &[&eps_r]));
                                     }
                                 });
@@ -5249,7 +5252,7 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt,
                                 } else {
                                     cl.to_owned()
                                 };
-                                ui.selectable_value(k, (*ck).to_owned(), mark);
+                                ui.dropdown_value(k, (*ck).to_owned(), mark);
                             }
                         });
                 }
@@ -5590,7 +5593,7 @@ impl Library {
                         .width(242.0)
                         .show_ui(ui, |ui| {
                             for m in ModelType::ALL {
-                                ui.selectable_value(&mut form.model, Some(m), tr(m.label()))
+                                ui.dropdown_value(&mut form.model, Some(m), tr(m.label()))
                                     .on_hover_text(m.full_name());
                             }
                         });
