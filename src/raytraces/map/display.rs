@@ -32,7 +32,7 @@ struct Projection {
     center: LatLon,
     radius_deg: f64,
     alt: Alt,
-    side: usize,
+    size: [usize; 2],
 }
 
 impl Projection {
@@ -40,15 +40,15 @@ impl Projection {
     // quads can straddle the date line, a pole, or the globe's visible limb.
     fn image(self, source: &egui::ColorImage) -> egui::ColorImage {
         let [ranges, columns] = source.resolution();
-        let mut image = egui::ColorImage::filled([self.side; 2], Color32::TRANSPARENT);
-        let mid = (self.side as f64 - 1.) * 0.5;
+        let mut image = egui::ColorImage::filled(self.size, Color32::TRANSPARENT);
+        let [cx, cy] = self.size.map(|n| (n as f64 - 1.) * 0.5);
         image
             .pixels_mut()
-            .par_chunks_mut(self.side)
+            .par_chunks_mut(self.size[0])
             .enumerate()
             .for_each(|(y, row)| {
                 for (x, pixel) in row.iter_mut().enumerate() {
-                    let Some(p) = self.alt.inverse(x as f64 - mid, y as f64 - mid) else {
+                    let Some(p) = self.alt.inverse(x as f64 - cx, y as f64 - cy) else {
                         continue;
                     };
                     if let Some(i) = index(self.center, self.radius_deg, columns, ranges, p) {
@@ -372,8 +372,8 @@ impl Display {
         let Some(alt) = view.alt else {
             return;
         };
-        let width = 2. * view.radius_px;
-        if width <= 0. {
+        let extent = view.bounds().size().max_elem();
+        if extent <= 0. {
             return;
         }
         let ctx = painter.ctx();
@@ -383,12 +383,12 @@ impl Display {
                 || i.zoom_delta() != 1.;
             i.max_texture_side.min(if moving { 384 } else { 1536 })
         });
-        let side = ((width * painter.pixels_per_point()).round() as usize).clamp(1, limit);
+        let size = view.texture_size(painter.pixels_per_point(), limit);
         let key = Projection {
             center,
             radius_deg,
-            side,
-            alt: alt.scaled(side as f64 / width as f64),
+            size,
+            alt: alt.scaled(size[0].max(size[1]) as f64 / extent as f64),
         };
         if self.projected.as_ref().is_none_or(|(old, _)| *old != key) {
             let image = key.image(&self.pixels);
@@ -398,20 +398,20 @@ impl Display {
         let texture = &self.projected.as_ref().unwrap().1;
         painter.image(
             texture.id(),
-            view.square(),
+            view.bounds(),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
             Color32::WHITE,
         );
     }
 
-    pub(super) fn legend(&self, painter: &Painter, area: Rect, style: &Style, raster: &Raster) {
+    pub(super) fn legend(&self, painter: &Painter, area: Rect, style: &Style, raster: &Raster, name: &str) {
         let width = (area.width() - 36.).min(212.);
         if width < 95. || area.height() < 105. {
             return;
         }
         let ink = Color32::WHITE;
         let metric = raster.metric;
-        let mut caption = metric.label().to_string();
+        let mut caption = crate::raytraces::named(name, metric.label().to_string());
         if matches!(self.scale, Scale::Numeric { log: true, .. }) {
             caption.push_str(" · log scale");
         }
@@ -499,6 +499,7 @@ mod tests {
 
     fn raster(metric: Metric, values: Vec<f32>) -> Raster {
         Raster {
+            carrier_hz: None,
             metric,
             values,
             categories: vec![],
@@ -646,6 +647,7 @@ mod tests {
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(350., 350.)),
                     &Style::default(),
                     &r,
+                    "",
                 );
             });
             let delta = &out.textures_delta.set[&d.texture.id()][0];
@@ -682,6 +684,7 @@ mod tests {
             center_px: Pos2::new(256., 256.),
             radius_px: 240.,
             max_c: 30f64.to_radians(),
+            viewport: None,
             rim_label_offset: 0.,
             top_az_deg: 31.,
             alt: None,
@@ -717,7 +720,7 @@ mod tests {
         let merc = Projection {
             center,
             radius_deg: 10.,
-            side: 361,
+            size: [361, 101],
             alt: Alt::Mercator {
                 lon0: 0.,
                 y0: 0.,
@@ -725,13 +728,13 @@ mod tests {
             },
         }
         .image(&source);
-        assert_eq!(merc[(1, 179)], swatch(0));
-        assert_eq!(merc[(358, 179)], swatch(3));
-        assert_eq!(merc[(180, 180)], Color32::TRANSPARENT);
+        assert_eq!(merc[(1, 49)], swatch(0));
+        assert_eq!(merc[(358, 49)], swatch(3));
+        assert_eq!(merc[(180, 50)], Color32::TRANSPARENT);
         let globe = Projection {
             center,
             radius_deg: 180.,
-            side: 201,
+            size: [201; 2],
             alt: Alt::Globe {
                 center: LatLon::new(60., 100.),
                 radius_px: 99.,
@@ -758,6 +761,7 @@ mod tests {
                 center_px: Pos2::new(100., 100.),
                 radius_px: 60.,
                 max_c: f64::INFINITY,
+                viewport: None,
                 rim_label_offset: 0.,
                 top_az_deg: 0.,
                 alt: Some(Alt::Mercator {

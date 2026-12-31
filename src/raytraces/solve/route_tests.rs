@@ -112,6 +112,7 @@ fn ranges_filter_each_root_and_require_both_members_of_an_airy_pair() {
     o.off_gc.policy = PathPolicy::Automatic;
     let both = solve(&o, SKIP_KM, true, false).unwrap();
     assert!(both.summary.contains("1 of 2 rays non-great-circle"));
+    assert!(both.rays.iter().all(|r| r.metrics.arrival_miss_km.is_some_and(|d| d <= o.miss_km)));
     o.off_gc.policy = PathPolicy::OffGreatCircleOnly;
     let strict = solve(&o, SKIP_KM, true, false).unwrap();
     assert_eq!(strict.rays.len(), 1);

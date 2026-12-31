@@ -90,7 +90,7 @@ impl<'a> Radio<'a> {
         let width = (rows / max_readings_per_cell).max(1);
         for (chunk, group) in cells.chunks_mut(width).enumerate() {
             if self.ctl.cancelled() {
-                return Err("Map cancelled.".into());
+                return Err("Raytrace cancelled.".into());
             }
             let base = chunk * width;
             let mut links = Vec::new();

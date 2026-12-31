@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 const INDEX_FILE: &str = "ionosphere_models.json";
 
 /// The models a config can be for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ModelType {
     Iri2026,
     NeQuick2,

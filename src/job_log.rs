@@ -174,6 +174,7 @@ pub fn download<T, E: std::fmt::Display>(
     let job = Job::start(format!("Download · {path}"));
     let result = f();
     match &result {
+        _ if crate::priority::active() => job.cancel(),
         Ok(_) => job.succeed(),
         Err(err) => {
             let message = err.to_string();
@@ -188,7 +189,7 @@ pub fn download<T, E: std::fmt::Display>(
     result
 }
 
-fn duration(d: Duration) -> String {
+pub(crate) fn duration(d: Duration) -> String {
     if d.as_millis() == 0 {
         return "<1 ms".into();
     }
@@ -294,12 +295,12 @@ impl View {
                 .id_salt("job_details")
                 .max_height(ui.available_height() * 0.32)
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         ui.colored_label(row.status.color(ui), tr(row.status.label()));
                         ui.add(
                             egui::Label::new(RichText::new(&row.label).strong())
                                 .selectable(true)
-                                .wrap(),
+                                .truncate(),
                         );
                     });
                     if let Some(err) = &row.error {

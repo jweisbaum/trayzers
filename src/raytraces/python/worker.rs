@@ -1,6 +1,9 @@
-//! Protocol 1. A single in-flight request owns both scratch files until done.
+//! Protocols 1 and 2. A single in-flight request owns both scratch files until done.
 //! Rust uses safe file I/O and Python maps those same private files.
-use super::{Control, ExternalLaunch, Leg, Medium, Registration, Report, Settings, Spec};
+use super::continuations::{reflected, Pending};
+use super::{
+    Control, ExternalLaunch, Leg, Medium, Performance, Registration, Report, Settings, Spec,
+};
 use hf_raytracers::{BatchResources, Geo, Mode, Stop, Vec3, EARTH};
 use serde_json::{json, Value};
 use std::{
@@ -39,9 +42,18 @@ pub(super) struct Worker {
     child: Child,
     replies: mpsc::Receiver<Result<Value>>,
     logs: Arc<Mutex<String>>,
+    stderr_done: mpsc::Receiver<()>,
     io: File,
     scratch: File,
     capacity: usize,
+    protocol: u32,
+    shared: Vec<String>,
+    pub grids: Vec<String>,
+    multi: bool,
+    max_hops: usize,
+    pending: Pending,
+    host_ms: f64,
+    last_backend: String,
     _dir: JobDir,
 }
 fn file(dir: &JobDir, name: &str, size: usize) -> io::Result<File> {
@@ -59,14 +71,99 @@ fn decode(frame: &[u8]) -> Result<Value> {
     }
     serde_json::from_slice(frame).map_err(|e| format!("Invalid pytrazers protocol frame. {e}"))
 }
+impl Spec {
+    fn check(&self) -> Result<bool> {
+        for (field, value) in [("id", &self.id), ("name", &self.name)] {
+            if value.trim().is_empty() {
+                return Err(format!("SolverSpec.{field} must be a nonempty string."));
+            }
+        }
+        for (field, values, allowed) in [
+            (
+                "geometries",
+                &self.geometries,
+                &["section", "sweep", "volume"][..],
+            ),
+            ("backends", &self.backends, &["cpu", "gpu"][..]),
+        ] {
+            if values.is_empty() || values.iter().any(|v| !allowed.contains(&v.as_str())) {
+                return Err(format!(
+                    "SolverSpec.{field} received {values:?}. Choose at least one of {}.",
+                    allowed.join(", ")
+                ));
+            }
+        }
+        if self.modes == ["scalar"] {
+            Ok(false)
+        } else if self.modes == ["O", "X"] || self.modes == ["X", "O"] {
+            Ok(true)
+        } else {
+            Err(format!(
+                "SolverSpec.modes received {:?}. Use 'scalar' alone or both 'O' and 'X'.",
+                self.modes
+            ))
+        }
+    }
+}
+
+fn startup_error(r: &Registration, error: String) -> String {
+    if error.contains("cancelled") {
+        return error;
+    }
+    let hint = if error.contains("No module named 'pytrazers")
+        || error.contains("No module named pytrazers")
+    {
+        format!("Install pytrazers in this exact environment or choose a different Python path. Verify with \"{}\" -m pip show pytrazers.", r.python)
+    } else if error.contains("Expected one installed entry point") {
+        format!("Check that exactly one package in this environment provides '{}' in the pytrazers.raytracers entry point group.", r.source.trim_start_matches("entry:"))
+    } else if error.contains("ModuleNotFoundError") || error.contains("ImportError") {
+        "Check the solver's dependencies in this Python environment.".into()
+    } else if error.contains("AttributeError") && error.contains("has no attribute 'spec'") {
+        "The solver instance must expose a pytrazers.SolverSpec as 'spec'.".into()
+    } else if error.contains("has no attribute") && !r.source.starts_with("entry:") {
+        format!(
+            "Check Class Name. '{}' must be a class or factory in the selected file.",
+            r.factory
+        )
+    } else if error.contains("timed out") {
+        "The worker did not respond within 45 seconds. Check for blocking imports or initialization.".into()
+    } else if error.contains("SyntaxError") {
+        "Correct the Python syntax error in the file shown above.".into()
+    } else {
+        "Check that this interpreter can import the selected solver and create it without arguments.".into()
+    };
+    format!(
+        "Python path: {}\nSolver: {}\n{}\n{hint}",
+        r.python,
+        r.source,
+        error.trim()
+    )
+}
+
 impl Worker {
     pub fn open(r: &Registration, ctl: &Control) -> Result<(Self, Report)> {
         r.validate()?;
-        let dir = JobDir::new().map_err(|e| e.to_string())?;
+        if ctl.cancelled() {
+            return Err("Python raytrace cancelled.".into());
+        }
+        let dir = JobDir::new().map_err(|e| {
+            format!(
+                "Cannot create a temporary Python worker folder in {}. {e}",
+                std::env::temp_dir().display()
+            )
+        })?;
         let capacity =
             (BatchResources::current().working_bytes / 16).clamp(1024 * 1024, 128 * 1024 * 1024);
-        let io = file(&dir, "legs.bin", capacity).map_err(|e| e.to_string())?;
-        let scratch = file(&dir, "queries.bin", capacity).map_err(|e| e.to_string())?;
+        let buffer = |name| {
+            file(&dir, name, capacity).map_err(|e| {
+                format!(
+                    "Cannot create Python buffer {} ({capacity} bytes). {e}",
+                    dir.path().join(name).display()
+                )
+            })
+        };
+        let io = buffer("legs.bin")?;
+        let scratch = buffer("queries.bin")?;
         let mut cmd = Command::new(&r.python);
         cmd.current_dir(dir.path())
             .args(["-u", "-m", "pytrazers.worker", "--", &r.source, &r.factory])
@@ -85,6 +182,7 @@ impl Worker {
         let mut stderr = child.stderr.take().unwrap();
         let logs = Arc::new(Mutex::new(String::new()));
         let tail = logs.clone();
+        let (done, stderr_done) = mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = [0; 2048];
             while let Ok(n) = stderr.read(&mut buf) {
@@ -97,6 +195,7 @@ impl Worker {
                 }
                 s.push_str(&String::from_utf8_lossy(&buf[..n]));
             }
+            let _ = done.send(());
         });
         let (tx, replies) = mpsc::sync_channel(2);
         std::thread::spawn(move || {
@@ -116,48 +215,53 @@ impl Worker {
                 }
             }
         });
-        let w = Self {
+        let mut w = Self {
             child,
             replies,
             logs,
+            stderr_done,
             io,
             scratch,
             capacity,
+            protocol: 1,
+            multi: false,
+            max_hops: 1,
+            shared: vec![],
+            grids: vec![],
+            pending: Pending::default(),
+            host_ms: 0.,
+            last_backend: String::new(),
             _dir: dir,
         };
-        let hello = w.recv(ctl, true).map_err(|e| {
-            format!(
-                "{e}\nCheck the selected environment with \"{}\" -m pip show pytrazers",
-                r.python
-            )
-        })?;
+        let hello = w.recv(ctl, true).map_err(|e| startup_error(r, e))?;
         if hello["op"] != "hello" || hello["protocol"] != 1 {
-            return Err("Unsupported pytrazers protocol.".into());
+            return Err(format!(
+                "Expected pytrazers protocol 1 from '{}'. Received operation {} and protocol {}.",
+                r.python, hello["op"], hello["protocol"]
+            ));
         }
-        let spec: Spec = serde_json::from_value(hello["spec"].clone())
-            .map_err(|e| format!("Invalid solver specification. {e}"))?;
-        let split = spec.modes == ["O", "X"] || spec.modes == ["X", "O"];
-        if (!split && spec.modes != ["scalar"])
-            || spec.id.trim().is_empty()
-            || spec.name.trim().is_empty()
-            || spec.geometries.is_empty()
-            || spec
-                .geometries
-                .iter()
-                .any(|g| !matches!(g.as_str(), "section" | "sweep" | "volume"))
-            || spec.backends.is_empty()
-            || spec
-                .backends
-                .iter()
-                .any(|b| !matches!(b.as_str(), "cpu" | "gpu"))
+        let mut spec: Spec = serde_json::from_value(hello["spec"].clone())
+            .map_err(|e| format!("Invalid SolverSpec for '{}'. {e}", r.source))?;
+        let split = spec.check()?;
+        if hello["protocols"]
+            .as_array()
+            .is_some_and(|versions| versions.iter().any(|v| v == 2))
         {
-            return Err(
-                "Invalid solver ID, geometry, backend or mode set. Use scalar or O and X together."
-                    .into(),
-            );
+            w.multi = hello["multi"].as_bool().unwrap_or(false);
+            if w.multi || !spec.shared_fields.is_empty() {
+                w.protocol = 2;
+            }
+            for field in &spec.shared_fields {
+                if !matches!(field.as_str(), "ne" | "field") || w.shared.contains(field) {
+                    return Err(format!("Invalid or duplicate shared field '{field}'."));
+                }
+                w.shared.push(field.clone());
+            }
         }
+        spec.multi = w.multi;
         let text = |k: &str| hello[k].as_str().unwrap_or_default().to_owned();
         let report = Report {
+            protocol: w.protocol,
             key: r.key,
             split,
             spec,
@@ -202,16 +306,33 @@ impl Worker {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
+                    // The two pipe readers finish in either order. Keep the
+                    // interpreter diagnostic even if stdout closed first.
+                    let _ = self.stderr_done.recv_timeout(Duration::from_millis(200));
                     return Err(format!(
                         "Python worker exited. {}",
                         self.logs.lock().unwrap().trim()
-                    ))
+                    ));
                 }
             }
         }
     }
-    pub fn rows(&self) -> usize {
-        self.capacity / (128 + 24 * 1024)
+    fn hops(&self, s: &Settings) -> usize {
+        if self.multi {
+            s.max_hops.min(self.max_hops).min(s.max_legs).max(1)
+        } else {
+            1
+        }
+    }
+    pub fn rows(&self, s: &Settings) -> usize {
+        let hops = self.hops(s);
+        let bytes = 128 + 24 * 1024;
+        // A v2 count per launch plus a full vertex budget for *every* leg.
+        // For extremely long paths fall back to individual calls.
+        if hops > (self.capacity - 4) / bytes {
+            return self.capacity / bytes;
+        }
+        self.capacity / (4 + hops * bytes)
     }
     pub fn prepare(
         &mut self,
@@ -222,8 +343,21 @@ impl Worker {
         epoch: i64,
         max_hops: usize,
     ) -> Result<()> {
+        self.max_hops = max_hops;
+        let mut grids = json!({});
+        for field in &self.shared {
+            match super::grids::snapshot(self._dir.path(), field, air, ctl) {
+                Ok(Some(meta)) => {
+                    grids[field] = meta;
+                    self.grids.push(field.clone());
+                }
+                Err(e) if ctl.cancelled() => return Err(e.to_string()),
+                Err(e) => log::warn!("Cannot share {field} grid, using host queries: {e}"),
+                Ok(None) => {}
+            }
+        }
         self.send(
-            json!({"op":"prepare","protocol":1,"geometry":geometry,"backend":backend,
+            json!({"op":"prepare","protocol":self.protocol,"grids":grids,"geometry":geometry,"backend":backend,
             "epoch":epoch,"max_hops":max_hops,"top_km":air.top_km(),"model":air.provenance(),
             "threads":BatchResources::current().workers,"buffer_bytes":self.capacity}),
         )?;
@@ -259,6 +393,7 @@ impl Worker {
                 points.push(p);
             }
             b.clear();
+            let start = Instant::now();
             let mut values = vec![0.; n];
             if kind == "ne" {
                 env.ne_batch(&points, &mut values);
@@ -273,7 +408,8 @@ impl Worker {
                             "Average land" => 0.,
                             "Sea water" => 1.,
                             // Both variants use SoilGrids conductivity.
-                            crate::predict::Ground::SOILGRIDS | crate::predict::Ground::COMBINED => 3.,
+                            crate::predict::Ground::SOILGRIDS
+                            | crate::predict::Ground::COMBINED => 3.,
                             _ => 4.,
                         };
                         Vec3(soil.epsilon, soil.sigma, index)
@@ -282,6 +418,7 @@ impl Worker {
                 };
                 put(&mut b, a);
             }
+            self.host_ms += start.elapsed().as_secs_f64() * 1000.;
             write_bytes(&mut self.scratch, &b)?;
             self.send(json!({"op":"sampled","count":n}))?;
         }
@@ -293,7 +430,40 @@ impl Worker {
         s: &Settings,
         shots: &[ExternalLaunch],
         ctl: &Control,
-    ) -> Result<(Vec<Leg>, String, f64)> {
+    ) -> Result<(Vec<Leg>, String, Performance)> {
+        let start = Instant::now();
+        let mut timing = Performance::default();
+        if ctl.cancelled() {
+            return Err("Python raytrace cancelled.".into());
+        }
+        let mut slots = Vec::with_capacity(shots.len());
+        let mut missing = Vec::new();
+        for &shot in shots {
+            let saved = if shot.hop > 1 {
+                self.pending.take(s, shot)
+            } else {
+                None
+            };
+            if saved.is_none() {
+                missing.push(shot);
+            } else {
+                timing.reused += 1;
+            }
+            slots.push(saved);
+        }
+        if missing.is_empty() {
+            return Ok((
+                slots.into_iter().flatten().collect(),
+                self.last_backend.clone(),
+                timing,
+            ));
+        }
+        let shots = &missing[..];
+        let hops = self.hops(s);
+        let multi = hops > 1
+            && hops <= (self.capacity - 4) / (128 + 24 * 1024)
+            && shots.iter().all(|shot| shot.hop < hops);
+        self.host_ms = 0.;
         let mut b = Vec::with_capacity(56 * shots.len());
         for l in shots {
             put(&mut b, l.start);
@@ -307,7 +477,7 @@ impl Worker {
             b.extend((l.hop as u32).to_le_bytes());
         }
         write_bytes(&mut self.io, &b)?;
-        self.send(json!({"op":"trace","count":shots.len(),"mhz":s.mhz,"step_km":s.step_km,"tolerance":s.tolerance,"paths":s.paths}))?;
+        self.send(json!({"op":"trace","multi":multi,"max_hops":hops,"count":shots.len(),"mhz":s.mhz,"step_km":s.step_km,"tolerance":s.tolerance,"paths":s.paths}))?;
         let done = self.receive_result(env, ctl, false)?;
         if done["op"] != "done" {
             return Err("Invalid Python trace response.".into());
@@ -326,7 +496,37 @@ impl Worker {
             .filter(|&n| n <= self.capacity as u64)
             .ok_or("Invalid Python result size.")? as usize;
         let data = read_bytes(&mut self.io, size)?;
-        Ok((parse(&data, shots, s.paths)?, backend, ms))
+        let results = if multi {
+            parse_paths(&data, shots, s, hops, &mut self.pending, self.capacity)?
+        } else {
+            (parse(&data, shots, s.paths)?, shots.len())
+        };
+        let mut incoming = results.0.into_iter();
+        let legs = slots
+            .into_iter()
+            .map(|v| v.unwrap_or_else(|| incoming.next().unwrap()))
+            .collect();
+        self.last_backend = backend.clone();
+        let time = |name: &str| {
+            done[name]
+                .as_f64()
+                .filter(|&v| (0.0..1e10).contains(&v))
+                .unwrap_or_default()
+                * 1000.
+        };
+        let count = |name: &str| done[name].as_u64().unwrap_or_default().min(1 << 45) as usize;
+        timing.batches = 1;
+        timing.legs = results.1;
+        timing.compute_ms = ms;
+        timing.codec_ms = time("codec_s");
+        timing.remote_ms = time("remote_s");
+        timing.local_ms = time("local_s");
+        timing.remote_points = count("remote_points");
+        timing.local_points = count("local_points");
+        timing.requests = count("requests");
+        timing.host_ms = self.host_ms;
+        timing.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
+        Ok((legs, backend, timing))
     }
 
     pub fn stop(&mut self) {
@@ -394,74 +594,122 @@ fn double(b: &mut &[u8]) -> Result<f64> {
 fn vector(b: &mut &[u8]) -> Result<Vec3> {
     Ok(Vec3(double(b)?, double(b)?, double(b)?))
 }
+fn parse_paths(
+    mut b: &[u8],
+    shots: &[ExternalLaunch],
+    settings: &Settings,
+    limit: usize,
+    pending: &mut Pending,
+    capacity: usize,
+) -> Result<(Vec<Leg>, usize)> {
+    let mut counts = Vec::with_capacity(shots.len());
+    for shot in shots {
+        let n = u32::from_le_bytes(take(&mut b)?) as usize;
+        if n == 0 || n > limit.saturating_sub(shot.hop - 1) {
+            return Err("Invalid Python trajectory length.".into());
+        }
+        counts.push(n);
+    }
+    let mut roots = Vec::with_capacity(shots.len());
+    let mut count = 0;
+    for (&shot, n) in shots.iter().zip(counts) {
+        let mut launch = shot;
+        for j in 0..n {
+            let leg = parse_leg(&mut b, &launch, settings.paths)?;
+            let next = if j + 1 < n {
+                Some(reflected(launch, &leg)?)
+            } else {
+                None
+            };
+            if j == 0 {
+                roots.push(leg);
+            } else {
+                pending.store(settings, launch, leg, capacity);
+            }
+            if let Some(next) = next {
+                launch = next;
+            }
+            count += 1;
+        }
+    }
+    if !b.is_empty() {
+        return Err("Trailing Python trajectory data.".into());
+    }
+    Ok((roots, count))
+}
+
+fn parse_leg(b: &mut &[u8], shot: &ExternalLaunch, paths: bool) -> Result<Leg> {
+    let stop = match u32::from_le_bytes(take(b)?) {
+        0 => Stop::Ground,
+        1 => Stop::Escape,
+        2 => Stop::Limit,
+        3 => Stop::Missing,
+        4 => Stop::Numerical,
+        5 => Stop::Unsupported,
+        _ => return Err("Unknown Python stop code.".into()),
+    };
+    let n = u32::from_le_bytes(take(b)?) as usize;
+    if n > 1024 || n > b.len() / 24 {
+        return Err("Invalid Python path length.".into());
+    }
+    let end = vector(b)?;
+    let direction = vector(b)?;
+    let mut leg = Leg::external(stop, end, direction, vec![]);
+    leg.apex = vector(b)?;
+    leg.range_km = double(b)?;
+    leg.length_km = double(b)?;
+    leg.group_km = double(b)?;
+    leg.phase_km = double(b)?;
+    let absorption = double(b)?;
+    let spreading = double(b)?;
+    if absorption != -1. {
+        leg.absorption_db = Some(absorption)
+    }
+    if spreading != -1. {
+        leg.spreading_km = Some(spreading)
+    }
+    if leg.absorption_db.is_some_and(|a| a < 0.)
+        || leg.spreading_km.is_some_and(|d| d <= 0.)
+        || !(1.0..1e6).contains(&end.norm())
+        || !(1.0..1e6).contains(&leg.apex.norm())
+        || (direction.norm() - 1.).abs() > 1e-5
+        || leg.range_km < 0.
+        || leg.length_km < 0.
+        || (stop == Stop::Ground
+            && ((end.norm() - EARTH).abs() > 0.01
+                || direction.dot(end) > 1e-5
+                || leg.length_km <= 0.
+                || leg.group_km <= 0.
+                || leg.phase_km <= 0.
+                || (paths && n == 0)))
+    {
+        return Err(
+            "Invalid Python leg. Check ECEF km, forward unit direction, path and distances.".into(),
+        );
+    }
+    leg.steps = n;
+    if paths {
+        leg.path.push(shot.start);
+    }
+    for _ in 0..n {
+        let p = vector(b)?;
+        if !(1.0..1e6).contains(&p.norm()) {
+            return Err("Invalid Python path vertex.".into());
+        }
+        if paths {
+            leg.path.push(p);
+        }
+    }
+    if paths && leg.path.last() != Some(&end) {
+        leg.path.push(end);
+    }
+    Ok(leg)
+}
+
 fn parse(mut b: &[u8], shots: &[ExternalLaunch], paths: bool) -> Result<Vec<Leg>> {
     let mut legs = Vec::with_capacity(shots.len());
     for shot in shots {
-        let stop = match u32::from_le_bytes(take(&mut b)?) {
-            0 => Stop::Ground,
-            1 => Stop::Escape,
-            2 => Stop::Limit,
-            3 => Stop::Missing,
-            4 => Stop::Numerical,
-            5 => Stop::Unsupported,
-            _ => return Err("Unknown Python stop code.".into()),
-        };
-        let n = u32::from_le_bytes(take(&mut b)?) as usize;
-        if n > b.len() / 24 {
-            return Err("Invalid Python path length.".into());
-        }
-        let end = vector(&mut b)?;
-        let direction = vector(&mut b)?;
-        let mut leg = Leg::external(stop, end, direction, vec![]);
-        leg.apex = vector(&mut b)?;
-        leg.range_km = double(&mut b)?;
-        leg.length_km = double(&mut b)?;
-        leg.group_km = double(&mut b)?;
-        leg.phase_km = double(&mut b)?;
-        let absorption = double(&mut b)?;
-        let spreading = double(&mut b)?;
-        if absorption != -1. {
-            leg.absorption_db = Some(absorption)
-        }
-        if spreading != -1. {
-            leg.spreading_km = Some(spreading)
-        }
-        if leg.absorption_db.is_some_and(|a| a < 0.)
-            || leg.spreading_km.is_some_and(|d| d <= 0.)
-            || !(1.0..1e6).contains(&end.norm())
-            || !(1.0..1e6).contains(&leg.apex.norm())
-            || (direction.norm() - 1.).abs() > 1e-5
-            || leg.range_km < 0.
-            || leg.length_km < 0.
-            || (stop == Stop::Ground
-                && ((end.norm() - EARTH).abs() > 0.01
-                    || direction.dot(end) > 1e-5
-                    || leg.length_km <= 0.
-                    || leg.group_km <= 0.
-                    || leg.phase_km <= 0.
-                    || (paths && n == 0)))
-        {
-            return Err(
-                "Invalid Python leg. Check ECEF km, forward unit direction, path and distances."
-                    .into(),
-            );
-        }
-        leg.steps = n;
-        if paths {
-            leg.path.push(shot.start);
-        }
-        for _ in 0..n {
-            let p = vector(&mut b)?;
-            if !(1.0..1e6).contains(&p.norm()) {
-                return Err("Invalid Python path vertex.".into());
-            }
-            if paths {
-                leg.path.push(p);
-            }
-        }
-        if paths && leg.path.last() != Some(&end) {
-            leg.path.push(end);
-        }
+        let leg = parse_leg(&mut b, shot, paths)?;
         legs.push(leg);
     }
     if !b.is_empty() {
@@ -482,6 +730,26 @@ mod tests {
         }
     }
     #[test]
+    fn reject_bad_multihop_counts_and_exits() {
+        let s = Settings {
+            paths: false,
+            ..Settings::default()
+        };
+        for n in [0u32, 2, 4] {
+            let mut b = n.to_le_bytes().to_vec();
+            b.extend(1u32.to_le_bytes()); // escape
+            b.extend(0u32.to_le_bytes());
+            for vector in [launch().start, launch().direction, launch().start] {
+                put(&mut b, vector);
+            }
+            for number in [0_f64, 0., 0., 0., -1., -1.] {
+                b.extend(number.to_le_bytes());
+            }
+            assert!(parse_paths(&b, &[launch()], &s, 3, &mut Pending::default(), 4096).is_err());
+        }
+    }
+
+    #[test]
     fn reject_invalid_frames_and_ray_data() {
         assert!(decode(&vec![b' '; MAX_CONTROL + 1]).is_err());
         assert!(parse(&[], &[launch()], false).is_err());
@@ -495,11 +763,21 @@ mod tests {
     #[test]
     #[ignore = "requires PYTRAZERS_PYTHON with both examples installed"]
     fn python_example_fans() {
+        example_fans(false);
+    }
+
+    #[test]
+    #[ignore = "requires PYTRAZERS_PYTHON with examples/numba and its reference packages"]
+    fn accelerated_example_fans() {
+        example_fans(true);
+    }
+
+    fn example_fans(accelerated: bool) {
         use super::super::super::{medium, Drivers, Env, Ground, Input, SoilSource};
         use crate::ionoconfig::{IonoConfig, ModelType};
         use hf_raytracers::Geometry;
         let time = chrono::DateTime::from_timestamp(1781976600, 0).unwrap();
-        let ctl = Control::default().with_timeout(Duration::from_secs(90));
+        let ctl = Control::default().with_timeout(Duration::from_secs(240));
         let model = ModelType::NeQuick2;
         let input = Input::Config(IonoConfig {
             id: "test".into(),
@@ -521,17 +799,29 @@ mod tests {
             &ctl,
         )
         .unwrap();
-        for (name, geometry) in [("snell", "sweep"), ("hamiltonian", "volume")] {
+        let examples = if accelerated {
+            [
+                ("hamiltonian-numba", "volume"),
+                ("ionotrace-numba", "volume"),
+            ]
+        } else {
+            [("snell", "sweep"), ("hamiltonian", "volume")]
+        };
+        for (name, geometry) in examples {
             let r = Registration {
                 python: std::env::var("PYTRAZERS_PYTHON").unwrap(),
                 source: format!("entry:{name}"),
                 factory: "Solver".into(),
                 ..Default::default()
             };
-            let (mut w, _) = Worker::open(&r, &ctl).unwrap();
-            w.prepare(&air, &ctl, geometry, "cpu", time.timestamp(), 1)
+            let started = Instant::now();
+            let (mut w, report) = Worker::open(&r, &ctl).unwrap();
+            let hops = if accelerated { 2 } else { 1 };
+            w.prepare(&air, &ctl, geometry, "cpu", time.timestamp(), hops)
                 .unwrap();
+            eprintln!("{name} setup {:?}", started.elapsed());
             let s = Settings {
+                max_hops: hops,
                 geometry: if name == "snell" {
                     Geometry::Sweep
                 } else {
@@ -550,7 +840,84 @@ mod tests {
                     ..launch()
                 })
                 .collect();
-            let (legs, backend, _) = w.trace(&air, &s, &rays, &ctl).unwrap();
+            let mut rays = rays;
+            if report.split {
+                rays = rays
+                    .into_iter()
+                    .flat_map(|l| {
+                        [
+                            ExternalLaunch { mode: Mode::O, ..l },
+                            ExternalLaunch { mode: Mode::X, ..l },
+                        ]
+                    })
+                    .collect();
+            }
+            let (legs, backend, timing) = w.trace(&air, &s, &rays, &ctl).unwrap();
+            eprintln!("{name} cold {timing:?}");
+            if accelerated {
+                assert_eq!(w.protocol, 2);
+                assert!(w.multi);
+                assert!(timing.local_points > 0);
+                assert_eq!(timing.requests, 0);
+                let next: Vec<_> = rays
+                    .iter()
+                    .zip(&legs)
+                    .filter(|(_, l)| l.stop == Stop::Ground)
+                    .map(|(&shot, leg)| reflected(shot, leg).unwrap())
+                    .collect();
+                assert_eq!(timing.legs, rays.len() + next.len());
+                let (continued, _, reuse) = w.trace(&air, &s, &next, &ctl).unwrap();
+                assert_eq!(continued.len(), next.len());
+                assert_eq!(reuse.batches, 0);
+                assert_eq!(reuse.reused, next.len());
+                let (_, _, warm) = w.trace(&air, &s, &rays, &ctl).unwrap();
+                eprintln!("{name} warm {warm:?}");
+                let different = Settings {
+                    mhz: 8.,
+                    ..s.clone()
+                };
+                let (_, _, changed) = w.trace(&air, &different, &next, &ctl).unwrap();
+                assert_eq!(changed.reused, 0);
+
+                // Same SDK and entry, forced down the single-leg host-sampling
+                // path. Compare both hops at the same carrier and model epoch.
+                let before = Instant::now();
+                let (mut baseline, _) = Worker::open(&r, &ctl).unwrap();
+                baseline.protocol = 1;
+                baseline.multi = false;
+                baseline.shared.clear();
+                baseline
+                    .prepare(&air, &ctl, geometry, "cpu", time.timestamp(), hops)
+                    .unwrap();
+                eprintln!("{name} protocol 1 setup {:?}", before.elapsed());
+                let mut expected = rays.clone();
+                for pass in ["cold", "warm"] {
+                    let mut total = Performance::default();
+                    for observed in [&legs, &continued] {
+                        let (actual, _, stats) = baseline.trace(&air, &s, &expected, &ctl).unwrap();
+                        total.add(&stats);
+                        assert_eq!(observed.len(), actual.len());
+                        let mut error: f64 = 0.;
+                        for (a, b) in actual.iter().zip(observed) {
+                            assert_eq!(a.stop, b.stop);
+                            error = error.max((a.end - b.end).norm());
+                        }
+                        eprintln!("{name} maximum endpoint difference {error:.6} km");
+                        if !report.split {
+                            assert!(error < 0.001);
+                        }
+                        expected = expected
+                            .iter()
+                            .zip(&actual)
+                            .filter(|(_, leg)| leg.stop == Stop::Ground)
+                            .map(|(&shot, leg)| reflected(shot, leg).unwrap())
+                            .collect();
+                    }
+                    expected.clone_from(&rays);
+                    assert!(total.requests > 0);
+                    eprintln!("{name} protocol 1 {pass} {total:?}");
+                }
+            }
             assert_eq!(backend, "cpu");
             let stops: Vec<_> = legs.iter().map(|l| l.stop).collect();
             eprintln!("{name} {stops:?}");

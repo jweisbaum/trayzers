@@ -48,14 +48,15 @@ pub fn used() -> Option<u64> {
 }
 
 /// Every file under `dir` with its size and when it was last changed.
-fn files(dir: &Path, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+fn files(dir: &Path, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>, background: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
+        if background { crate::priority::wait(); }
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
-            files(&e.path(), out);
+            files(&e.path(), out, background);
         } else if meta.is_file() {
             let at = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
             out.push((e.path(), meta.len(), at));
@@ -67,11 +68,14 @@ fn files(dir: &Path, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
 /// ago. Returns the bytes left.
 pub fn trim(root: &Path, limit: u64) -> u64 {
     let mut all = Vec::new();
-    files(root, &mut all);
+    // A user-requested clear runs synchronously on the UI thread.
+    let background = limit > 0;
+    files(root, &mut all, background);
     let mut total: u64 = all.iter().map(|f| f.1).sum();
     if total > limit {
         all.sort_by_key(|f| f.2);
         for (path, size, _) in all {
+            if background { crate::priority::wait(); }
             if total <= limit {
                 break;
             }
@@ -91,6 +95,7 @@ pub fn check(done: impl Fn() + Send + 'static) {
         return;
     }
     std::thread::spawn(move || {
+        crate::priority::wait();
         let activity = crate::job_log::Job::start("Cache maintenance");
         let limit = limit();
         let used = trim(&root, limit);

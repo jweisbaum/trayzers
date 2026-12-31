@@ -1146,7 +1146,7 @@ impl NoiseFetch {
         &self,
         id: &str,
         label: String,
-        job: impl FnOnce() -> Result<Fetched, String> + Send + 'static,
+        job: impl Fn() -> Result<Fetched, String> + Send + 'static,
         on_done: impl Fn() + Send + 'static,
     ) {
         {
@@ -1161,7 +1161,7 @@ impl NoiseFetch {
         std::thread::Builder::new()
             .name("noise lookup".into())
             .spawn(move || {
-                let result = crate::job_log::run(label, job);
+                let result = crate::priority::run(label, job);
                 if let Err(e) = &result {
                     log::warn!("noise: {e}");
                 }

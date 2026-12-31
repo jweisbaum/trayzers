@@ -1,7 +1,7 @@
 //! Keep large plots out of the history index. Only the expanded row is decoded.
-use crate::i18n::tr;
 use super::super::{ColorBy, Layer, LayerId, Ray, State};
 use super::*;
+use crate::i18n::tr;
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use std::{
     fs,
@@ -22,14 +22,17 @@ pub(super) enum Saved {
         peak_cross_km: Option<f64>,
         rays: Vec<Ray>,
         report: Option<ranges::Report>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        additional: Vec<Layer>,
     },
 }
 
 impl Saved {
     pub(super) fn slice(state: &mut State) -> Option<Self> {
-        let mut run = state.runs.pop()?;
+        let run = state.runs.pop()?;
         let section = run.section;
-        let layer = run.layers.pop()?;
+        let mut layers = run.layers.into_iter();
+        let layer = layers.next()?;
         Some(Self::Slice {
             center: [section.center.lat, section.center.lon],
             az_deg: section.az_deg,
@@ -40,6 +43,7 @@ impl Saved {
             peak_km: layer.peak_km,
             peak_cross_km: layer.peak_cross_km,
             report: layer.report,
+            additional: layers.collect(),
         })
     }
 
@@ -62,13 +66,14 @@ impl Saved {
                 peak_cross_km,
                 rays,
                 report,
+                additional,
             } => {
                 if max_km <= 0.
                     || report
                         .as_ref()
                         .is_some_and(|r| r.best_index >= r.samples.len())
                 {
-                    return Err("Invalid saved slice.".into());
+                    return Err("Invalid saved raytrace.".into());
                 }
                 let section = Section {
                     center: LatLon::new(center[0], center[1]),
@@ -77,11 +82,17 @@ impl Saved {
                 };
                 let layer = Layer {
                     utc: None,
-                    id: LayerId { run: 1, method },
+                    id: LayerId {
+                        projected: false,
+                        run: 1,
+                        method,
+                        carrier_hz: None,
+                    },
                     name,
                     color: egui::Color32::from_rgba_premultiplied(
                         color[0], color[1], color[2], color[3],
                     ),
+                    domain: Default::default(),
                     rays,
                     peak_km,
                     peak_cross_km,
@@ -90,8 +101,16 @@ impl Saved {
                     details: String::new(),
                     report,
                 };
+                if additional.iter().any(|l| {
+                    l.report
+                        .as_ref()
+                        .is_some_and(|r| r.best_index >= r.samples.len())
+                }) {
+                    return Err("Invalid saved raytrace.".into());
+                }
                 Ok(Preview::Slice(Box::new(SlicePreview {
-                    layer,
+                    layers: std::iter::once(layer).chain(additional).collect(),
+                    selected: 0,
                     section,
                     transform: Default::default(),
                     colors: Default::default(),
@@ -99,6 +118,14 @@ impl Saved {
             }
         }
     }
+}
+
+fn result_file(name: &str) -> bool {
+    name.starts_with("result_")
+        && name.ends_with(".json.gz")
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
 }
 
 impl Step {
@@ -122,12 +149,7 @@ impl Step {
             let file = self.file.as_deref().ok_or(
                 "This result has no saved plot. Earlier versions recorded summaries only.",
             )?;
-            if !file.starts_with("result_")
-                || !file.ends_with(".json.gz")
-                || !file
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
-            {
+            if !result_file(file) {
                 return Err("Invalid result file name.".into());
             }
             bytes = fs::read(dir.ok_or("Result folder unavailable.")?.join(file))
@@ -140,6 +162,46 @@ impl Step {
 }
 
 impl Book {
+    pub(super) fn delete_plan(&mut self, index: usize) -> Result<(), String> {
+        let plan = self.plans.remove(index);
+        if let Err(err) = self.save() {
+            self.plans.insert(index, plan);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub(super) fn delete_result(&mut self, index: usize) -> Result<Option<String>, String> {
+        let record = self.history.remove(index);
+        if let Err(err) = self.save() {
+            self.history.insert(index, record);
+            return Err(err);
+        }
+        // Only retire plots after the index is durable. Keep files referenced
+        // by another record, including copies from older benchmark folders.
+        let Some(dir) = self.output_dir() else {
+            return Ok(None);
+        };
+        let retained: std::collections::HashSet<_> = self
+            .history
+            .iter()
+            .flat_map(|r| &r.steps)
+            .filter_map(|s| s.file.as_deref())
+            .collect();
+        let mut errors = Vec::new();
+        for name in record.steps.iter().filter_map(|s| s.file.as_deref()) {
+            if !result_file(name) || retained.contains(name) {
+                continue;
+            }
+            if let Err(e) = fs::remove_file(dir.join(name)) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    errors.push(format!("Could not delete plot {name}. {e}"));
+                }
+            }
+        }
+        Ok((!errors.is_empty()).then(|| errors.join("\n")))
+    }
+
     pub(super) fn output_dir(&self) -> Option<PathBuf> {
         self.path
             .as_ref()?
@@ -222,7 +284,8 @@ impl Viewer {
 }
 
 struct SlicePreview {
-    layer: Layer,
+    layers: Vec<Layer>,
+    selected: usize,
     section: Section,
     transform: crate::slice::SliceTransform,
     colors: ColorBy,
@@ -230,8 +293,21 @@ struct SlicePreview {
 
 impl SlicePreview {
     fn show(&mut self, ui: &mut Ui) {
-        if let Some(report) = &self.layer.report {
-            ui.strong(crate::i18n::msg("Best path at {0} MHz", &[&report.best().mhz]));
+        if self.layers.len() > 1 {
+            egui::ComboBox::from_label(tr("Frequency"))
+                .selected_text(&self.layers[self.selected].name)
+                .show_ui(ui, |ui| {
+                    for (index, layer) in self.layers.iter().enumerate() {
+                        ui.selectable_value(&mut self.selected, index, &layer.name);
+                    }
+                });
+        }
+        let layer = &self.layers[self.selected];
+        if let Some(report) = &layer.report {
+            ui.strong(crate::i18n::msg(
+                "Best path at {0} MHz",
+                &[&report.best().mhz],
+            ));
             egui::ScrollArea::both()
                 .id_salt("frequencies")
                 .max_height(185.)
@@ -279,14 +355,20 @@ impl SlicePreview {
                         ui.selectable_value(&mut self.colors, c, tr(c.label()));
                     }
                 });
-            ui.label(crate::i18n::msg("{0} km · {1}° bearing", &[&format_args!("{:.1}", self.section.max_km), &format_args!("{:.1}", self.section.az_deg)]));
+            ui.label(crate::i18n::msg(
+                "{0} km · {1}° bearing",
+                &[
+                    &format_args!("{:.1}", self.section.max_km),
+                    &format_args!("{:.1}", self.section.az_deg),
+                ],
+            ));
         });
         let size = egui::vec2(
             ui.available_width(),
             (ui.available_width() * 0.5).clamp(300., 475.),
         );
         let (area, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-        let traces = [&self.layer];
+        let traces = [layer];
         let half = crate::slice::cross_track_extent(&traces);
         if let Some(at) = response.hover_pos() {
             let zoom = ui.input_mut(|i| {
@@ -316,6 +398,7 @@ impl SlicePreview {
             None,
             None,
             self.transform,
+            None,
         );
         hover.show(response);
         self.transform.controls(ui, area, false, half);

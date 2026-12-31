@@ -525,7 +525,7 @@ pub(crate) fn quiet_absorption_db(
 }
 
 /// Receiver noise environment (ITU-R P.372 man-made noise categories).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NoiseEnv {
     QuietRural,
     Rural,

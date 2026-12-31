@@ -559,7 +559,7 @@ fn geographic_nequick_map_runs_once_per_distinct_frequency() {
     );
 }
 
-fn wam_snapshot() -> Arc<crate::wamipe::Density> {
+pub(super) fn wam_snapshot() -> Arc<crate::wamipe::Density> {
     let time = chrono::Utc
         .with_ymd_and_hms(2026, 12, 21, 16, 0, 0)
         .unwrap();
@@ -630,20 +630,32 @@ fn best_frequency_fan_matches_independent_fixed_runs_at_each_cell() {
     cfg.options.ranges.start_mhz = 7.;
     cfg.options.ranges.stop_mhz = 14.;
     cfg.options.ranges.step_mhz = 7.;
+    cfg.options.plan = crate::raytraces::FrequencyPlan::Range;
     let grid = cfg.grid(32.).unwrap();
     assert_eq!((grid.bearings, grid.columns, grid.ranges), (24, 8, 12));
     let sweep = wam_map(&density, cfg.clone());
     let best = &sweep.methods[0].1;
-    assert_layers(best, true, true);
+    assert_layers(&best[..31], true, true);
+    assert_eq!(best.len(), 31 + 2 * 23);
+    sweep.validate_result().unwrap();
     let fixed = [7., 14.].map(|mhz| {
         let mut single = cfg.clone();
         single.sweep = Sweep::Off;
+        single.options.plan = crate::raytraces::FrequencyPlan::Single;
         single.options.mhz = mhz;
         assert!(!single.best_frequency());
         wam_map(&density, single)
     });
     for map in &fixed {
         assert_layers(&map.methods[0].1, false, true);
+        let hz = (map.settings.options.mhz * 1e6) as u32;
+        for expected in &map.methods[0].1 {
+            let r = best.iter().find(|r| r.metric == expected.metric && r.carrier_hz == Some(hz)).unwrap();
+            assert_eq!(r.categories, expected.categories);
+            for (&a, &b) in r.values.iter().zip(&expected.values) {
+                assert!((a.is_nan() && b.is_nan()) || (a-b).abs() < 1e-4, "{hz} {:?}: {a}, {b}", r.metric);
+            }
+        }
     }
     let mut overlap = 0;
     let mut winners = [0; 2];
@@ -934,6 +946,9 @@ impl State {
         Self::test_map_paths(Geometry::Volume)
     }
     pub(crate) fn test_map_paths(geometry: Geometry) -> Self {
+        Self::test_paths_with_method(geometry, Method::C)
+    }
+    pub(crate) fn test_paths_with_method(geometry: Geometry, method: Method) -> Self {
         let density = wam_snapshot();
         let mut cfg = Settings {
             geometry,
@@ -945,14 +960,14 @@ impl State {
             adaptive_launches: true,
             ..Default::default()
         };
-        cfg.options.method = Method::C;
+        cfg.options.method = method;
+        cfg.options = cfg.options.jobs().remove(0);
         cfg.options.step_deg = 10.;
         cfg.options.min_deg = 5.;
         cfg.options.max_deg = 85.;
         cfg.options.max_hops = 2;
-        cfg.options.ranges.start_mhz = 7.;
-        cfg.options.ranges.stop_mhz = 14.;
-        cfg.options.ranges.step_mhz = 7.;
+        // As in the editor, list mode leaves the independent range inputs untouched.
+        cfg.options.plan = crate::raytraces::FrequencyPlan::List(vec![7_000_000, 14_000_000]);
         let mut s = State::default();
         s.install(wam_map(&density, cfg), density.valid);
         s

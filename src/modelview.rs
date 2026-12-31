@@ -206,7 +206,7 @@ pub struct ModelSettings {
 
 /// A layer row of the slice: D, E, or F (drawn split into F1 and F2 where
 /// the source gives an F1 and the sun is up, one F layer otherwise).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SliceLayer {
     D,
     E,
@@ -250,7 +250,7 @@ impl SliceLayer {
 }
 
 /// Where a slice layer band comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LayerSource {
     /// A saved ionosphere model config, by its id.
     /// Its layer with the model's thickness, or its peak height only.
@@ -817,6 +817,7 @@ impl CoverageGrid {
         circuit_of: &(dyn Fn(f64, f64) -> predict::Circuit + Sync),
         edge_km: f64,
         wanted: &[(Overlay, String)],
+        interrupted: &(dyn Fn() -> bool + Sync),
     ) -> Vec<Self> {
         if wanted.is_empty() {
             return Vec::new();
@@ -824,9 +825,10 @@ impl CoverageGrid {
         let env = data.env(when);
         let (n_az, n_r) = (Self::N_AZ, Self::N_R);
         let luf_freqs = s.freqs(12);
-        let cells: Vec<Vec<f32>> = (0..n_az * n_r)
+        let cells: Option<Vec<Vec<f32>>> = (0..n_az * n_r)
             .into_par_iter()
             .map(|k| {
+                if interrupted() { return None; }
                 let (i, j) = (k / n_r, k % n_r);
                 let az = (i as f64 + 0.5) * 360.0 / n_az as f64;
                 let d = (j as f64 + 0.5) / n_r as f64 * edge_km;
@@ -836,7 +838,7 @@ impl CoverageGrid {
                     .iter()
                     .any(|(o, _)| *o != Overlay::Luf)
                     .then(|| predict::evaluate(&c, &env, &prep, s.f_mhz));
-                wanted
+                Some(wanted
                     .iter()
                     .map(|(o, _)| match (o, &p) {
                         (Overlay::Luf, _) => predict::luf_mhz(&c, &env, &prep, &luf_freqs)
@@ -850,9 +852,10 @@ impl CoverageGrid {
                         (o, Some(p)) => overlay_value(*o, p),
                         _ => f32::NAN,
                     })
-                    .collect()
+                    .collect())
             })
             .collect();
+        let Some(cells) = cells else { return Vec::new() };
         wanted
             .iter()
             .enumerate()

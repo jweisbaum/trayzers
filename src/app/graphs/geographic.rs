@@ -33,6 +33,7 @@ pub fn offer(map: MapPaths, previous: &[Offer]) -> Option<Offer> {
         records.len(),
         stamp(map.utc)
     );
+    let name = crate::raytraces::named(&map.name, name);
     let route = format!("geographic/{:.7}/{:.7}", map.center.lat, map.center.lon);
     let schema = ray_schema(
         map.volume,
@@ -140,6 +141,7 @@ pub fn load(map: &MapPaths, mut meta: Meta, o: &Options) -> Result<Arc<Sample>, 
     let mut rays = vec![];
     let mut max_km = map.radius_deg.to_radians() * EARTH;
     for (j, r) in records.iter().enumerate() {
+        if crate::priority::active() { return Err("Graph interrupted.".into()); }
         if !included(r) {
             continue;
         }
@@ -175,6 +177,7 @@ pub fn load(map: &MapPaths, mut meta: Meta, o: &Options) -> Result<Arc<Sample>, 
             String::new()
         };
         rays.push(Ray {
+            ionosphere: None,
             points: pts,
             mode: r.mode,
             metrics: m,

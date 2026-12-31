@@ -12,19 +12,19 @@ use std::sync::Arc;
 const RASTERS: &str = "Raster layers";
 const SLICE: &str = "Slice layers";
 const SETTINGS: &str = "Settings";
-const MAP: &str = "Map Layers";
+const MAP: &str = "Map Panel";
 const MAP_GROUPS: &[&str] = &[
+    "Views",
+    RASTERS,
+    "Rays",
     "Location search",
     "Grids",
-    "Views",
     "Map",
     "Terrain analysis",
     "Sun",
     "Geomagnetic (WMM2025)",
     "Propagation",
     "Realtime propagation",
-    RASTERS,
-    "Rays",
 ];
 
 #[derive(Clone, PartialEq, Debug)]
@@ -53,16 +53,14 @@ impl Target {
             || match name {
                 MAP => MAP_GROUPS.contains(&group) || group == "Raster Algebra",
                 RASTERS => group == "Raster Algebra",
-                "Slice" => group == SLICE,
-                "Time" => group == "Clocks to show",
+                "Slice Panel" => group == SLICE,
                 _ => false,
             }
     }
 }
 
 const CONTROLS: &[(&str, &[&str])] = &[
-    ("Time", &["Clocks to show"]),
-    ("Clocks to show", &["UTC"]),
+    ("Time Panel", &["Show time panel", "UTC"]),
     (
         "Stations",
         &["Station A", "Station B", "Swap stations", "Swap TX/RX"],
@@ -81,7 +79,7 @@ const CONTROLS: &[(&str, &[&str])] = &[
     ("Views", &["Interactive view", "Location view"]),
     (
         "Map",
-        &["Land / sea mask", "Saved locations", "OpenStreetMap tiles"],
+        &["Country outlines", "Land / sea mask", "Saved locations", "OpenStreetMap tiles"],
     ),
     (
         "Terrain analysis",
@@ -148,20 +146,20 @@ const CONTROLS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Slice",
+        "Slice Panel",
         &[
-            "Show slice view",
+            "Show slice panel",
             "Path",
             "Earth",
             "Height range",
-            "2D Raytracing",
+            "Only show arrivals",
             SLICE,
         ],
     ),
     (
-        "Timeseries",
+        "Timeseries Panel",
         &[
-            "Show space weather timeseries view",
+            "Show timeseries panel",
             "GOES X-ray flux",
             "GOES proton flux",
             "Kp: 3-hour bars, Hp30 nowcast, estimated 1-min Kp",
@@ -174,13 +172,13 @@ const CONTROLS: &[(&str, &[&str])] = &[
             "R5: 5-day mean sunspot number",
         ],
     ),
+    ("Library", &["Python Raytracers"]),
     (
         SETTINGS,
         &[
             "Language",
             "Station A at startup",
             "Compute Backend",
-            "Python raytracers",
             "Download cache",
             "Cache size limit",
             "Delete cache",
@@ -208,24 +206,26 @@ fn controls() -> Vec<Item<Target>> {
         ));
     };
     for &section in [
-        "Time",
+        "Time Panel",
         "Stations",
         MAP,
-        "3D Raytracing",
-        "Slice",
-        "Timeseries",
+        "Raytracing",
+        "Slice Panel",
+        "Timeseries Panel",
         SETTINGS,
     ]
     .iter()
     .chain(MAP_GROUPS)
     {
         let hint = match section {
-            "3D Raytracing" => "raytrace ray tracer coverage map",
+            "Raytracing" => "raytrace ray tracer coverage map fan homing slice frequency 2D 2.5D 3D",
             SETTINGS => "preferences global version",
             "Location search" => "city country coordinates place",
+            MAP => "map layers",
             RASTERS => "raster map dataset",
             "Rays" => "raytrace ray tracer map paths 2D 2.5D 3D color rays by",
-            "Timeseries" => "space weather charts",
+            "Timeseries Panel" => "space weather charts",
+            "Time Panel" => "clocks to show time zone timezone",
             _ => "",
         };
         add(section, section, hint);
@@ -243,19 +243,17 @@ fn controls() -> Vec<Item<Target>> {
                     "Display" => "contours isolines gradient magnitude vector vertical derivative",
                     "Gradient" => "colors colours palette",
                     "Transparency" => "opacity",
-                    "2D Raytracing" => "raytrace ray tracer",
                     "Reverse Beacon Network" => "RBN",
                     "OpenStreetMap tiles" => "OSM",
                     "Colour by" => "color gain terrain elevation angle threshold",
                     "Height range" => "flat curved earth",
-                    "Clocks to show" => "time zone timezone",
                     _ => "",
                 },
             );
         }
     }
     for kind in crate::clocks::Kind::ALL {
-        add("Clocks to show", kind.label(), kind.short());
+        add("Time Panel", kind.label(), &format!("clocks {} {}", crate::i18n::logical("Clocks to show"), kind.short()));
     }
     for op in Operation::ALL {
         rows.push(
@@ -327,10 +325,12 @@ impl TrayzersApp {
     pub(super) fn find_shortcut(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
         if shortcut(ctx) {
+            self.expanded = None;
             egui::Popup::close_all(ctx);
             self.find.focus = true;
         }
         if self.library.open
+            || self.benchmark.open
             || self.graphs.open
             || self.job_log.open
             || self.settings_open
@@ -360,11 +360,16 @@ impl TrayzersApp {
                 other => other,
             };
             self.settings_open = target.section() == SETTINGS;
+            self.benchmark.open = false;
             self.graphs.open = false;
             self.job_log.open = false;
             self.live_verify.open = false;
-            self.library.open = false;
-            if !self.settings_open {
+            self.library.open = target.section() == "Library";
+            if self.library.open {
+                self.library.tab = crate::library::Tab::Python;
+            } else if target.section() == "Raytracing" {
+                self.right_panel_open = true;
+            } else if !self.settings_open {
                 self.panel_open = true;
             }
             navigate(ui.ctx(), target);
@@ -539,7 +544,7 @@ impl Bar {
                             .min_size(egui::vec2(ui.available_width(), height))
                             .truncate();
                         if row.label != section {
-                            button = button.right_text(egui::RichText::new(section).size(11.));
+                            button = button.right_text(egui::RichText::new(section).size(crate::MIN_FONT_PT));
                         }
                         let response = ui.add(button);
                         if response.clicked() {
@@ -649,7 +654,7 @@ fn highlight(response: &Response, mut jump: Jump) {
     );
 }
 
-pub(super) trait Reveal {
+pub(crate) trait Reveal {
     fn reveal(self, name: &str) -> Self;
 }
 impl Reveal for Response {
@@ -673,6 +678,11 @@ pub(super) fn group_header(name: &'static str, top: bool) -> egui::CollapsingHea
     egui::CollapsingHeader::new(title).id_salt(name)
 }
 
+pub(super) fn revealing_arrivals(ctx: &Context) -> bool {
+    current(ctx).is_some_and(|j| j.visible.is_none() &&
+        matches!(j.target.as_ref(), Target::Control("Slice Panel", "Only show arrivals")))
+}
+
 pub(super) fn slice_group(
     ui: &mut Ui,
     has_b: bool,
@@ -680,17 +690,17 @@ pub(super) fn slice_group(
     body: impl FnOnce(&mut Ui),
 ) {
     if has_b {
-        group(ui, "Slice", true, default_open, body);
+        group(ui, "Slice Panel", true, default_open, body);
         return;
     }
     // Keep the user's expansion state for when a station is selected again.
-    let header = group_header("Slice", true)
+    let header = group_header("Slice Panel", true)
         .id_salt("slice_without_station_b")
         .enabled(false)
         .show(ui, |_| {})
         .header_response
         .on_disabled_hover_text(tr("Station B is not set"));
-    if let Some(jump) = current(ui.ctx()).filter(|j| j.target.inside("Slice")) {
+    if let Some(jump) = current(ui.ctx()).filter(|j| j.target.inside("Slice Panel")) {
         highlight(&header, jump);
     }
 }
@@ -932,18 +942,18 @@ mod tests {
             frame(&ctx, events, |ui| {
                 slice_group(ui, has_b, true, |ui| {
                     assert!(has_b);
-                    ui.label("Show slice view");
+                    ui.label("Show slice panel");
                 });
             })
         };
         let settings = |has_b| {
             draw(has_b, vec![])
                 .iter()
-                .any(|(s, _)| s == "Show slice view")
+                .any(|(s, _)| s == "Show slice panel")
         };
         let header = draw(false, vec![])
             .into_iter()
-            .find(|(s, _)| s == "Slice")
+            .find(|(s, _)| s == "Slice Panel")
             .unwrap()
             .1;
         draw(false, click(header, true));

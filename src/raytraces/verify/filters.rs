@@ -1,4 +1,5 @@
 //! Link filters shared by verification setup and completed results.
+use crate::units::WithUnit;
 use super::data::Point;
 use crate::{
     geo::{maidenhead, LatLon},
@@ -229,7 +230,7 @@ impl Endpoint {
                     ui.add(
                         egui::DragValue::new(&mut self.km)
                             .range(1..=20020)
-                            .suffix(" km"),
+                            .with_unit(" km"),
                     );
                 }
             });
@@ -328,7 +329,7 @@ impl LengthEditor {
                     egui::DragValue::new(km)
                         .range(0..=20020)
                         .speed(5.)
-                        .suffix(" km"),
+                        .with_unit(" km"),
                 )
                 .changed()
             };

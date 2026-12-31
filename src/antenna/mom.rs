@@ -630,7 +630,7 @@ fn pair_moments(test: &Segment, src: &SrcGeom, k: f64, q: &Quad) -> [Complex64; 
 }
 
 /// Fill the Galerkin impedance matrix, rows in parallel.
-fn fill_matrix(mesh: &Mesh, f_hz: f64, ground: bool) -> Vec<Vec<Complex64>> {
+fn fill_matrix(mesh: &Mesh, f_hz: f64, ground: bool, stop: fn() -> bool) -> Result<Vec<Vec<Complex64>>, String> {
     let omega = 2.0 * PI * f_hz;
     let k = omega / C0_M_S;
     let j_omega_mu = Complex64::new(0.0, omega * MU0);
@@ -647,6 +647,7 @@ fn fill_matrix(mesh: &Mesh, f_hz: f64, ground: bool) -> Vec<Vec<Complex64>> {
     (0..n)
         .into_par_iter()
         .map(|m| {
+            if stop() { return Err("Antenna solve interrupted.".into()); }
             let mut row = vec![Complex64::new(0.0, 0.0); n];
             for p in &mesh.bases[m] {
                 let ts = &mesh.segments[p.seg];
@@ -680,7 +681,7 @@ fn fill_matrix(mesh: &Mesh, f_hz: f64, ground: bool) -> Vec<Vec<Complex64>> {
                     }
                 }
             }
-            row
+            Ok(row)
         })
         .collect()
 }
@@ -693,7 +694,7 @@ const LU_PANEL: usize = 32;
 /// Solve `a x = b` by blocked LU decomposition with partial pivoting; `a` is
 /// consumed. L (unit diagonal) and U are stored in place, with the row
 /// permutation applied to `b` as it is found.
-fn lu_solve(mut a: Vec<Vec<Complex64>>, mut b: Vec<Complex64>) -> Result<Vec<Complex64>, String> {
+fn lu_solve(mut a: Vec<Vec<Complex64>>, mut b: Vec<Complex64>, stop: fn() -> bool) -> Result<Vec<Complex64>, String> {
     let n = b.len();
     if a.len() != n || a.iter().any(|r| r.len() != n) {
         return Err("the linear system is not square".into());
@@ -707,6 +708,7 @@ fn lu_solve(mut a: Vec<Vec<Complex64>>, mut b: Vec<Complex64>) -> Result<Vec<Com
     }
     let mut k0 = 0;
     while k0 < n {
+        if stop() { return Err("Antenna solve interrupted.".into()); }
         let k1 = (k0 + LU_PANEL).min(n);
         // Factor the panel columns k0..k1, updating only the panel itself.
         for k in k0..k1 {
@@ -863,6 +865,7 @@ fn solve_currents(
     mesh: &Mesh,
     mut a: Vec<Vec<Complex64>>,
     notes: &mut Vec<String>,
+    stop: fn() -> bool,
 ) -> Result<Currents, String> {
     let n = mesh.bases.len();
     let f_hz = model.freq_hz();
@@ -1040,7 +1043,7 @@ fn solve_currents(
         ));
     }
 
-    let i = lu_solve(a, rhs)?;
+    let i = lu_solve(a, rhs, stop)?;
 
     // Power and impedance per source.
     let gap_current = |port: &Port| -> Complex64 { port.iter().map(|&(m, sm)| i[m] * sm).sum() };
@@ -1088,8 +1091,8 @@ pub fn feed_impedance(model: &AntennaModel) -> Result<Complex64, String> {
     model.validate()?;
     let mesh = Mesh::build(model)?;
     let mut notes = Vec::new();
-    let matrix = fill_matrix(&mesh, model.freq_hz(), model.ground.has_ground());
-    let currents = solve_currents(model, &mesh, matrix, &mut notes)?;
+    let matrix = fill_matrix(&mesh, model.freq_hz(), model.ground.has_ground(), || false)?;
+    let currents = solve_currents(model, &mesh, matrix, &mut notes, || false)?;
     currents
         .impedances
         .first()
@@ -1099,13 +1102,18 @@ pub fn feed_impedance(model: &AntennaModel) -> Result<Complex64, String> {
 
 /// Solve `model` for its currents and far field.
 pub fn solve(model: &AntennaModel) -> Result<Solution, String> {
+    // A trace itself may need a fresh pattern at its operating frequency.
+    solve_with(model, || false)
+}
+
+pub(super) fn solve_with(model: &AntennaModel, stop: fn() -> bool) -> Result<Solution, String> {
     model.validate()?;
     let mesh = Mesh::build(model)?;
     let mut notes = mesh.notes.clone();
     let ground = model.ground.has_ground();
-    let matrix = fill_matrix(&mesh, model.freq_hz(), ground);
-    let currents = solve_currents(model, &mesh, matrix, &mut notes)?;
-    let (pattern, radiated_w) = far_field(model, &mesh, &currents.i, currents.input_power_w);
+    let matrix = fill_matrix(&mesh, model.freq_hz(), ground, stop)?;
+    let currents = solve_currents(model, &mesh, matrix, &mut notes, stop)?;
+    let (pattern, radiated_w) = far_field(model, &mesh, &currents.i, currents.input_power_w, stop)?;
     if let Ground::Real { eps_r, sigma } = model.ground {
         notes.push(format!(
             "Real ground (εr {eps_r}, σ {sigma} S/m) treated MININEC-style: currents computed over a perfect ground, soil applied to the far field through the Fresnel reflection coefficients; the efficiency includes that far-field ground reflection loss."
@@ -1143,7 +1151,7 @@ fn fresnel(eps_r: f64, sigma: f64, omega: f64, psi: f64) -> (Complex64, Complex6
 
 /// Gain pattern from the solved currents, and the radiated power (watts)
 /// obtained by integrating it.
-fn far_field(model: &AntennaModel, mesh: &Mesh, i: &[Complex64], p_in: f64) -> (Pattern, f64) {
+fn far_field(model: &AntennaModel, mesh: &Mesh, i: &[Complex64], p_in: f64, stop: fn() -> bool) -> Result<(Pattern, f64), String> {
     let ground = model.ground.has_ground();
     let el_min = if ground { 0 } else { -90 };
     let mut pat = Pattern::empty(model.freq_mhz, el_min);
@@ -1172,6 +1180,7 @@ fn far_field(model: &AntennaModel, mesh: &Mesh, i: &[Complex64], p_in: f64) -> (
     let rows: Vec<Vec<(f64, f64)>> = (0..n_el)
         .into_par_iter()
         .map(|ei| {
+            if stop() { return Err("Antenna solve interrupted.".to_owned()); }
             let el_deg = el_min + ei as i32;
             let el = (el_deg as f64).to_radians();
             let (sin_el, cos_el) = el.sin_cos();
@@ -1211,9 +1220,9 @@ fn far_field(model: &AntennaModel, mesh: &Mesh, i: &[Complex64], p_in: f64) -> (
                 };
                 row.push((e_t.norm_sqr() / (2.0 * ETA0), e_p.norm_sqr() / (2.0 * ETA0)));
             }
-            row
+            Ok(row)
         })
-        .collect();
+        .collect::<Result<_,_>>()?;
 
     let g_scale = 4.0 * PI / p_in;
     let d = PI / 180.0;
@@ -1230,7 +1239,7 @@ fn far_field(model: &AntennaModel, mesh: &Mesh, i: &[Complex64], p_in: f64) -> (
             p_rad += (ut + up) * cos_el * d * d * w_el;
         }
     }
-    (pat, p_rad)
+    Ok((pat, p_rad))
 }
 
 #[cfg(test)]
@@ -1334,13 +1343,13 @@ mod tests {
             .iter()
             .map(|row| row.iter().zip(&x).map(|(aij, xj)| aij * xj).sum())
             .collect();
-        let got = lu_solve(a.clone(), b).unwrap();
+        let got = lu_solve(a.clone(), b, || false).unwrap();
         for (g, w) in got.iter().zip(&x) {
             assert!((g - w).norm() < 1e-12, "got {got:?}, want {x:?}");
         }
         // A singular matrix is reported, not solved.
         let sing = vec![vec![Complex64::new(1.0, 0.0); 2]; 2];
-        assert!(lu_solve(sing, vec![Complex64::new(1.0, 0.0); 2]).is_err());
+        assert!(lu_solve(sing, vec![Complex64::new(1.0, 0.0); 2], || false).is_err());
     }
 
     #[test]
@@ -1369,7 +1378,7 @@ mod tests {
             .iter()
             .map(|row| row.iter().zip(&x).map(|(aij, xj)| aij * xj).sum())
             .collect();
-        let got = lu_solve(a, b).unwrap();
+        let got = lu_solve(a, b, || false).unwrap();
         let err = got
             .iter()
             .zip(&x)

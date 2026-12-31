@@ -12,7 +12,7 @@ use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 /// How long a window the panel shows, ending now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Window {
     H6,
     H24,
@@ -185,12 +185,12 @@ pub struct TimeAxis {
     pub utc_offset_s: i64,
 }
 
-pub const LEFT_MARGIN: f32 = 52.0;
-pub const RIGHT_MARGIN: f32 = 64.0;
-const TITLE_H: f32 = 16.0;
-const AXIS_H: f32 = 14.0;
+pub const LEFT_MARGIN: f32 = 68.0;
+pub const RIGHT_MARGIN: f32 = 80.0;
+const TITLE_H: f32 = 22.0;
+const AXIS_H: f32 = 21.0;
 /// Vertical room one axis label needs.
-const LABEL_H: f32 = 11.0;
+const LABEL_H: f32 = 19.0;
 
 impl TimeAxis {
     pub fn plot_x(&self, rect: &Rect, t: i64) -> f32 {
@@ -323,8 +323,8 @@ pub fn draw(
     hover: Option<Pos2>,
     bottom_axis_labels: bool,
 ) {
-    let small = FontId::proportional(10.5);
-    let tiny = FontId::proportional(9.5);
+    let small = FontId::proportional(crate::MIN_FONT_PT);
+    let tiny = FontId::proportional(crate::MIN_FONT_PT);
     let plot = Rect::from_min_max(
         Pos2::new(rect.left() + LEFT_MARGIN, rect.top() + TITLE_H),
         Pos2::new(

@@ -1,4 +1,5 @@
 //! Both the plot list and the source list use the builder's input contracts.
+use crate::units::WithUnit;
 use super::{data::Offer, schema::*, Definition, Source};
 use crate::i18n::tr;
 use egui::{Button, DragValue, ScrollArea, Ui};
@@ -136,7 +137,7 @@ impl Editor {
         let mut remove = None;
         let mut reference = None;
         for (i, s) in sources.iter().enumerate() {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 if ui
                     .small_button("×")
                     .on_hover_text("Remove source")
@@ -165,12 +166,11 @@ impl Editor {
                     }
                 }
                 if let Some(a) = all.iter().find(|a| s.key == a.meta.key) {
-                    ui.label(&a.meta.name);
+                    ui.add(egui::Label::new(&a.meta.name).truncate());
                 } else {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("Unavailable · {}", s.name),
-                    );
+                    let title = egui::RichText::new(format!("Unavailable · {}", s.name))
+                        .color(ui.visuals().warn_fg_color);
+                    ui.add(egui::Label::new(title).truncate());
                 }
             });
         }
@@ -214,13 +214,14 @@ impl Editor {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let mut count = 0;
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 for a in all.iter().filter(allowed) {
                     let hay = a.meta.name.to_lowercase();
                     if !query.split_whitespace().all(|q| hay.contains(q)) {
                         continue;
                     }
                     let mut checked = selected.iter().any(|b| b.meta.key == a.meta.key);
-                    let r = ui.checkbox(&mut checked, &a.meta.name);
+                    let r = ui.checkbox(&mut checked, &a.meta.name).on_hover_text(&a.meta.name);
                     if count == 0 && input.changed() {
                         r.scroll_to_me(Some(egui::Align::TOP))
                     }
@@ -364,7 +365,7 @@ fn geographic_controls(ui: &mut Ui, o: &mut Options) {
             DragValue::new(&mut o.bearing)
                 .range(0.0..=360.)
                 .speed(0.5)
-                .suffix("°"),
+                .with_unit("°"),
         );
         if !section {
             ui.label("Sector width");
@@ -372,7 +373,7 @@ fn geographic_controls(ui: &mut Ui, o: &mut Options) {
                 DragValue::new(&mut o.sector)
                     .range(0.0..=360.)
                     .speed(1.)
-                    .suffix("°"),
+                    .with_unit("°"),
             );
             if ui.button("All bearings").clicked() {
                 o.sector = 360.
@@ -391,14 +392,14 @@ fn geographic_controls(ui: &mut Ui, o: &mut Options) {
             DragValue::new(&mut o.elevations[0])
                 .range(0.0..=90.)
                 .speed(0.1)
-                .suffix("°"),
+                .with_unit("°"),
         );
         ui.label("to");
         ui.add(
             DragValue::new(&mut o.elevations[1])
                 .range(0.0..=90.)
                 .speed(0.1)
-                .suffix("°"),
+                .with_unit("°"),
         );
     });
 }
@@ -419,7 +420,7 @@ fn controls(ui: &mut Ui, o: &mut Options, site: [f64; 2], all: &[Offer]) {
         }
         if matches!(k, Map | Distribution | Errors) {
             ui.label("3D density altitude");
-            ui.add(DragValue::new(&mut o.alt).range(0..=2000).suffix(" km"));
+            ui.add(DragValue::new(&mut o.alt).range(0..=2000).with_unit(" km"));
         }
         if matches!(k, Distribution | Errors | Metrics) {
             ui.label("Histogram bins");
@@ -439,7 +440,7 @@ fn controls(ui: &mut Ui, o: &mut Options, site: [f64; 2], all: &[Offer]) {
                     DragValue::new(f)
                         .range(0.01..=60.)
                         .speed(0.1)
-                        .suffix(" MHz"),
+                        .with_unit(" MHz"),
                 );
             }
         }
@@ -458,7 +459,7 @@ fn controls(ui: &mut Ui, o: &mut Options, site: [f64; 2], all: &[Offer]) {
                     DragValue::new(f)
                         .range(0.01..=100.)
                         .speed(0.1)
-                        .suffix(" MHz"),
+                        .with_unit(" MHz"),
                 );
             }
         }
@@ -495,13 +496,13 @@ fn controls(ui: &mut Ui, o: &mut Options, site: [f64; 2], all: &[Offer]) {
                 DragValue::new(&mut o.site[0])
                     .range(-90.0..=90.0)
                     .speed(0.1)
-                    .suffix("° lat"),
+                    .with_unit("° lat"),
             );
             ui.add(
                 DragValue::new(&mut o.site[1])
                     .range(-180.0..=180.0)
                     .speed(0.1)
-                    .suffix("° lon"),
+                    .with_unit("° lon"),
             );
             if ui.button("Station A").clicked() {
                 o.site = site

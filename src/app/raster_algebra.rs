@@ -9,7 +9,7 @@ use crate::raster::{Gradient, Grid};
 use crate::realtime::{Colormap, LatLonGrid};
 use rayon::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Operation {
     Difference,
     Sum,
@@ -216,7 +216,7 @@ impl Operation {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Algebra {
     pub operation: Option<Operation>,
     pub pair: [Option<Raster>; 2],
@@ -256,7 +256,7 @@ impl Algebra {
         self.retain(valid);
     }
 
-    fn retain(&mut self, valid: impl Fn(&Raster) -> bool + Copy) {
+    pub(super) fn retain(&mut self, valid: impl Fn(&Raster) -> bool + Copy) {
         self.selected.retain(valid);
         for input in &mut self.pair {
             *input = input.filter(valid);
@@ -343,7 +343,7 @@ impl TrayzersApp {
                         remove = Some(index);
                     }
                     ui.vertical(|ui| {
-                        ui.add(egui::Label::new(r.label()).wrap());
+                        ui.add(egui::Label::new(r.label()).truncate());
                         if let Some(valid) = self.raster_valid_time(r) {
                             ui.small(crate::i18n::msg("Valid time  {0}", &[&valid]));
                         }

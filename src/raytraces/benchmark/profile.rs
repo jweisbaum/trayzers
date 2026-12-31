@@ -74,7 +74,7 @@ impl Phase {
             Self::Raytrace => "Tracing propagation paths",
             Self::Score => "Scoring receiver cells",
             Self::Layers => "Building result layers",
-            Self::Raster => "Creating map rasters",
+            Self::Raster => "Creating rasters",
         }
     }
 }
@@ -184,15 +184,16 @@ impl Profile {
             clock.lock().unwrap().python = Some(report)
         }
     }
-    pub fn python_batch(&self, gpu: bool, ms: f64, legs: usize) {
+    pub fn python_batch(&self, gpu: bool, timing: &super::super::python::Performance) {
         if let Some(clock) = &self.clock {
             let mut c = clock.lock().unwrap();
             c.usage.trace.cpu |= !gpu;
             c.usage.trace.gpu |= gpu;
             if let Some(report) = &mut c.python {
-                report.compute_ms += ms;
-                report.calls += 1;
-                report.legs += legs;
+                report.compute_ms += timing.compute_ms;
+                report.calls += timing.batches;
+                report.legs += timing.legs;
+                report.performance.add(timing);
             }
         }
     }

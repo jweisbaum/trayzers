@@ -2,7 +2,7 @@
 mod format;
 #[cfg(test)]
 mod tests;
-use super::{map, ui::method_name, LatLon, Run, RunMode, Section, State};
+use super::{map, LatLon, Run, RunMode, Section, State};
 use crate::i18n::{logical, msg, tr};
 use egui::Ui;
 pub(super) use format::{center, color, methods, SavedGeometry, SavedMethod, SavedRoute};
@@ -22,11 +22,11 @@ enum Key {
 impl Key {
     fn stem(self) -> String {
         match self {
-            Self::Slice(id) => format!("Trayzers-slice-{id}"),
-            Self::Map(id) => format!("Trayzers-map-{id}"),
+            Self::Slice(id) => format!("Trayzers-raytrace-{id}"),
+            Self::Map(id) => format!("Trayzers-raytrace-360deg-{id}"),
         }
     }
-    fn snapshot(self, slices: &State, maps: &map::State) -> Option<ResultData> {
+    fn snapshot(self, slices: &State, maps: &map::State, rays_only: bool) -> Option<ResultData> {
         match self {
             Self::Slice(id) => slices
                 .runs
@@ -35,7 +35,7 @@ impl Key {
                 .cloned()
                 .map(ResultData::Slice),
             Self::Map(id) => maps
-                .export_result(id)
+                .export_result(id, rays_only)
                 .map(|(r, time)| ResultData::Map(r, time)),
         }
     }
@@ -56,8 +56,17 @@ impl Key {
                 Some(View::Slice(run.section, run.from_b))
             }
             Self::Map(id) => {
-                let (center, radius, output) = maps.first_output(id)?;
-                Some(View::Map(center, radius, output))
+                if let Some((center, radius, output)) = maps.first_output(id) {
+                    return Some(View::Map(center, radius, output));
+                }
+                let mut paths = maps
+                    .graph_paths()
+                    .filter(|p| p.run == id && p.archive.legs().iter().any(|l| l.count >= 2));
+                let first = paths.next()?;
+                let ids = std::iter::once(first.id())
+                    .chain(paths.map(|p| p.id()))
+                    .collect();
+                Some(View::Rays(first.center, first.radius_deg, ids))
             }
         }
     }
@@ -66,6 +75,35 @@ impl Key {
 pub(crate) enum View {
     Slice(Section, bool),
     Map(LatLon, f64, map::Output),
+    Rays(LatLon, f64, Vec<map::paths::PathId>),
+}
+
+/// Optional Pytrazers point samples. Missing observations stay in place
+/// so densities and ECEF field vectors remain aligned with the vertices.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Samples {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ne_m3: Option<Vec<Option<f64>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field_t: Option<Vec<Option<[f64; 3]>>>,
+}
+
+impl Samples {
+    pub(super) fn data_bytes(&self) -> usize {
+        self.ne_m3.as_ref().map_or(0, |v| std::mem::size_of_val(v.as_slice()))
+            + self.field_t.as_ref().map_or(0, |v| std::mem::size_of_val(v.as_slice()))
+    }
+
+    pub(super) fn aligned(&self, count: usize) -> bool {
+        (self.ne_m3.is_some() || self.field_t.is_some())
+            && self.ne_m3.as_ref().is_none_or(|v| {
+                v.len() == count && v.iter().flatten().all(|&x| x.is_finite() && x >= 0.)
+            })
+            && self.field_t.as_ref().is_none_or(|v| {
+                v.len() == count && v.iter().flatten().flatten().all(|x| x.is_finite())
+            })
+    }
 }
 
 pub(super) fn valid_center(p: LatLon) -> bool {
@@ -73,6 +111,30 @@ pub(super) fn valid_center(p: LatLon) -> bool {
 }
 
 impl Run {
+    // Slice exports pre-dating numeric gains included the actual pattern
+    // readings in their labels. Only use the recorded precision.
+    fn restore_metrics(&mut self) {
+        use super::filters::Propagation;
+        for ray in self.layers.iter_mut().flat_map(|l| &mut l.rays) {
+            let m = &mut ray.metrics;
+            if m.propagation != Propagation::Unknown { continue; }
+            let gain = |role: &str| -> Option<f64> {
+                ray.label.split_once(role)?.1.split_once(" dBi")?.0
+                    .parse::<f64>().ok().filter(|v| v.is_finite())
+            };
+            m.takeoff_gain_dbi = m.takeoff_gain_dbi.or_else(|| gain("TX gain "));
+            m.arrival_gain_dbi = m.arrival_gain_dbi.or_else(|| gain("RX gain "));
+            m.off_circle.get_or_insert_with(|| ray.points.iter()
+                .any(|p| p.cross_km.abs() >= self.options.threshold_km()));
+            // Clipped and multi-leg slices may omit earlier turning points.
+            if m.hop == 1 && m.arrival_hop == Some(1)
+                && ray.points.last().is_some_and(|p| p.height_km.abs() <= 0.01) {
+                let apex = ray.points.iter().map(|p| p.height_km).fold(0., f64::max);
+                if apex > 0. { m.propagation = Propagation::from_span(1, (apex, apex)); }
+            }
+        }
+    }
+
     fn validate_result(&self) -> Result<(), String> {
         let s = self.section;
         if !valid_center(s.center)
@@ -84,16 +146,32 @@ impl Run {
             return Err("Invalid raytrace path or missing layers.".into());
         }
         let mut seen = HashSet::new();
+        let mut reports = std::collections::HashSet::new();
+        let samples = self.options.plan.samples(&self.options)?;
         for layer in &self.layers {
+            if layer.rays.iter().any(|r| {
+                r.ionosphere
+                    .as_ref()
+                    .is_some_and(|s| !s.aligned(r.points.len()))
+            }) {
+                return Err("Invalid ionosphere samples along the path.".into());
+            }
             if !self.options.methods().contains(&layer.id.method)
-                || !seen.insert(layer.id.method)
+                || !seen.insert((layer.id.method, layer.id.carrier_hz))
+                || self.options.plan.multiple() != layer.id.carrier_hz.is_some()
+                || layer.id.carrier_hz.is_some_and(|hz| {
+                    samples
+                        .binary_search_by(|m| m.total_cmp(&(f64::from(hz) / 1e6)))
+                        .is_err()
+                })
                 || self.from_b != layer.from_b
                 || layer.peak_km < 0.
                 || layer.peak_cross_km.is_some_and(|p| p < 0.)
             {
                 return Err("Invalid raytrace layer.".into());
             }
-            if (self.options.mode() == RunMode::Ranges) != layer.report.is_some()
+            if (self.options.mode() == RunMode::Ranges && reports.insert(layer.id.method))
+                != layer.report.is_some()
                 || layer
                     .report
                     .as_ref()
@@ -109,7 +187,7 @@ impl Run {
         let name = if self.options.ensemble {
             tr("Ensemble").to_owned()
         } else {
-            method_name(self.options.method)
+            self.options.result_method(self.options.method)
         };
         let mode = match self.options.mode() {
             RunMode::Fan => tr("Ray fan"),
@@ -119,12 +197,16 @@ impl Run {
         let s = self.section;
         let direction = if self.from_b { "B → A" } else { "A → B" };
         let geometry = if self.options.volume() { "3D" } else { "2D" };
-        let title = format!(
-            "{} #{}   ·   {geometry}   ·   {name}   ·   {mode}",
-            tr("Slice"),
-            self.id
-        );
-        let band = if self.options.mode() == RunMode::Ranges {
+        let label = super::run_label(tr("Raytrace"), self.id, false);
+        let title = self
+            .options
+            .named(format!("{label}   ·   {geometry}   ·   {name}   ·   {mode}"));
+        let band = if let super::FrequencyPlan::List(hz) = &self.options.plan {
+            hz.iter()
+                .map(|&h| (f64::from(h) / 1e6).to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else if self.options.mode() == RunMode::Ranges || self.options.plan.multiple() {
             format!(
                 "{}–{}",
                 self.options.ranges.start_mhz, self.options.ranges.stop_mhz
@@ -143,6 +225,7 @@ impl Run {
         );
         Row {
             key: Key::Slice(self.id),
+            has_rays: self.layers.iter().any(|l| !l.rays.is_empty()),
             title,
             detail,
         }
@@ -175,6 +258,7 @@ impl ResultData {
 
 struct Row {
     key: Key,
+    has_rays: bool,
     title: String,
     detail: String,
 }
@@ -184,17 +268,24 @@ fn rows(slices: &State, maps: &map::State) -> Vec<Row> {
         .runs
         .iter()
         .map(Run::row)
-        .chain(maps.result_rows().map(|(id, method, detail)| Row {
-            key: Key::Map(id),
-            title: format!("{} #{id}   ·   {method}", tr("Map")),
-            detail,
-        }))
+        .chain(
+            maps.result_rows()
+                .map(|(id, method, detail, has_rays)| Row {
+                    has_rays,
+                    key: Key::Map(id),
+                    title: maps.settings(id).named(format!(
+                        "{}   ·   {method}",
+                        super::run_label(tr("Raytrace"), id, true)
+                    )),
+                    detail,
+                }),
+        )
         .collect()
 }
 
 enum Task {
     Import(PathBuf),
-    Export(Key, PathBuf),
+    Export(Key, PathBuf, bool),
 }
 
 enum Completed {
@@ -215,6 +306,7 @@ struct Receipt {
 #[derive(Default)]
 pub struct Transfers {
     exporting: bool,
+    rays_only: bool,
     selected: HashSet<Key>,
     picker: Option<Picker>,
     queue: VecDeque<Task>,
@@ -229,8 +321,17 @@ impl Transfers {
         self.picker.is_some() || self.worker.is_some() || !self.queue.is_empty()
     }
 
-    // The utility bar lays out from right to left.
-    pub fn buttons(&mut self, ui: &mut Ui) {
+    /// Reserve space before the results scroll area, even with a long list of runs.
+    pub fn footer(&mut self, ui: &mut Ui) {
+        egui::Panel::bottom("raytrace_transfers")
+            .resizable(false)
+            .exact_size(ui.spacing().interact_size.y + 12.)
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.buttons(ui));
+            });
+    }
+
+    fn buttons(&mut self, ui: &mut Ui) {
         let enabled = !self.busy() && !self.exporting;
         if ui
             .add_enabled(enabled, egui::Button::new(tr("Export")))
@@ -238,6 +339,7 @@ impl Transfers {
             .clicked()
         {
             self.selected.clear();
+            self.rays_only = false;
             self.exporting = true;
         }
         if ui
@@ -262,6 +364,7 @@ impl Transfers {
     }
 
     fn choose_folder(&mut self, selected: Vec<Key>) {
+        let rays_only = self.rays_only;
         let folder = rfd::AsyncFileDialog::new()
             .set_title(logical("Export raytraces"))
             .pick_folder();
@@ -271,7 +374,7 @@ impl Transfers {
             };
             selected
                 .into_iter()
-                .map(|key| Task::Export(key, folder.path().to_owned()))
+                .map(|key| Task::Export(key, folder.path().to_owned(), rays_only))
                 .collect()
         }));
     }
@@ -324,7 +427,7 @@ impl Transfers {
             });
         }
         // Keep at most one additional result in memory, even for large batches.
-        if self.worker.is_none() {
+        if self.worker.is_none() && !crate::priority::active() {
             if let Some(task) = self.queue.pop_front() {
                 let (name, data) = match &task {
                     Task::Import(path) => (
@@ -334,7 +437,9 @@ impl Transfers {
                             .into_owned(),
                         None,
                     ),
-                    Task::Export(key, _) => (key.stem(), key.snapshot(slices, maps)),
+                    Task::Export(key, _, rays_only) => {
+                        (key.stem(), key.snapshot(slices, maps, *rays_only))
+                    }
                 };
                 let verb = if matches!(task, Task::Import(_)) {
                     "Import"
@@ -347,7 +452,7 @@ impl Transfers {
                     .spawn(move || {
                         crate::job_log::run(label, || match task {
                             Task::Import(path) => ResultData::read(&path).map(Completed::Import),
-                            Task::Export(key, dir) => data
+                            Task::Export(key, dir, _) => data
                                 .ok_or("Raytrace no longer available.")?
                                 .write(&dir, &key.stem())
                                 .map(Completed::Export),
@@ -404,7 +509,7 @@ impl Transfers {
                     for result in &self.results {
                         match result {
                             Ok(receipt) => {
-                                ui.horizontal_wrapped(|ui| {
+                                ui.horizontal(|ui| {
                                     if let Some(key) = receipt.imported {
                                         if ui
                                             .button(tr("Show"))
@@ -417,7 +522,7 @@ impl Transfers {
                                             ui.close();
                                         }
                                     }
-                                    ui.add(egui::Label::new(&receipt.name).wrap());
+                                    ui.add(egui::Label::new(&receipt.name).truncate());
                                 });
                             }
                             Err(message) => {
@@ -454,8 +559,6 @@ impl Transfers {
 
     fn export_ui(&mut self, ui: &mut Ui, slices: &State, maps: &map::State) {
         let rows = rows(slices, maps);
-        let keys: HashSet<_> = rows.iter().map(|r| r.key).collect();
-        self.selected.retain(|key| keys.contains(key));
         let screen = ui.ctx().content_rect();
         ui.set_width((screen.width() - 64.).clamp(240., 680.));
         if self.picker.is_some() {
@@ -464,8 +567,18 @@ impl Transfers {
         ui.heading(tr("Export raytraces"));
         ui.separator();
         if rows.is_empty() {
+            self.selected.clear();
             ui.weak(tr("No completed raytraces. Run a trace or import a file."));
         } else {
+            if rows.iter().any(|row| matches!(row.key, Key::Map(_))) {
+                ui.checkbox(&mut self.rays_only, tr("Rays only"));
+            }
+            let keys: HashSet<_> = rows
+                .iter()
+                .filter(|r| !self.rays_only || r.has_rays)
+                .map(|r| r.key)
+                .collect();
+            self.selected.retain(|key| keys.contains(key));
             ui.horizontal_wrapped(|ui| {
                 ui.strong(tr("Raytrace results"));
                 ui.weak(format!("({})", rows.len()));
@@ -483,9 +596,14 @@ impl Transfers {
                     for row in &rows {
                         ui.separator();
                         ui.push_id(row.key, |ui| {
+                            if self.rays_only && !row.has_rays {
+                                ui.disable();
+                            }
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                             let mut selected = self.selected.contains(&row.key);
                             if ui
                                 .checkbox(&mut selected, egui::RichText::new(&row.title).strong())
+                                .on_hover_text(&row.title)
                                 .changed()
                             {
                                 if selected {
@@ -495,7 +613,7 @@ impl Transfers {
                                 }
                             }
                             ui.indent("location", |ui| {
-                                ui.small(&row.detail);
+                                super::details::lines(ui, &row.detail);
                             });
                         });
                     }

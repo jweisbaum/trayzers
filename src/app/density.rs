@@ -15,7 +15,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[derive(Default, Clone, PartialEq, Eq, Debug)]
+#[derive(Default, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Source {
     #[default]
     WamIpe,
@@ -56,17 +56,17 @@ impl Current {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        rayon::spawn(move || {
+        std::thread::spawn(move || {
             let name = match model.as_ref() {
                 Input::WamIpe(_) => "WAM-IPE",
                 Input::Config(c, ..) => &c.name,
             };
-            let activity = crate::job_log::Job::start(format!("Density slice · {name}"));
-            if stop.load(Ordering::Relaxed) {
-                return activity.cancel();
-            }
-            let result = slice_density::sample(section, &model, &stop);
-            activity.complete(&result, stop.load(Ordering::Relaxed));
+            let result = crate::priority::retry(|| {
+                let activity = crate::job_log::Job::start(format!("Density slice · {name}"));
+                let result = slice_density::sample(section, &model, &stop);
+                activity.complete(&result, stop.load(Ordering::Relaxed) || crate::priority::active());
+                result
+            });
             let _ = tx.send(result);
         });
         Self {
@@ -155,6 +155,14 @@ impl State {
             )
     }
 
+    pub(super) fn valid(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.layer()?;
+        Some(match self.current.as_ref()?.input.as_ref() {
+            Input::WamIpe(w) => w.valid,
+            Input::Config(_, d, _) => d.time,
+        })
+    }
+
     pub(super) fn layer(&self) -> Option<&Layer> {
         if !self.enabled {
             return None;
@@ -191,7 +199,8 @@ impl State {
             c.section == section
                 && matches!(c.input.as_ref(), Input::WamIpe(d) if Arc::ptr_eq(d, density))
         }) {
-            self.current = Some(Current::start(section, Input::WamIpe(Arc::clone(density))));
+            self.current = (!crate::priority::active())
+                .then(|| Current::start(section, Input::WamIpe(Arc::clone(density))));
         }
     }
 }
@@ -232,6 +241,10 @@ impl TrayzersApp {
                     && matches!(prev.input.as_ref(),
                     Input::Config(old, d, _) if old == c && *d == drivers)
             });
+            if !unchanged && crate::priority::active() {
+                self.slice_density.current = None;
+                return;
+            }
             if !unchanged {
                 let env = self.model_env(&drivers);
                 let input = Input::Config(c.clone(), drivers, env);

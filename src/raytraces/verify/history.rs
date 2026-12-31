@@ -10,20 +10,25 @@ use std::{
 };
 
 fn save(dir: &Path, report: &Report) -> io::Result<PathBuf> {
+    let file = crate::priority::retry(|| stage(dir, report))?;
+    let path = file.path().with_extension("verify");
+    file.persist_noclobber(&path).map_err(|e| e.error)?;
+    Ok(path)
+}
+
+fn stage(dir: &Path, report: &Report) -> io::Result<tempfile::NamedTempFile> {
     fs::create_dir_all(dir)?;
     let mut file = tempfile::Builder::new()
         .prefix(&format!("{}-", report.info.started_ms))
         .suffix(".tmp")
         .tempfile_in(dir)?;
-    let path = file.path().with_extension("verify");
     serde_json::to_writer(&mut file, &report.info)?;
     file.write_all(b"\n")?;
-    let mut output = BufWriter::new(GzEncoder::new(&mut file, Compression::fast()));
+    let mut output = BufWriter::new(GzEncoder::new(crate::priority::Interruptible(&mut file), Compression::fast()));
     serde_json::to_writer(&mut output, report)?;
     output.into_inner().map_err(|e| e.into_error())?.finish()?;
     file.as_file().sync_all()?;
-    file.persist_noclobber(&path).map_err(|e| e.error)?;
-    Ok(path)
+    Ok(file)
 }
 
 fn header(path: &Path) -> io::Result<(RunInfo, BufReader<File>)> {
@@ -216,7 +221,7 @@ impl Page {
         });
         match std::thread::Builder::new()
             .name("read-verification".into())
-            .spawn(move || crate::job_log::run("Live Verify · Open", || read(&path)))
+            .spawn(move || crate::priority::run("Live Verify · Open", || read(&path)))
         {
             Ok(worker) => self.loading = Some(worker),
             Err(e) => self.report.errors.push(e.to_string()),

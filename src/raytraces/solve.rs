@@ -127,11 +127,18 @@ pub(super) fn service(o: &Options, rx: Option<&Station>) -> Service {
 
 // A fan has a separate transfer to every landing. Homed paths carry the
 // receiver's transfer on every hop, including the mean of an Airy pair.
-pub(super) fn landing(hit: &Hit, dbm1: Option<f64>, service: &Service, mhz: f64) -> RayMetrics {
+pub(super) fn landing(hit: &Hit, tx: &Station, dbm1: Option<f64>, service: &Service, mhz: f64) -> RayMetrics {
     let dbm1 = dbm1.filter(|v| v.is_finite());
     let noise = service.remote.as_ref().and_then(|rx| rx.noise_figure_db);
+    let span = hit.legs.iter().map(|leg| leg.apex.norm() - EARTH)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(h), hi.max(h)));
     RayMetrics {
+        propagation: super::filters::Propagation::from_span(hit.hops, span),
+        takeoff_gain_dbi: pattern_gain(tx, hit.launch, hit.tx_h),
+        arrival_gain_dbi: service.remote.as_ref().and_then(|rx| pattern_gain(rx, hit.arrival, hit.rx_h)),
+        off_circle: None,
         arrival_hop: Some(hit.hops),
+        arrival_miss_km: None,
         launch_az_deg: Some(hit.launch.az_deg),
         escaped: false,
         unreported_mode: false,
@@ -158,16 +165,15 @@ fn received(service: &Service, signal_dbm: Option<f64>) -> String {
 
 // Show the actual look directions' pattern gains on the ray, including
 // polarization where the raytracer supplies the horizontal fractions.
-fn pattern_gains(hit: &Hit, tx: &Station, rx: Option<&Station>) -> String {
+pub(super) fn pattern_gain(station: &Station, look: Launch, fraction: Option<f64>) -> Option<f64> {
+    station.antenna.as_ref()?;
+    station.gain(look, fraction).filter(|v| v.is_finite())
+}
+
+fn pattern_gains(metrics: &RayMetrics) -> String {
     let mut text = String::new();
-    for (role, station, look, fraction) in [
-        ("TX", Some(tx), hit.launch, hit.tx_h),
-        ("RX", rx, hit.arrival, hit.rx_h),
-    ] {
-        if let Some(gain) = station
-            .filter(|s| s.antenna.is_some())
-            .and_then(|s| s.gain(look, fraction))
-        {
+    for (role, gain) in [("TX", metrics.takeoff_gain_dbi), ("RX", metrics.arrival_gain_dbi)] {
+        if let Some(gain) = gain {
             text.push_str(&format!(" · {role} gain {gain:+.1} dBi"));
         }
     }
@@ -181,7 +187,7 @@ fn check_cancelled(ctl: &Control) -> Result<(), String> {
     Ok(())
 }
 
-fn launches(az: f64, o: &Options) -> Result<Vec<Launch>, String> {
+pub(super) fn launches(az: f64, o: &Options) -> Result<Vec<Launch>, String> {
     if !(o.min_deg >= 0.
         && o.min_deg <= o.max_deg
         && o.max_deg <= 90.
@@ -294,7 +300,7 @@ impl Plot {
         };
         let route_hint = if strict {
             format!(
-                " The {arc_name} arc requires at least {} km of cross-track displacement. Try Either or widen the bearing search.",
+                " The {arc_name} arc requires at least {} km of cross-track displacement. Try Great-Circle or Non-GC or widen the bearing search.",
                 search.off_gc.threshold_km
             )
         } else {
@@ -329,7 +335,7 @@ impl Plot {
                 count += 1;
                 off += usize::from(path.deviation.class == PathClass::OffGreatCircle);
                 let dbm1 = path.hit.dbm1(tx, Some(rx), o.mhz);
-                let metrics = landing(&path.hit, dbm1, &service, o.mhz);
+                let metrics = landing(&path.hit, tx, dbm1, &service, o.mhz);
                 if let Some(dbm) = metrics.signal_dbm {
                     strongest = Some(strongest.map_or(dbm, |best| dbm.max(best)));
                 }
@@ -343,8 +349,6 @@ impl Plot {
                     path,
                     &format!("{kind} {count} · RX {signal}"),
                     metrics,
-                    tx,
-                    rx,
                 )?;
             }
             if count == 0 {
@@ -420,7 +424,7 @@ impl Plot {
             for path in [&pair.lower, &pair.upper] {
                 off += usize::from(path.deviation.class == PathClass::OffGreatCircle);
             }
-            let mean = |p: &Connection| landing(&p.hit, Some(pair.mean_dbm1), &service, o.mhz);
+            let mean = |p: &Connection| landing(&p.hit, tx, Some(pair.mean_dbm1), &service, o.mhz);
             let low = mean(&pair.lower);
             if let Some(dbm) = low.signal_dbm {
                 strongest = Some(strongest.map_or(dbm, |best| dbm.max(best)));
@@ -430,13 +434,11 @@ impl Plot {
                 received(&service, low.signal_dbm),
                 pair.reference_offset_km
             );
-            self.connection(&pair.lower, &format!("{label} · low"), low, tx, rx)?;
+            self.connection(&pair.lower, &format!("{label} · low"), low)?;
             self.connection(
                 &pair.upper,
                 &format!("{label} · high"),
                 mean(&pair.upper),
-                tx,
-                rx,
             )?;
         }
         if count == 0 {
@@ -463,11 +465,9 @@ impl Plot {
         path: &Connection,
         name: &str,
         metrics: RayMetrics,
-        tx: &Station,
-        rx: &Station,
     ) -> Result<(), String> {
         let h = &path.hit;
-        let gains = pattern_gains(h, tx, Some(rx));
+        let gains = pattern_gains(&metrics);
         let route = if self.volume {
             path.deviation
                 .peak_km
@@ -500,6 +500,8 @@ impl Plot {
                 &label,
                 RayMetrics {
                     hop: i + 1,
+                    arrival_miss_km: self.volume.then_some(path.miss_km),
+                    off_circle: Some(self.volume && path.deviation.class == PathClass::OffGreatCircle),
                     ..metrics
                 },
             )?;
@@ -534,6 +536,7 @@ impl Plot {
         let save = |points: &mut Vec<_>, rays: &mut Vec<Ray>| {
             if points.len() >= 2 {
                 rays.push(Ray {
+                    ionosphere: None,
                     mode,
                     metrics,
                     label: label.to_owned(),
@@ -992,6 +995,27 @@ mod tests {
         assert_eq!(first.loss_db, second.loss_db);
         assert_eq!(first.absorption_db, second.absorption_db);
         assert_eq!(first.delay_ms, second.delay_ms);
+    }
+
+    #[test]
+    fn volume_arrival_is_measured_before_clipping_and_survives_serialization() {
+        let mut o = Options {
+            method: Method::C,
+            min_deg: 12.,
+            max_deg: 12.,
+            max_hops: 1,
+            ..Options::default()
+        };
+        o.off_gc.policy = hf_raytracers::PathPolicy::Automatic;
+        let full = trace(o.clone(), 5000.).unwrap();
+        let distance = full.rays[0].points.last().unwrap().distance_km;
+        let clipped = trace(o, 500.).unwrap();
+        let ray = &clipped.rays[0];
+        assert_eq!(ray.points.last().unwrap().distance_km, 500.);
+        let restored: Ray = serde_json::from_slice(&serde_json::to_vec(ray).unwrap()).unwrap();
+        let miss = restored.metrics.arrival_miss_km.unwrap();
+        assert!(miss > 100.);
+        assert!((miss - (distance - 500.)).abs() < 0.001);
     }
 
     #[test]

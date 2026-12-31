@@ -72,7 +72,11 @@ impl Runs {
         let worker = std::thread::Builder::new()
             .name("sami3".into())
             .spawn(move || {
-                let mut snapshot = sami3::generate_on(values, now, &p, backend, density)?;
+                let mut snapshot = crate::priority::retry(|| {
+                    if p.cancel.load(Relaxed) { return Err("Generation cancelled.".into()); }
+                    p.percent.store(0, Relaxed);
+                    sami3::generate_on(values.clone(), now, &p, backend, density.clone())
+                })?;
                 snapshot.values = configured;
                 Ok(snapshot)
             })

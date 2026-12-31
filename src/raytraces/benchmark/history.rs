@@ -1,5 +1,5 @@
-use crate::i18n::tr;
 use super::{output::Viewer, profile::Timing, Kind, Method, Plan};
+use crate::i18n::tr;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -35,6 +35,8 @@ pub(super) struct Record {
 pub(in crate::raytraces) struct Step {
     #[serde(default)]
     pub(super) kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) long: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) file: Option<String>,
     #[serde(skip)]
@@ -192,7 +194,7 @@ impl Book {
         };
         write().map_err(|e| {
             format!(
-                "Could not save {}. Changes are in memory. {e}",
+                "Could not save {}. {e}",
                 path.display()
             )
         })
@@ -218,11 +220,11 @@ impl Record {
     }
 
     pub(super) fn show(&self, ui: &mut Ui, viewer: &mut Viewer, dir: Option<&Path>) {
-        ui.heading(&self.plan.name);
+        ui.add(egui::Label::new(egui::RichText::new(&self.plan.name).heading()).truncate());
         ui.label(format!(
             "{}   ·   {}   ·   {}",
             self.started,
-            self.status(),
+            tr(&self.status()),
             duration(self.elapsed)
         ));
         ui.label(format!(
@@ -230,7 +232,10 @@ impl Record {
             self.path, self.source, self.epoch
         ));
         if let Some(label) = self.inputs["compute_backend"].as_str() {
-            ui.label(crate::i18n::msg("Compute Backend requested · {0}", &[&label]));
+            ui.label(crate::i18n::msg(
+                "Compute Backend requested · {0}",
+                &[&label],
+            ));
         }
         let completed = self.steps.iter().filter(|s| !s.failed && !s.cancelled);
         let count = completed.clone().count();
@@ -256,15 +261,15 @@ impl Record {
         }
         let legacy = self.steps.iter().any(|s| s.time.solver.is_none());
         ui.small(if legacy {
-            tr("Earlier recording. Raytrace includes coverage projection or slice processing.")
+            tr("Earlier recording. Raytrace includes coverage projection or path processing.")
         } else {
             tr("Raytrace measures surveys and receiver searches. Overlapping solver calls count once.")
         });
         if has_maps {
             ui.small(if legacy {
-                tr("Raster creation includes final map assembly.")
+                tr("Raster creation includes final assembly.")
             } else {
-                tr("Raster creation measures building all map rasters after signal scoring.")
+                tr("Raster creation measures building all rasters after signal scoring.")
             });
         }
         ui.small(tr("Wall time includes scheduling and the first UI draw. A dash means the phase was not reached."));
@@ -275,20 +280,32 @@ impl Record {
         ui.separator();
         ui.small(tr("Backend shows the hardware used for tracing and link scoring. Expand a method for the breakdown and saved output."));
         ui.small(tr("Slowest phase compares worker time only. Unknown means the original run did not record hardware use."));
-        for kind in Kind::ALL {
+        let groups = Kind::ALL.into_iter().flat_map(|kind| {
+            let paths: &[Option<bool>] = if self.plan.trace.is_some() {
+                &[Some(false), Some(true)]
+            } else {
+                &[None]
+            };
+            paths.iter().copied().map(move |long| (kind, long))
+        });
+        for (kind, long) in groups {
             let rows: Vec<_> = self
                 .steps
                 .iter()
                 .enumerate()
-                .filter(|(_, step)| self.kind(step) == kind)
+                .filter(|(_, step)| self.kind(step) == kind && step.long == long)
                 .collect();
             if rows.is_empty() {
                 continue;
             }
             ui.add_space(9.);
-            ui.push_id((&self.started, kind), |ui| {
-                ui.heading(tr(kind.label()));
-                ui.small(self.config(kind));
+            ui.push_id((&self.started, kind, long), |ui| {
+                ui.heading(if long.is_some() {
+                    &rows[0].1.test
+                } else {
+                    tr(kind.label())
+                });
+                ui.small(self.plan.summary(kind));
                 egui::ScrollArea::horizontal()
                     .id_salt("times")
                     .auto_shrink([false, true])
@@ -469,9 +486,59 @@ impl Record {
             }
         })
     }
+}
 
-    fn config(&self, kind: Kind) -> String {
-        let tests = &self.plan.tests;
+impl super::Task {
+    pub(super) fn label(&self, plan: &Plan) -> String {
+        let Some(trace) = &plan.trace else {
+            return self.kind.label().into();
+        };
+        let o = &trace.settings.options;
+        let geometry = if o.volume() { "3D" } else { "2D" };
+        let mode = if trace.map() {
+            crate::raytraces::FULL_AZIMUTH_LABEL
+        } else if o.is_homing() {
+            "Homing"
+        } else {
+            "Ray Fan"
+        };
+        let path = if self.long { "Long Path" } else { "Short Path" };
+        format!("{geometry} · {} · {}", tr(mode), tr(path))
+    }
+}
+
+impl Plan {
+    pub(super) fn summary(&self, kind: Kind) -> String {
+        if let Some(trace) = &self.trace {
+            use crate::raytraces::FrequencyPlan;
+            let o = &trace.settings.options;
+            let band = match &o.plan {
+                FrequencyPlan::Single => format!("{} MHz", o.mhz),
+                FrequencyPlan::List(list) => format!(
+                    "{} MHz",
+                    list.iter()
+                        .map(|&hz| (hz as f64 / 1e6).to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                FrequencyPlan::Range => format!(
+                    "{}–{} MHz every {} MHz",
+                    o.ranges.start_mhz, o.ranges.stop_mhz, o.ranges.step_mhz
+                ),
+            };
+            let power = if kind == Kind::Ranges {
+                o.ranges.max_w
+            } else {
+                o.power_w
+            };
+            return format!(
+                "{band} · {power} W · {} hops · {} · {}",
+                o.max_hops,
+                tr(o.route_label()),
+                tr(o.soil.label())
+            );
+        }
+        let tests = &self.tests;
         let (launch, path) = if let Some(mode) = kind.mode() {
             let slice = tests.slice(mode);
             (
@@ -527,9 +594,9 @@ impl Step {
             ("Raster creation", raster),
             (
                 if self.raster_ms().is_some() {
-                    "Map assembly"
+                    "Raster assembly"
                 } else {
-                    "Slice assembly"
+                    "Path assembly"
                 },
                 t.layers - raster,
             ),

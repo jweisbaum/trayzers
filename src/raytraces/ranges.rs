@@ -138,11 +138,12 @@ fn evaluate(o: &Options, dbm1: f64, noise_db: f64) -> Result<Link, String> {
 }
 
 /// One method's results, accumulated as the worker visits each frequency.
-/// Only the best sample needs its geometry and antenna labels retained.
+/// Preserve the other solutions for individually selectable carrier layers.
 #[derive(Default)]
 pub(super) struct Sweep {
     samples: Vec<Sample>,
     winner: Option<Winner>,
+    pub(super) retained: Vec<(f64, Result<(Output, String), String>)>,
 }
 
 struct Winner {
@@ -176,12 +177,19 @@ impl Sweep {
                 .as_ref()
                 .is_none_or(|best| link.snr_db > best.snr_db)
             {
+                if o.plan.multiple() {
+                    if let Some(old) = self.winner.take() {
+                        self.retained.push((self.samples[old.index].mhz, Ok((old.output, old.antennas))));
+                    }
+                }
                 self.winner = Some(Winner {
                     index: self.samples.len(),
                     snr_db: link.snr_db,
                     output,
                     antennas,
                 });
+            } else if o.plan.multiple() {
+                self.retained.push((o.mhz, Ok((output, antennas))));
             }
             Ok(link)
         });
@@ -226,6 +234,7 @@ mod tests {
         (
             Output {
                 rays: vec![Ray {
+                    ionosphere: None,
                     points: vec![
                         RayPoint::default(),
                         RayPoint {

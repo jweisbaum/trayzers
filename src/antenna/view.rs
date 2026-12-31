@@ -79,7 +79,7 @@ fn readout(painter: &Painter, at: Pos2, text: String) {
         Color32::WHITE,
         Stroke::new(1.5, Color32::from_gray(20)),
     );
-    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
+    let galley = painter.layout_no_wrap(text, FontId::proportional(crate::MIN_FONT_PT), Color32::WHITE);
     let clip = painter.clip_rect();
     let size = galley.size() + Vec2::new(10.0, 6.0);
     let mut min = at + Vec2::new(12.0, -size.y - 6.0);
@@ -115,7 +115,7 @@ fn rings(painter: &Painter, rect: Rect, top: f32, half: bool) -> (Pos2, f32) {
         let r = (rect.width().min(rect.height()) - 2.0 * margin) / 2.0;
         (rect.center(), r.max(10.0))
     };
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(crate::MIN_FONT_PT);
     for k in 0..4 {
         let g = top - 10.0 * k as f32;
         let r = radius * radius_frac(g, top);
@@ -172,7 +172,7 @@ pub fn draw_azimuth(
     hover: Option<Pos2>,
 ) {
     let (center, radius) = rings(painter, rect, top, false);
-    let font = FontId::proportional(11.0);
+    let font = FontId::proportional(crate::MIN_FONT_PT);
     // Direction labels.
     match orientation {
         Orientation::Model => {
@@ -208,7 +208,7 @@ pub fn draw_azimuth(
                 center + d * (radius * 0.5) + Vec2::new(4.0, 0.0),
                 Align2::LEFT_CENTER,
                 "+x",
-                FontId::proportional(10.0),
+                FontId::proportional(crate::MIN_FONT_PT),
                 Color32::from_rgb(230, 170, 60),
             );
         }
@@ -287,7 +287,7 @@ pub fn draw_elevation(
     hover: Option<Pos2>,
 ) {
     let (center, radius) = rings(painter, rect, top, over_ground);
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(crate::MIN_FONT_PT);
     for (ang, label) in [(0.0f32, "0°"), (30.0, "30°"), (60.0, "60°"), (90.0, "90°")] {
         let a = ang.to_radians();
         let d = Vec2::new(a.cos(), -a.sin());
@@ -435,7 +435,7 @@ pub fn draw_terrain_rim(painter: &Painter, rect: Rect, horizon: &[f32], hover: O
         rect.right_top() + Vec2::new(18.0, -20.0),
         Align2::RIGHT_TOP,
         crate::i18n::msg("terrain horizon 0…{0}°", &[&format_args!("{:.0}", top)]),
-        FontId::proportional(10.0),
+        FontId::proportional(crate::MIN_FONT_PT),
         Color32::from_gray(210),
     );
     if let Some(p) = hover {
@@ -766,7 +766,7 @@ pub fn draw_3d(
             end + (end - center).normalized() * 8.0,
             Align2::CENTER_CENTER,
             label,
-            FontId::proportional(11.0),
+            FontId::proportional(crate::MIN_FONT_PT),
             color,
         );
     };
@@ -789,7 +789,7 @@ pub fn draw_3d(
             end,
             Align2::LEFT_BOTTOM,
             crate::i18n::msg("model +x axis {0}°", &[&format_args!("{:.0}", x_bearing_deg)]),
-            FontId::proportional(10.0),
+            FontId::proportional(crate::MIN_FONT_PT),
             Color32::from_rgb(255, 215, 80),
         );
     }
@@ -863,14 +863,14 @@ pub fn draw_3d(
         Pos2::new(legend.left() - 3.0, legend.top()),
         Align2::RIGHT_TOP,
         format!("{top:+.0} dBi"),
-        FontId::proportional(10.0),
+        FontId::proportional(crate::MIN_FONT_PT),
         text_color(),
     );
     painter.text(
         Pos2::new(legend.left() - 3.0, legend.bottom()),
         Align2::RIGHT_BOTTOM,
         format!("{:+.0}", top - SCALE_DB),
-        FontId::proportional(10.0),
+        FontId::proportional(crate::MIN_FONT_PT),
         text_color(),
     );
 }

@@ -7,7 +7,13 @@ pub(super) enum Field {
     Dataset,
     Units,
     Parameter,
+    Ray(&'static str),
 }
+
+pub(super) const RAY_FIELDS: &[&str] = &[
+    "raytracer:", "frequency:", "model:", "mode:", "path:", "restriction:",
+    "scope:", "power:", "hops:", "elevation:", "terrain:", "soil:", "run:", "name:",
+];
 
 impl Field {
     pub const ALL: [Self; 3] = [Self::Dataset, Self::Units, Self::Parameter];
@@ -17,6 +23,7 @@ impl Field {
             Self::Dataset => "dataset:",
             Self::Units => "units:",
             Self::Parameter => "parameter:",
+            Self::Ray(prefix) => prefix,
         }
     }
 
@@ -26,7 +33,17 @@ impl Field {
                 "dataset" => Self::Dataset,
                 "units" | "unit" => Self::Units,
                 "parameter" | "param" => Self::Parameter,
-                _ => return (None, word),
+                "solver" | "tracer" => Self::Ray("raytracer:"),
+                "freq" | "mhz" => Self::Ray("frequency:"),
+                "density" | "density_model" => Self::Ray("model:"),
+                "arc" => Self::Ray("path:"),
+                "route" => Self::Ray("restriction:"),
+                _ => {
+                    let Some(&prefix) = RAY_FIELDS.iter().find(|p| p.trim_end_matches(':').eq_ignore_ascii_case(name)) else {
+                        return (None, word);
+                    };
+                    Self::Ray(prefix)
+                }
             };
             (Some(field), value)
         } else {
@@ -52,6 +69,7 @@ pub(super) struct Item<K> {
     pub dataset: String,
     pub units: &'static str,
     pub parameter: String,
+    pub ray_fields: Vec<(&'static str, String)>,
     // Include aliases in searches, but suggest only the display names.
     dataset_search: String,
     parameter_search: String,
@@ -78,6 +96,7 @@ impl<K> Item<K> {
         let translated_hint = crate::i18n::logical(&hint);
         Self {
             key,
+            ray_fields: Vec::new(),
             free_text: normalized(&format!("{label} {translated_hint} {parameter} {units} {hint}")),
             label: crate::i18n::display(&label),
             hint: tr(&hint).to_owned(),
@@ -104,17 +123,51 @@ impl<K> Item<K> {
             dataset: self.dataset,
             units: self.units,
             parameter: self.parameter,
+            ray_fields: self.ray_fields,
             dataset_search: self.dataset_search,
             parameter_search: self.parameter_search,
             free_text: self.free_text,
         }
     }
 
-    fn value(&self, field: Field) -> &str {
+    pub fn with_run_name(mut self, name: &str) -> Self {
+        if !name.is_empty() {
+            self.ray_fields.push(("name:", name.to_owned()));
+        }
+        self
+    }
+
+    pub fn with_ray_fields(
+        mut self,
+        mut fields: Vec<(&'static str, String)>,
+        solver: &str,
+        mhz: f64,
+        run: u64,
+    ) -> Self {
+        fields.extend([
+            ("raytracer:", solver.to_owned()),
+            ("frequency:", format!("{mhz} MHz")),
+            ("run:", run.to_string()),
+        ]);
+        for (_, value) in &fields {
+            self.free_text.push(' ');
+            self.free_text.push_str(&normalized(value));
+        }
+        self.ray_fields = fields;
+        self
+    }
+
+    fn is_ray(&self) -> bool {
+        !self.value(Field::Ray("raytracer:")).is_empty()
+    }
+
+    pub fn value(&self, field: Field) -> &str {
         match field {
             Field::Dataset => &self.dataset,
             Field::Units => self.units,
             Field::Parameter => &self.parameter,
+            Field::Ray(name) => self.ray_fields.iter().find(|(k,_)| *k == name)
+                .map_or("", |(_, value)| value.as_str()),
         }
     }
 }
@@ -150,6 +203,20 @@ pub(super) fn matches<'a, K>(items: &'a [Item<K>], query: &str) -> Vec<&'a Item<
                 item.units.split(" / ").any(|u| normalized(u) == value)
             }
             Some(Field::Units) => normalized(item.units).contains(&value),
+            Some(f @ Field::Ray(name)) => {
+                let raw = item.value(f);
+                let actual = normalized(raw);
+                match name {
+                    "raytracer:" if value.len() == 1 => actual.split_whitespace().next() == Some(value.as_str()),
+                    "frequency:" | "hops:" | "power:" | "run:" => actual.starts_with(&value),
+                    "restriction:" if value.starts_with("great") => actual.starts_with(&value),
+                    // Keep searches using the old azimuth range name working.
+                    "scope:" if raw == crate::raytraces::FULL_AZIMUTH_LABEL => {
+                        actual.contains(&value) || "entire map".contains(&value)
+                    }
+                    _ => actual.contains(&value),
+                }
+            }
             None => item.free_text.contains(&value),
         });
     }
@@ -169,6 +236,7 @@ pub(super) fn completions<K>(query: &str, results: &[&Item<K>]) -> Vec<Completio
     if let Some(field) = field {
         let mut values: Vec<_> = results
             .iter()
+            .filter(|item| !matches!(field, Field::Parameter | Field::Units) || !item.is_ray())
             .flat_map(|item| {
                 let limit = if field == Field::Units { usize::MAX } else { 1 };
                 item.value(field).splitn(limit, " / ")
@@ -189,8 +257,13 @@ pub(super) fn completions<K>(query: &str, results: &[&Item<K>]) -> Vec<Completio
             })
             .collect()
     } else {
-        Field::ALL
-            .into_iter()
+        // The slice popup mixes trajectories with physical quantities. Once
+        // narrowed to non-ray layers, offer the full scientific field list.
+        let rays = results.iter().any(|row| row.is_ray());
+        RAY_FIELDS.iter().copied()
+            .filter(|&key| results.iter().any(|row| !row.value(Field::Ray(key)).is_empty()))
+            .map(Field::Ray)
+            .chain(Field::ALL.into_iter().filter(|f| !rays || *f == Field::Dataset))
             .filter(|f| f.prefix().starts_with(&partial))
             .map(|f| Completion {
                 label: f.prefix().to_owned(),
@@ -229,7 +302,7 @@ pub(super) fn dropdown(
     let height = (above.max(below) - 24.).clamp(155., 470.);
     let combo = egui::ComboBox::from_id_salt(salt)
         .width(ui.available_width() - 8.0)
-        .wrap()
+        .truncate()
         .height(500.0)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .selected_text(caption)
@@ -238,6 +311,11 @@ pub(super) fn dropdown(
             contents(ui, Popup { id, opening });
         });
     combo.response
+}
+
+pub(super) fn layer_name(ui: &mut Ui, name: &str, hint: &str) {
+    let row = ui.add(egui::Label::new(name).truncate().show_tooltip_when_elided(false));
+    super::row_hint(row, name, hint);
 }
 
 pub(super) struct Popup {
@@ -257,7 +335,7 @@ impl Popup {
         if opening {
             state.query.clear();
         }
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         let edit_id = self.id.with("search");
         let pressed = |key| {
             ui.memory(|m| m.has_focus(edit_id))
@@ -280,7 +358,15 @@ impl Popup {
         }
         let mut reset = edit.response.changed() || opening;
         let rows = matches(items, &state.query);
-        let suggestions = completions(&state.query, &rows);
+        // A prefix like "par" may match no labels. Keep the field choices
+        // scoped to the previous terms instead of falling back to all fields.
+        let suggestions = if rows.is_empty() {
+            let last = words(&state.query).last().unwrap_or("");
+            let base = state.query.strip_suffix(last).unwrap_or(&state.query);
+            completions(&state.query, &matches(items, base))
+        } else {
+            completions(&state.query, &rows)
+        };
         let mut complete = if tab { suggestions.first() } else { None };
         if !suggestions.is_empty() {
             let mut area = egui::ScrollArea::vertical()
@@ -293,7 +379,8 @@ impl Popup {
             area.show(ui, |ui| {
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                     for s in &suggestions {
-                        if ui.add(egui::Button::selectable(false, &s.label).truncate()).clicked() {
+                        if ui.add(egui::Button::selectable(false, &s.label).truncate())
+                            .on_hover_text(&s.label).clicked() {
                             complete = Some(s);
                         }
                     }

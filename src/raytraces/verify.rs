@@ -19,7 +19,7 @@ use hf_raytracers::{
 use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -163,7 +163,7 @@ fn predict(
     let sweep = FrequencyBatch::new(field, profile.backend);
     let mut predictions = vec![Prediction::default(); data.routes.len()];
     let search = Search {
-        step_deg: 8.,
+        step_deg: super::DEFAULT_ANGLE_STEP_DEG,
         max_seeds: 16,
         miss_km: MISS_KM,
         long_path: false,
@@ -305,6 +305,7 @@ struct Request {
 }
 
 impl Request {
+    #[cfg(test)]
     fn run(
         self,
         ctl: &Control,
@@ -321,7 +322,7 @@ impl Request {
     }
 
     fn run_loaded(
-        self,
+        &self,
         data: Arc<Data>,
         ctl: &Control,
         done: &AtomicUsize,
@@ -335,7 +336,7 @@ impl Request {
         let mut failed = 0;
         // One observation set and one batch plan for the whole comparison.
         // Retain one density volume at a time, shared by all its raytracers.
-        for (model, scenario) in self.scenarios.into_iter().enumerate() {
+        for (model, scenario) in self.scenarios.iter().enumerate() {
             if ctl.cancelled() {
                 break;
             }
@@ -428,6 +429,7 @@ impl Request {
 struct Active {
     started: Instant,
     ctl: Control,
+    attempt: Arc<Mutex<Control>>,
     done: Arc<AtomicUsize>,
     total: usize,
     events: mpsc::Receiver<Event>,
@@ -436,6 +438,7 @@ struct Active {
 impl Drop for Active {
     fn drop(&mut self) {
         self.ctl.cancel();
+        self.attempt.lock().unwrap().cancel();
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -572,19 +575,35 @@ impl Page {
         let done = Arc::new(AtomicUsize::new(0));
         let (sender, events) = mpsc::channel();
         let (cancel, progress) = (ctl.clone(), done.clone());
-        let activity = Job::start("Live Verify");
+        let attempt = Arc::new(Mutex::new(Control::default()));
+        let current = attempt.clone();
         let worker = std::thread::Builder::new()
             .name("live-verify".into())
             .spawn(move || {
-                let res = request.run(&cancel, &progress, &sender);
-                activity.complete(&res, cancel.cancelled());
-                res
+                // Keep the original WSPR window and the loaded reports on restart.
+                let mut reports = None;
+                crate::priority::verify(|| {
+                    let control = Control::default();
+                    *current.lock().unwrap() = control.clone();
+                    if cancel.cancelled() { return Ok(()); }
+                    let activity = Job::start("Live Verify");
+                    progress.store(0, Relaxed);
+                    let res = (|| {
+                        if reports.is_none() {
+                            reports = Some(Arc::new(data::fetch(request.bands, request.window.clone(), &request.filters, &control)?));
+                        }
+                        request.run_loaded(reports.as_ref().unwrap().clone(), &control, &progress, &sender)
+                    })();
+                    activity.complete(&res, control.cancelled());
+                    res
+                })
             });
         match worker {
             Ok(worker) => {
                 self.active = Some(Active {
                     started: Instant::now(),
                     ctl,
+                    attempt,
                     done,
                     total,
                     events,
@@ -709,10 +728,18 @@ impl Page {
             return;
         };
         self.report.info.elapsed = job.started.elapsed();
+        if crate::priority::tracing() {
+            job.attempt.lock().unwrap().cancel();
+        }
         let finished = job.worker.as_ref().unwrap().is_finished();
         for event in job.events.try_iter() {
             match event {
                 Event::Loaded(d) => {
+                    self.report.ranked.clear();
+                    self.report.errors.clear();
+                    self.filtered = None;
+                    self.visible.clear();
+                    self.refresh = true;
                     self.report.data = Some(d);
                     self.report.info.stage = "Preparing density…".into();
                 }
@@ -757,7 +784,7 @@ impl Page {
             .chain(
                 python::registered()
                     .into_iter()
-                    .filter(|r| self.external.contains(&r.key))
+                    .filter(|r| self.external.contains(&r.key) && r.backend_problem(crate::compute::current().rays()).is_none())
                     .map(|r| r.method()),
             )
             .collect()
@@ -770,6 +797,52 @@ mod tests {
     #[test]
     fn new_verification_selects_only_k() {
         assert_eq!(Page::default().chosen(), [Method::K]);
+    }
+
+    #[test]
+    #[ignore = "requires PYTRAZERS_PYTHON with pytrazers installed"]
+    fn python_live_verify_scores_listener_pairs() {
+        let key = python::register_fixture();
+        let mut page = Page::default();
+        page.methods.fill(false);
+        page.external.push(key);
+        let methods = page.chosen();
+        assert_eq!(methods, [Method::External(key, true)]);
+        let capture = crate::wamipe::capture_fixture();
+        let density = capture.profiles.unwrap().density.clone().unwrap();
+        let time = density.valid;
+        let request = Request {
+            filters: LinkFilters::default(),
+            window: data::window(720, 5),
+            scenarios: vec![Scenario {
+                input: Input::WamIpe(density),
+                drivers: Drivers::quiet(time),
+                env: Env::embedded(time),
+            }],
+            ground: Ground::test_land_sea(),
+            bands: [true; ALL],
+            methods,
+            profile: Profile::default(),
+        };
+        let (send, recv) = mpsc::channel();
+        let result = request.run_loaded(
+            Arc::new(data::sample()), &Control::default(),
+            &AtomicUsize::new(0), &send,
+        );
+        let mut ranked = 0;
+        for event in recv.try_iter() {
+            match event {
+                Event::Ranked(row) => {
+                    ranked += 1;
+                    assert_eq!(row.name, "Python · Virtual");
+                    assert_eq!(row.scores[ALL].count(), 5);
+                }
+                Event::Failure(reason) => panic!("{reason}"),
+                _ => {}
+            }
+        }
+        result.unwrap();
+        assert_eq!(ranked, 1);
     }
 
     #[test]

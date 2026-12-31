@@ -138,6 +138,10 @@ impl Page {
         }
     }
 
+    pub(crate) fn expanded(&self) -> bool {
+        self.open && !self.setup && self.report.data.is_some() && self.map.expanded
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -145,6 +149,10 @@ impl Page {
         wam: Option<Arc<wamipe::Density>>,
         sources: LocationSources<'_>,
     ) -> Option<Vec<Input>> {
+        if self.expanded() {
+            self.results(ui);
+            return None;
+        }
         ui.horizontal(|ui| {
             if self.setup {
                 if ui
@@ -224,7 +232,7 @@ impl Page {
         for (index, entry) in self.history.entries.iter().enumerate() {
             let info = &entry.info;
             let mut label = format!(
-                "{}    ·    {}    ·    {:.1} s\n{}",
+                "{}    ·    {}    ·    {:.1} s    ·    {}",
                 start_time(info),
                 tr(&info.stage),
                 info.elapsed.as_secs_f64(),
@@ -235,12 +243,12 @@ impl Page {
                 label.push_str(&info.description);
             }
             let response = ui.add(
-                egui::Button::new(label)
+                egui::Button::new(&label)
                     .right_text(tr("Open…"))
-                    .min_size(egui::vec2(ui.available_width(), 52.))
-                    .wrap(),
+                    .min_size(egui::vec2(ui.available_width(), 30.))
+                    .truncate(),
             );
-            if response.on_hover_text(info.methods.join("\n")).clicked() {
+            if crate::app::row_hint(response, &label, &info.methods.join("\n")).clicked() {
                 selected = Some(index);
             }
         }
@@ -371,18 +379,22 @@ impl Page {
         ui.add_space(6.);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             let external = python::registered();
+            let backend = crate::compute::current().rays();
             let mut all = self.methods.to_vec();
             all.extend(external.iter().map(|r| self.external.contains(&r.key)));
             choices(ui, "Raytracers", &mut all);
             let columns = (ui.available_width() / 212.).floor().clamp(1., 4.) as usize;
             ui.columns(columns, |cols| {
                 for (i, on) in all.iter_mut().enumerate() {
-                    let method = Method::ALL
-                        .get(i)
-                        .copied()
-                        .unwrap_or_else(|| external[i - Method::ALL.len()].method());
-                    cols[i % columns]
-                        .checkbox(on, method_name(method))
+                    let (method, problem) = if let Some(&m) = Method::ALL.get(i) {
+                        (m, None)
+                    } else {
+                        let r = &external[i - Method::ALL.len()];
+                        (r.method(), r.backend_problem(backend))
+                    };
+                    if problem.is_some() { *on = false; }
+                    cols[i % columns].add_enabled(problem.is_none(), egui::Checkbox::new(on, method_name(method)))
+                        .on_disabled_hover_text(tr(problem.unwrap_or_default()))
                         .on_hover_text(if super::super::uses_fan(method) {
                             tr("Ray fan")
                         } else {
@@ -438,6 +450,11 @@ impl Page {
             Some(filtered) => (&filtered.data, &filtered.ranked),
             None => (self.report.data.as_deref().unwrap(), &self.report.ranked),
         };
+        if self.map.expanded {
+            let order = ranking(rows, self.band, self.model_filter, self.algorithm_filter.as_deref());
+            self.map.show(ui, data, rows, &order, self.band);
+            return;
+        }
         ui.add_space(6.);
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -597,7 +614,8 @@ impl Page {
         ui.separator();
         let row = &rows[self.selected];
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("{} · {}", row.name, models[row.model].0));
+            let title = format!("{} · {}", row.name, models[row.model].0);
+            ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
             ui.small(format!("{} UTC", models[row.model].1));
             let before = self.comparison;
             egui::ComboBox::from_id_salt("verify_outcomes")
@@ -838,6 +856,7 @@ mod tests {
         )))
         .unwrap();
         page.active = Some(Active {
+            attempt: Default::default(),
             started: Instant::now(),
             ctl: Control::default(),
             done: Arc::new(AtomicUsize::new(0)),

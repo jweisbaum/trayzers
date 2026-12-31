@@ -116,7 +116,7 @@ pub fn controls(ui: &mut egui::Ui, error: &mut Option<String>) {
             Err(e) => *error = Some(e),
         }
     }
-    crate::i18n::small(ui, "Applies to new raytraces, maps, benchmarks and SAMI3 runs. Display rendering is unchanged.");
+    crate::i18n::small(ui, "Applies to new raytraces, benchmarks and SAMI3 runs. Display rendering is unchanged.");
     let backend = current();
     crate::i18n::small(ui, match backend {
         ComputeBackend::Auto => "Auto tries the GPU and falls back to the CPU when needed.",

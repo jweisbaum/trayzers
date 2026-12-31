@@ -1,19 +1,24 @@
 //! The eframe application: side panel, zoomable azimuthal map, layer toggles.
 
+use crate::units::WithUnit;
 use crate::i18n::tr;
 mod density;
 mod graphs;
 mod range_slider;
 mod layer_picker;
 mod find;
-use find::Reveal;
+pub(crate) use find::Reveal;
 mod slice_picker;
+mod validity;
+mod time_panel;
+mod menu_settings;
 mod raster_picker;
 mod raster_algebra;
 mod raster_density;
 mod raster_histogram;
 mod map_rasters;
 mod map_rays;
+pub(crate) use map_rays::Overlay as MapRays;
 
 use raster_density::Source as DensitySource;
 
@@ -59,10 +64,10 @@ const MAX_TEXTURE_PX: usize = 2400;
 const DISC_MARGIN: f32 = 26.0;
 /// Height used for the electron gyrofrequency field.
 const GYRO_HEIGHT_KM: f64 = 100.0;
-/// Whether the layer groups in the side panel start expanded.
 /// Smallest height of one space-weather chart before the panel scrolls.
 const MIN_CHART_H: f32 = 96.0;
-const PANEL_GROUPS_OPEN: bool = true;
+/// Left menu sections start collapsed.
+const PANEL_GROUPS_OPEN: bool = false;
 /// How far the WAM-IPE nowcast's valid time may be from now for the HF model to use it.
 const WAMIPE_FRESH_MIN: i64 = 45;
 /// Scroll travel (points) that must accumulate before it counts as a zoom.
@@ -73,7 +78,8 @@ const SCROLL_DEAD_ZONE: f32 = 3.0;
 /// half resolution and refined once the zoom settles.
 const ZOOM_SETTLE: Duration = Duration::from_millis(200);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Layers {
     // Grids
     pub radials: bool,
@@ -83,6 +89,7 @@ pub struct Layers {
     pub maidenhead: bool,
     // Map
     pub land_sea: bool,
+    pub country_outlines: bool,
     pub osm: bool,
     /// Saved locations from the library, as named markers.
     pub locations: bool,
@@ -169,6 +176,7 @@ impl Layers {
             longitude: true,
             maidenhead: true,
             land_sea: true,
+            country_outlines: true,
             osm: true,
             locations: true,
             search: true,
@@ -217,6 +225,7 @@ impl Layers {
             longitude: false,
             maidenhead: false,
             land_sea: false,
+            country_outlines: false,
             osm: false,
             locations: false,
             search: false,
@@ -327,6 +336,7 @@ impl Layers {
             "latitude" => &mut self.latitude,
             "longitude" => &mut self.longitude,
             "maidenhead" => &mut self.maidenhead,
+            "countries" => &mut self.country_outlines,
             "landsea" => &mut self.land_sea,
             "osm" => &mut self.osm,
             "locations" => &mut self.locations,
@@ -372,7 +382,7 @@ impl Layers {
     }
 
     pub const NAMES: &'static str =
-        "radials, rings, latitude, longitude, maidenhead, landsea, osm, locations, search, daynight, sza, altterm, geomag, mlt, dip, gyro, conjugate, hops, hopsterrain, indices, aurora, drap, tec, fof2, gim, wamipetec, wamipefof2, ionosondes, ccir, ursi, foes, noise322, noise, anom-glotec-ccir, anom-glotec-ursi, anom-wamipe-ccir, anom-wamipe-ursi, anom-wamipe-tec, anom-wamipe-muf, horizon, terrain, takeoff";
+        "radials, rings, latitude, longitude, maidenhead, landsea, countries, osm, locations, search, daynight, sza, altterm, geomag, mlt, dip, gyro, conjugate, hops, hopsterrain, indices, aurora, drap, tec, fof2, gim, wamipetec, wamipefof2, ionosondes, ccir, ursi, foes, noise322, noise, anom-glotec-ccir, anom-glotec-ursi, anom-wamipe-ccir, anom-wamipe-ursi, anom-wamipe-tec, anom-wamipe-muf, horizon, terrain, takeoff";
 }
 
 impl Default for Layers {
@@ -393,7 +403,7 @@ impl Default for Layers {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChartSet {
     pub xray: bool,
     pub protons: bool,
@@ -496,7 +506,7 @@ struct GridKey {
     lon_bits: u64,
     max_c_bits: u64,
     top_bits: u64,
-    size: usize,
+    size: [usize; 2],
 }
 
 /// What the anomaly maps were computed from.
@@ -658,7 +668,7 @@ struct AdHoc {
 }
 
 /// The views of the main window, which sit side by side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ViewKind {
     Location,
     Azimuth,
@@ -686,7 +696,7 @@ fn point_key(slot: usize) -> &'static str {
 }
 
 /// A saved location chosen as a station, with one of its placements.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct StationPick {
     location: String,
     placement: Option<String>,
@@ -788,10 +798,10 @@ fn terrain_color_picker(ui: &mut egui::Ui, selected: &mut RingColor, has_antenna
         *selected = RingColor::AngularElevation;
     }
     ui.horizontal(|ui| {
-        ui.label(tr("Colour by")).reveal("Colour by");
+        control_label(ui, tr("Colour by")).reveal("Colour by");
         egui::ComboBox::from_id_salt("ring_color")
             .width(ui.available_width())
-            .wrap()
+            .truncate()
             .selected_text(tr(selected.label()))
             .show_ui(ui, |ui| {
                 for mode in RingColor::ALL {
@@ -989,22 +999,20 @@ pub struct TrayzersApp {
     /// Angular radius of the visible disc, degrees.
     radius_deg: f64,
     panel_open: bool,
+    right_panel_open: bool,
+    expanded: Option<Expanded>,
     layers: Layers,
     raster_picker: raster_picker::Picker,
     algebra: raster_algebra::Algebra,
     map_rasters: map_rasters::Cache,
     raster_density: raster_density::State,
     clock: ClockMode,
-    /// Show the UTC clock in the Time section.
-    show_utc: bool,
-    /// Which time readouts are on for stations A and B.
-    station_clocks: [crate::clocks::Flags; 2],
-    /// Next sunrise and sunset at stations A and B.
-    sun_events: [crate::clocks::SunEvents; 2],
+    time_panel: time_panel::TimePanel,
     locator_input: String,
     style: Style,
 
     basemap: Arc<Basemap>,
+    outlines: [crate::borders::Outlines; 2],
     land_mask: Arc<LandMask>,
     wmm: Wmm,
     tiles: Arc<TileStore>,
@@ -1043,6 +1051,7 @@ pub struct TrayzersApp {
     /// foF2 anomaly maps for the layers that are on, likewise.
     anom: Option<(AnomKey, u64, Arc<Anomalies>)>,
     models2: crate::models2::State,
+    ray_panel: raytraces::map::Panel,
     ray_maps: raytraces::map::State,
     map_rays: map_rays::Overlay,
     slice_curved: bool,
@@ -1069,6 +1078,7 @@ pub struct TrayzersApp {
     /// User zoom, pan and rotation of the slice drawing.
     slice_view: slice::SliceTransform,
     slice_surface: Option<slice::Surface>,
+    slice_rays: slice::RayCaches,
     slice_scroll_accum: f32,
     slice_scroll_at: Option<std::time::Instant>,
 
@@ -1085,10 +1095,12 @@ pub struct TrayzersApp {
     /// Profiles downloaded for such positions, kept until the move is saved.
     terrain_staged: HashMap<String, Arc<TerrainResult>>,
     /// The Settings page is open in place of the map.
+    menu_save: menu_settings::Autosave,
     settings_open: bool,
     find: find::Bar,
     /// Saved location ID for future launches, independent of the current station.
     default_station_a: Option<String>,
+    benchmark: raytraces::benchmark::Page,
     job_log: crate::job_log::View,
     graphs: graphs::Playground,
     transfers: raytraces::transfer::Transfers,
@@ -1169,9 +1181,9 @@ pub struct TrayzersApp {
     /// The second map is the globe.
     alt_globe: bool,
     /// Mercator view: longitude (degrees) and Mercator ordinate (radians) at
-    /// the middle, and the zoom (1 shows the whole world).
+    /// the middle, and the zoom (1 fits the longer edge).
     alt_merc: Option<(f64, f64, f64)>,
-    /// Globe view: the point facing the viewer and the zoom.
+    /// Globe view: the point facing the viewer and the zoom (1 covers the viewport).
     alt_globe_view: Option<(LatLon, f64)>,
     alt_moved_at: Option<std::time::Instant>,
     last_compose_ms: f64,
@@ -1187,6 +1199,26 @@ pub struct TrayzersApp {
     frame_count: u64,
 }
 
+pub(crate) fn configure_style(ctx: &egui::Context) {
+    ctx.all_styles_mut(|st| {
+        st.spacing.scroll = egui::style::ScrollStyle::solid();
+        for font in st.text_styles.values_mut() {
+            font.size = font.size.max(crate::MIN_FONT_PT);
+        }
+    });
+}
+
+// Suppress map readouts on the press itself, before egui opens the menu on release.
+fn map_hover(response: &egui::Response) -> Option<Pos2> {
+    if response.secondary_clicked()
+        || response.context_menu_opened()
+        || response.ctx.input(|i| i.pointer.secondary_down())
+    {
+        return None;
+    }
+    response.hover_pos()
+}
+
 impl TrayzersApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -1194,10 +1226,7 @@ impl TrayzersApp {
         icon: &egui::IconData,
     ) -> Self {
         crate::i18n::init(&cc.egui_ctx);
-        // Solid scroll bars everywhere: the default floating bar fades in and out
-        // with pointer movement, which reads as flicker next to a static map.
-        cc.egui_ctx
-            .all_styles_mut(|st| st.spacing.scroll = egui::style::ScrollStyle::solid());
+        configure_style(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let tiles = TileStore::new(4, move || ctx.request_repaint());
         let terrain_job = Arc::new(TerrainJob::default());
@@ -1206,7 +1235,7 @@ impl TrayzersApp {
             Feeds::start(move || ctx.request_repaint())
         };
         let locations = LocationStore::load();
-        let (cache_limit_mb, default_station_a) = load_map_settings(&locations);
+        let (cache_limit_mb, default_station_a, menu) = load_map_settings(&locations);
         let launch_station = launch_station_a(&startup, &locations, default_station_a.as_deref());
         let center = startup
             .center
@@ -1223,6 +1252,7 @@ impl TrayzersApp {
         library.tab = startup.library.unwrap_or(library::Tab::Locations);
         library.three_d = startup.pattern_3d;
         let mut app = Self {
+            outlines: Default::default(),
             app_icon: cc.egui_ctx.load_texture(
                 crate::identity::NAME,
                 egui::ColorImage::from_rgba_unmultiplied(
@@ -1245,20 +1275,16 @@ impl TrayzersApp {
                 .radius_deg
                 .unwrap_or(MAX_RADIUS_DEG)
                 .clamp(MIN_RADIUS_DEG, MAX_RADIUS_DEG),
+            expanded: None,
             panel_open: startup.panel_open.unwrap_or(true),
+            right_panel_open: startup.panel_open.unwrap_or(true),
             layers: startup.layers.unwrap_or_default(),
             raster_picker: Default::default(),
             algebra: Default::default(),
             map_rasters: Default::default(),
             raster_density: Default::default(),
             clock: startup.clock.unwrap_or(ClockMode::Both),
-            show_utc: !matches!(startup.clock, Some(ClockMode::Local)),
-            station_clocks: {
-                let mut f = [false; crate::clocks::Kind::ALL.len()];
-                f[crate::clocks::Kind::Civil.index()] = true;
-                [f, f]
-            },
-            sun_events: Default::default(),
+            time_panel: time_panel::TimePanel::new(!matches!(startup.clock, Some(ClockMode::Local))),
             locator_input: geo::maidenhead::encode(center, 6),
             style: Style::default(),
             basemap: Arc::new(Basemap::embedded()),
@@ -1341,6 +1367,7 @@ impl TrayzersApp {
                 }
                 m
             },
+            ray_panel: Default::default(),
             ray_maps: raytraces::map::State::default(),
             map_rays: Default::default(),
             slice_curved: !startup.slice_flat,
@@ -1366,6 +1393,7 @@ impl TrayzersApp {
             slice_b_terrain: None,
             slice_view: slice::SliceTransform::default(),
             slice_surface: None,
+            slice_rays: Default::default(),
             slice_scroll_accum: 0.0,
             slice_scroll_at: None,
             slice_cache: None,
@@ -1375,8 +1403,10 @@ impl TrayzersApp {
             terrain_failed: HashSet::new(),
             terrain_points: VecDeque::new(),
             terrain_staged: HashMap::new(),
+            menu_save: Default::default(),
             settings_open: startup.settings,
             find: Default::default(),
+            benchmark: raytraces::benchmark::Page::new(startup.benchmark),
             job_log: Default::default(),
             graphs: graphs::Playground::new(startup.graphs),
             transfers: Default::default(),
@@ -1436,7 +1466,7 @@ impl TrayzersApp {
             scroll_accum: 0.0,
             last_scroll_at: None,
             last_zoom_change: None,
-            screenshot: startup.screenshot,
+            screenshot: startup.screenshot.clone(),
             screenshot_done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             screenshot_burst: startup.burst.unwrap_or(1).max(1),
             screenshots_saved: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1451,6 +1481,8 @@ impl TrayzersApp {
                 .find_at(app.center)
                 .map(|i| app.locations.items()[i].name.clone());
         }
+        crate::ionomodel::sync(app.iono_configs.items());
+        app.restore_menu(&startup, menu);
         // The slice's own layers: a name at a time, so that several of
         // the further maps can be on together.
         for name in &startup.slice_layers {
@@ -1561,7 +1593,6 @@ impl TrayzersApp {
                 None => log::warn!("--antenna: no antenna named '{name}'"),
             }
         }
-        crate::ionomodel::sync(app.iono_configs.items());
         let model_layer = |spec: &str, flag: &str| {
             let found = spec
                 .rsplit_once('/')
@@ -2322,7 +2353,6 @@ impl TrayzersApp {
         }
         ui.separator();
         ui.scope(|ui| crate::compute::controls(ui, &mut self.settings_error)).response.reveal("Compute Backend");
-        ui.scope(|ui| crate::raytraces::python::controls(ui)).response.reveal("Python raytracers");
         if let Some(error) = &self.settings_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -2359,8 +2389,8 @@ impl TrayzersApp {
                 egui::DragValue::new(&mut self.cache_limit_mb)
                     .speed(5.0)
                     .range(mb(crate::cache::MIN_BYTES)..=mb(crate::cache::MAX_BYTES))
-                    .suffix(" MB")
-                    .max_decimals(0),
+                    .max_decimals(0)
+                    .with_unit(" MB"),
             );
             r.clone().on_hover_text(tr("At most 1024 MB (1 GB)"));
             // Applied when the number is settled, not at every step of a drag.
@@ -2392,7 +2422,7 @@ impl TrayzersApp {
     fn search_section(&mut self, ui: &mut egui::Ui) {
         use crate::places::{self, Mode};
         let mut search_station: Option<(usize, LatLon)> = None;
-        find::group(ui, "Location search", false, true, |ui| {
+        find::group(ui, "Location search", false, PANEL_GROUPS_OPEN, |ui| {
             ui.horizontal(|ui| {
                 find::check(ui, &mut self.layers.search, "Highlight on the map");
                 if ui
@@ -2596,14 +2626,22 @@ impl TrayzersApp {
             ui.set_height(22.0);
             // The utility buttons keep the right-hand end; tasks fill from the left.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(tr("Graph Playground")).selected(self.graphs.open)).clicked() {
-                    self.graphs.toggle();
+                if ui.add(egui::Button::new(tr("Benchmark")).selected(self.benchmark.open)).clicked() {
+                    self.benchmark.toggle();
+                    self.graphs.open = false;
                     self.live_verify.open = false;
                     self.job_log.open = false;
                     self.library.open = false;
                     self.settings_open = false;
                 }
-                self.transfers.buttons(ui);
+                if ui.add(egui::Button::new(tr("Graph Playground")).selected(self.graphs.open)).clicked() {
+                    self.graphs.toggle();
+                    self.live_verify.open = false;
+                    self.job_log.open = false;
+                    self.benchmark.open = false;
+                    self.library.open = false;
+                    self.settings_open = false;
+                }
                 if ui
                     .add(egui::Button::new(tr("Log")).selected(self.job_log.open))
                     .on_hover_text(tr("Job log"))
@@ -2611,6 +2649,7 @@ impl TrayzersApp {
                 {
                     self.job_log.open = !self.job_log.open;
                     self.live_verify.open = false;
+                    self.benchmark.open = false;
                     self.library.open = false;
                     self.graphs.open = false;
                     self.settings_open = false;
@@ -2618,10 +2657,11 @@ impl TrayzersApp {
                 if ui
                     .add(egui::Button::new(tr("Library")).selected(self.library.open))
                     .on_hover_text(
-                        tr("Manage locations, antennas and ionosphere models"),
+                        tr("Manage locations, antennas, ionosphere models and Python raytracers"),
                     )
                     .clicked()
                 {
+                    self.benchmark.open = false;
                     self.library.open = !self.library.open;
                     self.live_verify.open = false;
                     self.job_log.open = false;
@@ -2637,6 +2677,7 @@ impl TrayzersApp {
                     self.settings_open = !self.settings_open;
                     self.live_verify.open = false;
                     self.job_log.open = false;
+                    self.benchmark.open = false;
                     self.library.open = false;
                 }
                 if ui.add(egui::Button::new(tr("Live Verify")).selected(self.live_verify.open)).clicked() {
@@ -2644,9 +2685,11 @@ impl TrayzersApp {
                     self.graphs.open = false;
                     self.settings_open = false;
                     self.job_log.open = false;
+                    self.benchmark.open = false;
                     self.library.open = false;
                 }
                 ui.separator();
+                self.layer_time_warning(ui);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let transferring = self.transfers.status(ui);
                     if !transferring && tasks.is_empty() && ui.available_width() >= 145. {
@@ -2770,7 +2813,7 @@ impl TrayzersApp {
                 if let Some(i) = self.locations.find_id(&pick.location) {
                     let entry = &self.locations.items()[i];
                     ui.horizontal(|ui| {
-                        ui.label(tr("Placement"));
+                        control_label(ui, tr("Placement"));
                         let label = pick
                             .placement
                             .as_deref()
@@ -2783,7 +2826,8 @@ impl TrayzersApp {
                             });
                         let mut chosen: Option<Option<String>> = None;
                         egui::ComboBox::from_id_salt(("station_placement", slot))
-                            .selected_text(label)
+                            .selected_text(&label)
+                            .truncate()
                             .width(ui.available_width().min(220.0))
                             .show_ui(ui, |ui| {
                                 if ui
@@ -2807,7 +2851,7 @@ impl TrayzersApp {
                                         chosen = Some(Some(p.id.clone()));
                                     }
                                 }
-                            });
+                            }).response.on_hover_text(&label);
                         if let Some(c) = chosen {
                             placement_picks.push((slot, c));
                         }
@@ -2887,9 +2931,9 @@ impl TrayzersApp {
                 let [lat, lon, grid] = &mut self.station_entry[slot];
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Lat"));
-                    let a = ui.add(egui::TextEdit::singleline(lat).hint_text("39.4").desired_width(62.0));
+                    let a = ui.add(egui::TextEdit::singleline(lat).hint_text("39.4").desired_width(58.0).with_unit("°"));
                     ui.label(tr("Lon"));
-                    let b = ui.add(egui::TextEdit::singleline(lon).hint_text("-76.7").desired_width(62.0));
+                    let b = ui.add(egui::TextEdit::singleline(lon).hint_text("-76.7").desired_width(58.0).with_unit("°"));
                     let parsed = match (lat.trim().parse::<f64>(), lon.trim().parse::<f64>()) {
                         (Ok(la), Ok(lo)) if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) => {
                             Some(LatLon::new(la, lo))
@@ -3220,89 +3264,10 @@ impl TrayzersApp {
         }
     }
 
-    /// Show the selected UTC and station clocks.
-    fn time_readouts(&mut self, ui: &mut egui::Ui) {
-        use crate::clocks::{self, Zone};
-        let now = Utc::now();
-        if self.show_utc {
-            ui.label(egui::RichText::new(format!("{} UTC", now.format("%H:%M:%S"))).monospace());
-        }
-        let points = [Some(self.center), self.slice_target];
-        if points.iter().zip(&self.station_clocks).all(|(p, f)| p.is_none() || !f.contains(&true)) {
-            return;
-        }
-        let year = Wmm::decimal_year(now);
-        let frame = self.dipole_frame(year);
-        let subsolar = crate::sun::subsolar_point(now);
-        for (slot, point) in points.into_iter().enumerate() {
-            let flags = self.station_clocks[slot];
-            let Some(p) = point else { continue };
-            if !flags.contains(&true) {
-                continue;
-            }
-            let needs_sun = [
-                clocks::Kind::NextSunset,
-                clocks::Kind::NextSunrise,
-                clocks::Kind::SunsetCountdown,
-                clocks::Kind::SunriseCountdown,
-            ]
-            .iter()
-            .any(|k| flags[k.index()]);
-            if needs_sun {
-                self.sun_events[slot].update(now, p);
-            }
-            let zone = Zone::at(p);
-            let name = if slot == 0 { "A" } else { "B" };
-            ui.label(egui::RichText::new(crate::i18n::msg("Station {0} · {1}", &[&name, &zone.name()])).small().strong());
-            egui::Grid::new(("time_readouts", slot))
-                .num_columns(2)
-                .spacing([8.0, 0.0])
-                .show(ui, |ui| {
-                    for (kind, text) in clocks::lines(&flags, now, p, &zone, &self.sun_events[slot], &frame, subsolar) {
-                        ui.label(egui::RichText::new(tr(kind.short())).small()).on_hover_text(tr(kind.label()));
-                        ui.label(egui::RichText::new(text).monospace());
-                        ui.end_row();
-                    }
-                });
-        }
-    }
-
-    fn time_switches(&mut self, ui: &mut egui::Ui) {
-        use crate::clocks::Kind;
-        find::check(ui, &mut self.show_utc, "UTC");
-        let has_b = self.slice_target.is_some();
-        egui::Grid::new("time_switches")
-            .num_columns(3)
-            .spacing([10.0, 2.0])
-            .show(ui, |ui| {
-                ui.label("");
-                ui.label(egui::RichText::new("A").strong());
-                ui.label(egui::RichText::new("B").strong())
-                    .on_hover_text(if has_b { tr("Station B") } else { tr("Station B is not set") });
-                ui.end_row();
-                for kind in Kind::ALL {
-                    let i = kind.index();
-                    ui.label(tr(kind.label())).reveal(kind.label()).on_hover_text(tr(kind.hint()));
-                    ui.checkbox(&mut self.station_clocks[0][i], "");
-                    ui.checkbox(&mut self.station_clocks[1][i], "");
-                    ui.end_row();
-                }
-            });
-    }
-
     fn panel_header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.image((self.app_icon.id(), egui::vec2(28., 28.)));
             ui.heading(crate::identity::NAME);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(tr("Hide"))
-                    .on_hover_text(tr("Collapse this panel"))
-                    .clicked()
-                {
-                    self.panel_open = false;
-                }
-            });
         });
         self.search_bar(ui);
         ui.separator();
@@ -3310,47 +3275,26 @@ impl TrayzersApp {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         let open = PANEL_GROUPS_OPEN;
-        find::group(ui, "Time", true, true, |ui| {
-            self.time_readouts(ui);
-            find::group(ui, "Clocks to show", false, false, |ui| {
-                self.time_switches(ui)
-            });
-        });
+        find::group(ui, "Stations", true, open, |ui| self.stations_section(ui));
 
-        find::group(ui, "Stations", true, true, |ui| self.stations_section(ui));
-
-        find::group(ui, "Map Layers", true, true, |ui| {
+        find::group(ui, "Map Panel", true, open, |ui| {
             self.map_layers_section(ui, open)
-        });
-
-        find::group(ui, "3D Raytracing", true, open, |ui| {
-            if self.tx_is_a {
-                self.ray_map_section(ui);
-            } else {
-                crate::i18n::small(ui, "The raytracing map traces from station A as the transmitter: set station A to TX under Stations.");
-            }
         });
 
         find::slice_group(ui, self.slice_target.is_some(), open, |ui| self.slice_section(ui));
 
-        find::group(ui, "Timeseries", true, open, |ui| {
+        find::group(ui, "Timeseries Panel", true, open, |ui| {
             self.space_weather_section(ui)
+        });
+
+        find::group(ui, "Time Panel", true, open, |ui| {
+            self.time_panel.switches(ui, self.slice_target.is_some())
         });
     }
 
     /// Map views and layers: search, grids, base layers, terrain, sun,
     /// geomagnetic, propagation, realtime spots and the raster layers.
     fn map_layers_section(&mut self, ui: &mut egui::Ui, open: bool) {
-        self.search_section(ui);
-        let l = &mut self.layers;
-        find::group(ui, "Grids", false, open, |ui| {
-            find::check(ui, &mut l.radials, "Radial direction lines");
-            find::check(ui, &mut l.rings, "Distance rings");
-            find::check(ui, &mut l.latitude, "Latitude lines");
-            find::check(ui, &mut l.longitude, "Longitude lines");
-            find::check(ui, &mut l.maidenhead, "Maidenhead grid");
-        });
-
         find::group(ui, "Views", false, open, |ui| {
             find::check(ui, &mut self.interactive, "Interactive view").on_hover_text(
                     tr("Beside the azimuthal map, the same layers on a Web-Mercator map or a globe that you can drag and zoom"),
@@ -3366,11 +3310,27 @@ impl TrayzersApp {
             }
         });
 
+        find::group(ui, "Raster layers", false, open, |ui| {
+            self.raster_section(ui);
+        });
+        self.map_rays.ui(ui, open);
+
+        self.search_section(ui);
+        let l = &mut self.layers;
+        find::group(ui, "Grids", false, open, |ui| {
+            find::check(ui, &mut l.radials, "Radial direction lines");
+            find::check(ui, &mut l.rings, "Distance rings");
+            find::check(ui, &mut l.latitude, "Latitude lines");
+            find::check(ui, &mut l.longitude, "Longitude lines");
+            find::check(ui, &mut l.maidenhead, "Maidenhead grid");
+        });
+
         let tiles = &self.tiles;
         find::group(ui, "Map", false, open, |ui| {
             find::check(ui, &mut l.land_sea, "Land / sea mask").on_hover_text(tr(
                 "Salt water gives much lower reflection loss at intermediate hop points",
             ));
+            find::check(ui, &mut l.country_outlines, "Country outlines");
             find::check(ui, &mut l.locations, "Saved locations").on_hover_text(tr(
                 "Markers for the locations in the library; click one to make it station B",
             ));
@@ -3395,7 +3355,7 @@ impl TrayzersApp {
             }
         });
 
-        find::group(ui, "Terrain analysis", false, true, |ui| {
+        find::group(ui, "Terrain analysis", false, open, |ui| {
             self.terrain_section(ui);
         });
         let l = &mut self.layers;
@@ -3445,16 +3405,11 @@ impl TrayzersApp {
             ui.separator();
             self.ionosonde_ui(ui);
         });
-
-        find::group(ui, "Raster layers", false, open, |ui| {
-            self.raster_section(ui);
-        });
-        self.map_rays.ui(ui, open);
     }
 
     /// The slice view's settings and layers.
     fn slice_section(&mut self, ui: &mut egui::Ui) {
-        find::check(ui, &mut self.slice_open, "Show slice view");
+        find::check(ui, &mut self.slice_open, "Show slice panel");
         ui.horizontal(|ui| {
             ui.label(tr("Path")).reveal("Path");
             ui.radio_value(&mut self.slice_long_path, false, tr("Short"));
@@ -3466,8 +3421,9 @@ impl TrayzersApp {
             ui.radio_value(&mut self.slice_curved, false, tr("Flat"));
         });
         ui.horizontal(|ui| {
-            ui.label(tr("Height range")).reveal("Height range");
+            control_label(ui, tr("Height range")).reveal("Height range");
             egui::ComboBox::from_id_salt("slice_height")
+                .width(ui.available_width()).truncate()
                 .selected_text(tr(self.slice_height.label()))
                 .show_ui(ui, |ui| {
                     for h in HeightRange::ALL {
@@ -3477,9 +3433,6 @@ impl TrayzersApp {
         });
         let (az_deg, max_km) = self.slice_path();
         let section = raytraces::Section { center: self.center, az_deg, max_km };
-        ui.add_space(4.0);
-        ui.strong(tr("2D Raytracing")).reveal("2D Raytracing");
-        self.slice_raytracing_ui(ui, section);
         ui.add_space(4.0);
         ui.strong(tr("Slice layers")).reveal("Slice layers");
         self.slice_layers_ui(ui, section);
@@ -3549,36 +3502,24 @@ impl TrayzersApp {
         f.indices.set_enabled(true);
     }
 
-    fn slice_raytracing_ui(&mut self, ui: &mut egui::Ui, section: raytraces::Section) {
-        let profiles = self.wamipe_profiles();
-        if let Some(request) = self.raytraces.editor_ui(
-            ui,
-            section,
-            self.slice_target.is_some(),
-            self.tx_is_a,
-            self.iono_configs.items(),
-            profiles.as_ref().and_then(|p| p.density.as_ref()),
-        ) {
-            let drivers = self.ray_drivers(&request.input);
-            let env = self.model_env(&drivers);
-            let a = self
-                .terrain_result
-                .as_deref()
-                .filter(|t| t.center == self.center);
-            let b = self.station_b_terrain();
-            let ground = self.ray_ground();
-            let antennas = [0, 1].map(|slot| {
-                self.station_placement(slot).map_or_else(
-                    raytraces::Endpoint::default,
-                    |p| raytraces::Endpoint::capture(&p, &self.antennas, self.station_ground(slot)),
-                )
-            });
-            let sites = request.sites([a, b.as_deref()], antennas, |slot| self.ray_noise(slot));
-            self.raytraces.start(request, drivers, env, ground, sites);
-            self.slice_open = true;
-            ui.ctx().request_repaint();
-        }
-        self.raytraces.runs_ui(ui, section);
+    fn start_directed_trace(&mut self, request: raytraces::Request, both: bool) {
+        let drivers = self.ray_drivers(&request.input);
+        let env = self.model_env(&drivers);
+        let a = self
+            .terrain_result
+            .as_deref()
+            .filter(|t| t.center == self.center);
+        let b = self.station_b_terrain();
+        let ground = self.ray_ground();
+        let antennas = [0, 1].map(|slot| {
+            self.station_placement(slot).map_or_else(
+                raytraces::Endpoint::default,
+                |p| raytraces::Endpoint::capture(&p, &self.antennas, self.station_ground(slot)),
+            )
+        });
+        let sites = request.sites([a, b.as_deref()], antennas, |slot| self.ray_noise(slot));
+        self.raytraces.start_paths(request, drivers, env, ground, sites, both);
+        self.slice_open = true;
     }
 
     fn retry_raster(&self, r: Raster) {
@@ -3600,12 +3541,18 @@ impl TrayzersApp {
         use raytraces::transfer::View;
         let center = match &view {
             View::Slice(section, _) => section.center,
-            View::Map(center, ..) => *center,
+            View::Map(center, ..) | View::Rays(center, ..) => *center,
         };
         if self.center != center || !self.center_set {
             self.set_station_a_point(center);
         }
         match view {
+            View::Rays(_, radius, paths) => {
+                self.tx_is_a = true;
+                self.zoom_by(radius / self.radius_deg);
+                self.map_rays.show_imported(paths);
+                self.ctx.request_repaint();
+            }
             View::Map(_, radius, output) => {
                 self.tx_is_a = true;
                 self.zoom_by(radius / self.radius_deg);
@@ -3702,8 +3649,8 @@ impl TrayzersApp {
                         egui::DragValue::new(&mut self.model.f_mhz)
                             .speed(0.05)
                             .range(0.1..=60.0)
-                            .suffix(" MHz")
-                            .max_decimals(3),
+                            .max_decimals(3)
+                            .with_unit(" MHz"),
                     );
                 });
                 if r == Raster::ClimNoiseTotal {
@@ -3738,16 +3685,14 @@ impl TrayzersApp {
     }
 
     /// The epoch of the plotted grid, independent of the last fetch or model run time.
-    fn raster_valid_time(&self, r: Raster) -> Option<String> {
+    fn raster_epoch(&self, r: Raster) -> Option<chrono::DateTime<Utc>> {
         use chrono::DateTime;
         use Raster::*;
         let time = match r {
             Aurora => DateTime::from_timestamp(self.feeds.ovation.data()?.valid?, 0)?,
             Drap => {
                 let d = self.feeds.drap.data()?;
-                let stamp = d.valid.trim();
-                // D-RAP already supplies a UTC date and time in its product header.
-                return (!stamp.is_empty()).then(|| stamp.to_owned());
+                DateTime::from_timestamp(realtime::parse_time_tag(d.valid.trim().trim_end_matches("UTC"))?, 0)?
             }
             SoilMoisture => self.feeds.soil_moisture.data()?.valid(),
             Tec | Fof2 | Glotec(_) | AnomGlotecCcir | AnomGlotecUrsi => {
@@ -3768,15 +3713,25 @@ impl TrayzersApp {
             Raytrace(output) => self.ray_maps.valid(output)?,
             Magnetic(k) => self.feeds.magnetic(k).data()?.valid,
             AnomSwpcTec | AnomSwpcMuf => self.feeds.wam_anomaly.data()?.valid,
-            Model(k) => self.config_drivers(&k.entry()?.config).time,
+            Model(k) => k.entry()?.config.snapshot_time().unwrap_or_else(Self::model_time),
             ClimCcir | ClimUrsi | ClimFoes | ClimNoiseAtmos | ClimNoiseTotal => return None,
         };
-        Some(time.format("%Y-%m-%d %H:%M UTC").to_string())
+        Some(time)
+    }
+
+    fn raster_valid_time(&self, r: Raster) -> Option<String> {
+        if r == Raster::Drap {
+            let data = self.feeds.drap.data()?;
+            let stamp = data.valid.trim();
+            return (!stamp.is_empty()).then(|| stamp.to_owned());
+        }
+        Some(self.raster_epoch(r)?.format("%Y-%m-%d %H:%M UTC").to_string())
     }
 
     /// Only show feed details and scale descriptions on hover over the picker.
     fn raster_details(&self, ui: &mut egui::Ui, r: Raster) {
         ui.strong(egui::RichText::new(tr(r.category().label())).color(r.category().color()));
+        ui.label(r.label());
         ui.small(tr(&r.hint()));
         fn feed_line(ui: &mut egui::Ui, st: (Option<Duration>, Option<String>, bool), stamp: &str, every: Duration) {
             let pace = if every.as_secs() >= 3600 {
@@ -4131,7 +4086,7 @@ impl TrayzersApp {
     /// The space-weather time-series panel: whether it is shown, and which
     /// of its charts.
     fn space_weather_section(&mut self, ui: &mut egui::Ui) {
-        if find::check(ui, &mut self.layers.indices, "Show space weather timeseries view")
+        if find::check(ui, &mut self.layers.indices, "Show timeseries panel")
             .on_hover_text(tr("A panel below the map with charts of GOES X-ray and proton flux, Kp with the GFZ Hp30 nowcast and SWPC 1-minute estimate, Kyoto Dst, L1 solar wind, F10.7 and sunspot number, refreshed every 5 minutes."))
             .changed()
             && self.layers.indices
@@ -4244,7 +4199,7 @@ impl TrayzersApp {
                     let t = Arc::clone(&t);
                     let ctx = self.ctx.clone();
                     std::thread::spawn(move || {
-                        crate::cache::put_terrain(&t);
+                        crate::priority::background(|| crate::cache::put_terrain(&t));
                         crate::cache::check(move || ctx.request_repaint());
                     });
                 }
@@ -4337,8 +4292,8 @@ impl TrayzersApp {
         ui.label(tr("Take-off/RX angle threshold")).reveal("Take-off/RX angle threshold");
         ui.add(
             egui::Slider::new(&mut self.takeoff_min_deg, 0.0..=90.0)
-                .suffix("°")
-                .fixed_decimals(1),
+                .fixed_decimals(1)
+                .with_unit("°"),
         )
         .on_hover_text(tr("The lowest elevation angle station A needs to send or receive at."));
         let has_antenna = self.station_a_ring_antenna().is_some();
@@ -4799,7 +4754,7 @@ impl TrayzersApp {
 
     /// Compose the picture under the vector layers: of the azimuthal map, or
     /// with `alt` (laid out for `size_px` pixels) of the split view's second map.
-    fn update_raster(&mut self, ctx: &egui::Context, size_px: usize, alt: Option<layers::Alt>) {
+    fn update_raster(&mut self, ctx: &egui::Context, size_px: [usize; 2], alt: Option<layers::Alt>) {
         let slot = usize::from(alt.is_some());
         let max_c = self.radius_deg.to_radians();
         let grid_key = match alt {
@@ -4834,10 +4789,10 @@ impl TrayzersApp {
             let t0 = std::time::Instant::now();
             self.grid[slot] = Some(match alt {
                 Some(a) => PixelGrid::compute_alt(a, size_px),
-                None => PixelGrid::compute(self.center, max_c, size_px, self.top_az_deg),
+                None => PixelGrid::compute(self.center, max_c, size_px[0], self.top_az_deg),
             });
             log::debug!(
-                "grid recompute size={size_px} radius={:.4} took {:.1} ms",
+                "grid recompute size={size_px:?} radius={:.4} took {:.1} ms",
                 self.radius_deg,
                 t0.elapsed().as_secs_f64() * 1000.0
             );
@@ -4886,7 +4841,7 @@ impl TrayzersApp {
             overlays: self.map_rasters.overlays_at(slot),
         };
         let rgba = raster::compose(grid, &opts);
-        let image = ColorImage::from_rgba_premultiplied([size_px, size_px], &rgba);
+        let image = ColorImage::from_rgba_premultiplied(size_px, &rgba);
         match &mut self.texture[slot] {
             Some(t) => t.set(image, TextureOptions::LINEAR),
             None => {
@@ -4896,7 +4851,7 @@ impl TrayzersApp {
         }
         self.last_compose_ms = t0.elapsed().as_secs_f64() * 1000.0;
         log::debug!(
-            "compose size={size_px} osm={:?} night={:?} landsea={} took {:.1} ms",
+            "compose size={size_px:?} osm={:?} night={:?} landsea={} took {:.1} ms",
             key.osm,
             key.night_bucket,
             key.land_sea,
@@ -4917,14 +4872,18 @@ impl TrayzersApp {
     ) {
         use layers::Alt;
         use std::f64::consts::{PI, TAU};
-        let half = rect.width().min(rect.height()) / 2.0 - DISC_MARGIN;
-        if half < 40.0 {
+        if rect.size().min_elem() < 40. {
             return;
         }
-        let sq = Rect::from_center_size(rect.center(), Vec2::splat(half * 2.0));
         let response = ui.allocate_rect(rect, Sense::drag());
         let a = self.center;
-        let half64 = half as f64;
+        // At 1x, fit the Mercator world to the longer axis and the globe
+        // to the diagonal so even the corners contain map data. Allow the
+        // same zoom-out as before, down to half a globe across the short edge.
+        let extent = rect.size().max_elem() as f64;
+        let globe_radius = rect.size().length() as f64 / 2.;
+        let min_globe_zoom = rect.size().min_elem() as f64 / (4. * globe_radius);
+        let height_fraction = rect.height() as f64 / extent;
 
         // Drag pans the Mercator map and turns the globe; scroll or pinch zooms.
         let mut merc = self.alt_merc.unwrap_or((a.lon, 0.0, 1.0));
@@ -4944,12 +4903,12 @@ impl TrayzersApp {
             self.alt_moved_at = Some(std::time::Instant::now());
         }
         if self.alt_globe {
-            let r = half64 * globe.1;
+            let r = globe_radius * globe.1;
             globe.0.lon = geo::normalize_lon(globe.0.lon - (drag.x as f64 / r).to_degrees());
             globe.0.lat = (globe.0.lat + (drag.y as f64 / r).to_degrees()).clamp(-90.0, 90.0);
-            globe.1 = (globe.1 * zoom).clamp(0.5, 2000.0);
+            globe.1 = (globe.1 * zoom).clamp(min_globe_zoom, 2000.0);
         } else {
-            let s = 2.0 * half64 * merc.2 / TAU;
+            let s = extent * merc.2 / TAU;
             merc.0 -= (drag.x as f64 / s).to_degrees();
             merc.1 += drag.y as f64 / s;
             let z1 = (merc.2 * zoom).clamp(1.0, 4096.0);
@@ -4957,70 +4916,67 @@ impl TrayzersApp {
                 // The place under the pointer stays where it is.
                 let p = response
                     .hover_pos()
-                    .map_or(Vec2::ZERO, |p| p - sq.center());
-                let s1 = 2.0 * half64 * z1 / TAU;
+                    .map_or(Vec2::ZERO, |p| p - rect.center());
+                let s1 = extent * z1 / TAU;
                 merc.0 += (p.x as f64 / s - p.x as f64 / s1).to_degrees();
                 merc.1 -= p.y as f64 / s - p.y as f64 / s1;
                 merc.2 = z1;
             }
             merc.0 = geo::normalize_lon(merc.0);
             // Never past the top or bottom of the world.
-            let lim = PI * (1.0 - 1.0 / merc.2);
+            let lim = PI * (1.0 - height_fraction / merc.2);
             merc.1 = merc.1.clamp(-lim, lim);
         }
         self.alt_merc = Some(merc);
-        self.alt_globe_view = Some(globe);
+        if self.alt_globe {
+            self.alt_globe_view = Some(globe);
+        }
 
         let alt = if self.alt_globe {
             Alt::Globe {
                 center: globe.0,
-                radius_px: half64 * globe.1,
+                radius_px: globe_radius * globe.1,
             }
         } else {
             Alt::Mercator {
                 lon0: merc.0,
                 y0: merc.1,
-                world_px: 2.0 * half64 * merc.2,
+                world_px: extent * merc.2,
             }
         };
         let view = MapView {
             proj: geo::AzEq::new(a),
-            center_px: sq.center(),
-            radius_px: half,
+            center_px: rect.center(),
+            radius_px: extent as f32 / 2.,
             max_c: if self.alt_globe {
                 std::f64::consts::FRAC_PI_2
             } else {
                 f64::INFINITY
             },
+            viewport: Some(rect),
             rim_label_offset: 0.0,
             top_az_deg: 0.0,
             alt: Some(alt),
         };
 
-        let full_px =
-            ((half * 2.0 * ctx.pixels_per_point()).round() as usize).clamp(64, MAX_TEXTURE_PX);
-        let moving = self
-            .alt_moved_at
-            .is_some_and(|t| t.elapsed() < ZOOM_SETTLE);
-        let size_px = if moving {
+        let mut dpi = ctx.pixels_per_point();
+        let mut limit = MAX_TEXTURE_PX;
+        if self.alt_moved_at.is_some_and(|t| t.elapsed() < ZOOM_SETTLE) {
             ctx.request_repaint_after(ZOOM_SETTLE);
-            (full_px / 2).max(64)
-        } else {
-            full_px
-        };
-        self.update_raster(
-            ctx,
-            size_px,
-            Some(alt.scaled(size_px as f64 / (half64 * 2.0))),
-        );
+            dpi *= 0.5;
+            limit /= 2;
+        }
+        let size_px = view.texture_size(dpi, limit);
+        let scale = size_px[0].max(size_px[1]) as f64 / extent;
+        self.update_raster(ctx, size_px, Some(alt.scaled(scale)));
 
         ui.painter_at(rect)
             .rect_filled(rect, 0.0, Color32::from_rgb(18, 20, 26));
-        let painter = ui.painter_at(sq);
+        let painter = ui.painter_at(rect);
         if let Some(tex) = &self.texture[1] {
             painter.image(
                 tex.id(),
-                sq,
+                rect,
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -5034,6 +4990,7 @@ impl TrayzersApp {
             self.ray_maps.draw(ctx, &painter, &view, a, self.tx_is_a, true);
         }
         self.map_rasters.draw_fields(&painter, &view, &response);
+        if self.layers.country_outlines { self.outlines[1].paint(&painter, view); }
 
         let now = Utc::now();
         let year = Wmm::decimal_year(now);
@@ -5041,6 +4998,7 @@ impl TrayzersApp {
         let subsolar = sun::subsolar_point(now);
         let frame = self.dipole_frame(year);
         let mut labels = Labeler::default();
+        labels.reserve_stations(&view, self.center, self.slice_target);
         let range_deg = self.radius_deg;
 
         if self.layers.rings {
@@ -5187,10 +5145,9 @@ impl TrayzersApp {
                 Some(name) => format!("A · {role} · {name}"),
                 None => format!("A · {role}"),
             };
-            layers::label(
+            labels.near(
                 &painter,
-                c + Vec2::new(8.0, 10.0),
-                Align2::LEFT_TOP,
+                c,
                 &text,
                 &style.small_font,
                 Color32::from_rgb(255, 230, 150),
@@ -5213,10 +5170,9 @@ impl TrayzersApp {
                         geo::maidenhead::encode(t, 6)
                     )
                 });
-                layers::label(
+                labels.near(
                     &painter,
-                    tp + Vec2::new(9.0, 9.0),
-                    Align2::LEFT_TOP,
+                    tp,
                     &format!("B · {role} · {name}"),
                     &style.small_font,
                     cyan,
@@ -5272,21 +5228,24 @@ impl TrayzersApp {
         let edge = Stroke::new(1.5, Color32::from_gray(200));
         match alt {
             Alt::Globe { radius_px, .. } => {
-                painter.circle_stroke(sq.center(), radius_px as f32, edge);
+                painter.circle_stroke(rect.center(), radius_px as f32, edge);
             }
             Alt::Mercator { .. } => {
-                painter.rect_stroke(sq.shrink(0.75), 0.0, edge, egui::StrokeKind::Inside);
+                painter.rect_stroke(rect.shrink(0.75), 0.0, edge, egui::StrokeKind::Inside);
             }
         }
 
-        // Cursor readout, as on the azimuthal map.
+        // Keep labels and legends above the draggable tab.
+        let mut readout = rect;
+        if self.expanded.is_none() {
+            readout.max.y -= 24.;
+        }
         let painter = ui.painter_at(rect);
         if !self.map_rasters.ray_field() {
-            self.ray_maps.legend(&painter, rect, style, a, self.tx_is_a);
+            self.ray_maps.legend(&painter, readout, style, a, self.tx_is_a);
         }
         if let Some(p) = response
             .hover_pos()
-            .filter(|p| sq.contains(*p))
             .and_then(|p| view.unproject(p))
         {
             self.map_rasters.hover(&response, p);
@@ -5301,7 +5260,7 @@ impl TrayzersApp {
             let az = bearing(a, p);
             layers::label(
                 &painter,
-                Pos2::new(rect.left() + 10.0, rect.bottom() - 8.0),
+                Pos2::new(rect.left() + 10.0, readout.bottom() - 8.0),
                 Align2::LEFT_BOTTOM,
                 &format!(
                     "{}°, {}°   {}   az {:.1}° (LP {:.1}°)   {:.0} km (LP {:.0} km)",
@@ -5320,7 +5279,7 @@ impl TrayzersApp {
         if self.layers.osm {
             layers::label(
                 &painter,
-                Pos2::new(rect.right() - 8.0, rect.bottom() - 8.0),
+                Pos2::new(rect.right() - 8.0, readout.bottom() - 8.0),
                 Align2::RIGHT_BOTTOM,
                 "© OpenStreetMap contributors",
                 &self.style.small_font,
@@ -5329,34 +5288,47 @@ impl TrayzersApp {
         }
 
         // Mercator or globe: two buttons centred above the map.
-        let (w0, w1, gap) = (76.0, 58.0, 4.0);
+        let gap = 4.;
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let button_width = |label: &str| {
+            painter.layout_no_wrap(tr(label).to_owned(), font.clone(), Color32::WHITE).size().x.ceil() + 22.
+        };
+        let limit = ((rect.width() - 72.) / 2.).max(30.);
+        let w0 = button_width("Mercator").min(limit);
+        let w1 = button_width("Globe").min(limit);
         let x = rect.center().x - (w0 + gap + w1) / 2.0;
         let at = |x: f32, w: f32| {
             Rect::from_min_size(Pos2::new(x, rect.top() + 8.0), Vec2::new(w, 24.0))
         };
         if ui
-            .put(at(x, w0), egui::Button::new(tr("Mercator")).selected(!self.alt_globe))
+            .put(at(x, w0), egui::Button::new(tr("Mercator")).truncate().selected(!self.alt_globe))
             .clicked()
             && self.alt_globe
         {
             // The same place at the same scale on the other projection.
             let (c, z) = globe;
-            self.alt_merc = Some(Self::merc_view(c, z * PI * c.lat.to_radians().cos()));
+            let scale = z * TAU * globe_radius * c.lat.to_radians().cos() / extent;
+            self.alt_merc = Some(Self::merc_view(c, scale, height_fraction));
             self.alt_globe = false;
             self.alt_moved_at = Some(std::time::Instant::now());
         }
         if ui
             .put(
                 at(x + w0 + gap, w1),
-                egui::Button::new(tr("Globe")).selected(self.alt_globe),
+                egui::Button::new(tr("Globe")).truncate().selected(self.alt_globe),
             )
             .clicked()
             && !self.alt_globe
         {
             let lat = merc.1.sinh().atan();
+            let scale = if self.alt_globe_view.is_none() && merc.2 == 1. {
+                1.
+            } else {
+                merc.2 * extent / (TAU * globe_radius * lat.cos().max(1e-3))
+            };
             self.alt_globe_view = Some((
                 LatLon::new(lat.to_degrees(), merc.0),
-                (merc.2 / (PI * lat.cos().max(1e-3))).clamp(0.5, 2000.0),
+                scale.clamp(min_globe_zoom, 2000.),
             ));
             self.alt_globe = true;
             self.alt_moved_at = Some(std::time::Instant::now());
@@ -5369,13 +5341,16 @@ impl TrayzersApp {
             let mid = geo::destination(a, bearing(a, b), angular_distance(a, b) / 2.0);
             places.push(("Midpoint", mid, "Centre this map on the middle of the short path from A to B"));
         }
-        let (bw, total) = (78.0, places.len() as f32 * 82.0 - 4.0);
+        let count = places.len() as f32;
+        let bw = places.iter().map(|(label, _, _)| button_width(label)).fold(78., f32::max)
+            .min((rect.width() / count - 8.).max(30.));
+        let total = count * (bw + gap) - gap;
         let mut x = rect.center().x - total / 2.0;
         for (label, p, tip) in places {
             let r = Rect::from_min_size(Pos2::new(x, rect.top() + 36.0), Vec2::new(bw, 22.0));
-            if ui.put(r, egui::Button::new(label).small()).on_hover_text(tr(tip)).clicked() {
+            if ui.put(r, egui::Button::new(tr(label)).small().truncate()).on_hover_text(tr(tip)).clicked() {
                 let zoom = self.alt_merc.map_or(1.0, |m| m.2).max(4.0);
-                self.alt_merc = Some(Self::merc_view(p, zoom));
+                self.alt_merc = Some(Self::merc_view(p, zoom, height_fraction));
                 let gz = self.alt_globe_view.map_or(1.0, |g| g.1);
                 self.alt_globe_view = Some((p, gz));
                 self.alt_moved_at = Some(std::time::Instant::now());
@@ -5384,12 +5359,12 @@ impl TrayzersApp {
         }
     }
 
-    /// The Mercator view centred on `p` at `zoom` (1 shows the world):
+    /// The Mercator view centred on `p` at `zoom` (1 fits the longer edge):
     /// longitude and Mercator ordinate of the middle, and the zoom, kept
     /// within the world.
-    fn merc_view(p: LatLon, zoom: f64) -> (f64, f64, f64) {
+    fn merc_view(p: LatLon, zoom: f64, height_fraction: f64) -> (f64, f64, f64) {
         let zoom = zoom.clamp(1.0, 4096.0);
-        let lim = std::f64::consts::PI * (1.0 - 1.0 / zoom);
+        let lim = std::f64::consts::PI * (1.0 - height_fraction / zoom);
         let y = p.lat.clamp(-85.0511, 85.0511).to_radians().tan().asinh();
         (geo::normalize_lon(p.lon), y.clamp(-lim, lim), zoom)
     }
@@ -5409,7 +5384,7 @@ impl TrayzersApp {
                 ViewKind::Interactive => "Interactive view",
             });
             let caption = format!(":: {title}");
-            let font = egui::FontId::proportional(12.);
+            let font = egui::FontId::proportional(crate::MIN_FONT_PT);
             let width = ctx.fonts_mut(|f| f.layout_no_wrap(caption.clone(), font.clone(), Color32::WHITE).size().x);
             let size = Vec2::new((width + 18.).max(132.).min(w), 20.0);
             let home = Pos2::new(full.left() + w * (k as f32 + 0.5) - size.x / 2.0, full.bottom() - size.y - 4.0);
@@ -5493,6 +5468,7 @@ impl TrayzersApp {
         let shown: Vec<ViewKind> = self
             .view_order
             .into_iter()
+            .filter(|&kind| self.expanded.is_none_or(|pane| pane == Expanded::Map(kind)))
             .filter(|k| match k {
                 ViewKind::Azimuth => true,
                 ViewKind::Interactive => self.interactive,
@@ -5508,11 +5484,27 @@ impl TrayzersApp {
             ))
         };
         self.view_tabs(ctx, full, &shown);
-        let Some(avail) = column(ViewKind::Azimuth) else {
-            return;
-        };
-        let right = column(ViewKind::Interactive);
-        let location_rect = column(ViewKind::Location);
+        for &kind in &shown {
+            let col = column(kind).unwrap();
+            ui.scope_builder(egui::UiBuilder::new().id_salt(kind.label()).max_rect(col), |ui| {
+                ui.shrink_clip_rect(col);
+                match kind {
+                    ViewKind::Azimuth => self.azimuth_area(ctx, ui, indicator, col),
+                    ViewKind::Interactive => self.alt_map_area(ctx, ui, col, indicator),
+                    ViewKind::Location => self.location_view_area(ui, col),
+                }
+                expand_pane(ui, &mut self.expanded, Expanded::Map(kind), Some(col.left_top() + Vec2::splat(7.)));
+            });
+        }
+    }
+
+    fn azimuth_area(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        indicator: &mut slice::MapIndicator,
+        avail: Rect,
+    ) {
         let side = avail.width().min(avail.height());
         if side < 80.0 {
             return;
@@ -5538,6 +5530,7 @@ impl TrayzersApp {
             center_px,
             radius_px,
             max_c: radius_deg.to_radians(),
+            viewport: None,
             rim_label_offset: 11.0 + ring_band,
             top_az_deg,
             alt: None,
@@ -5556,7 +5549,7 @@ impl TrayzersApp {
                 .find(|(_, lp)| (*lp - pos).length() <= 12.0)
                 .map(|(az, _)| *az)
         };
-        if let Some(az) = response.hover_pos().and_then(rim_hit) {
+        if let Some(az) = map_hover(&response).and_then(rim_hit) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             response.clone().on_hover_text(if az == 0.0 {
                 "Click for north up".to_owned()
@@ -5767,7 +5760,7 @@ impl TrayzersApp {
         } else {
             full_px
         };
-        self.update_raster(ctx, size_px, None);
+        self.update_raster(ctx, [size_px; 2], None);
 
         let now = Utc::now();
         let year = Wmm::decimal_year(now);
@@ -5796,10 +5789,12 @@ impl TrayzersApp {
             self.ray_maps.draw(ctx, &painter, &view, self.center, self.tx_is_a, false);
         }
         self.map_rasters.draw_fields(&ui.painter_at(disc), &view, &response);
+        if self.layers.country_outlines { self.outlines[0].paint(&painter, view); }
         let style = &self.style;
         let subsolar = sun::subsolar_point(now);
         let frame = self.dipole_frame(year);
         let mut labels = Labeler::default();
+        labels.reserve_stations(&view, self.center, self.slice_target);
 
         if self.layers.rings {
             layers::draw_distance_rings(&painter, &view, style, &mut labels);
@@ -5937,7 +5932,7 @@ impl TrayzersApp {
             indicator.guide(
                 &painter,
                 &view,
-                response.hover_pos(),
+                map_hover(&response),
                 [egui::Shape::line_segment([center_px, end], stroke)],
             );
             let kind = if self.slice_long_path {
@@ -5945,10 +5940,9 @@ impl TrayzersApp {
             } else {
                 "slice"
             };
-            layers::label(
+            labels.near(
                 &painter,
-                center_px + (end - center_px) * 0.5 + Vec2::new(6.0, 0.0),
-                Align2::LEFT_CENTER,
+                center_px + (end - center_px) * 0.5,
                 &format!("{kind} {az_path:.2}°"),
                 &style.small_font,
                 cyan,
@@ -5963,7 +5957,7 @@ impl TrayzersApp {
                     6.0,
                     4.0,
                 );
-                indicator.guide(&painter, &view, response.hover_pos(), dashes);
+                indicator.guide(&painter, &view, map_hover(&response), dashes);
             }
         }
         self.map_rays.draw(&ui.painter_at(disc), &view);
@@ -5997,10 +5991,9 @@ impl TrayzersApp {
                     library::placement_label(&p, &self.antennas)
                 ));
             }
-            layers::label(
+            labels.near(
                 &painter,
-                center_px + Vec2::new(8.0, 10.0),
-                Align2::LEFT_TOP,
+                center_px,
                 &text,
                 &style.small_font,
                 Color32::from_rgb(255, 230, 150),
@@ -6024,10 +6017,9 @@ impl TrayzersApp {
                     })
                 });
                 if let Some(name) = name {
-                    layers::label(
+                    labels.near(
                         &painter,
-                        tp + Vec2::new(9.0, 9.0),
-                        Align2::LEFT_TOP,
+                        tp,
                         &format!("B · {role} · {name}"),
                         &style.small_font,
                         cyan,
@@ -6107,7 +6099,7 @@ impl TrayzersApp {
 
         // Hovering the horizon ring: angular elevation at that azimuth.
         if ring_on {
-            if let (Some(pos), Some(t)) = (response.hover_pos(), &self.terrain_result) {
+            if let (Some(pos), Some(t)) = (map_hover(&response), &self.terrain_result) {
                 let g = layers::RingGeometry::new(radius_px, t);
                 let v = pos - center_px;
                 let r = v.length();
@@ -6173,7 +6165,7 @@ impl TrayzersApp {
         }
 
         // Cursor readout.
-        if let Some(pos) = response.hover_pos() {
+        if let Some(pos) = map_hover(&response) {
             if let Some(p) = view.unproject(pos) {
                 self.map_rasters.hover(&response, p);
                 if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
@@ -6202,51 +6194,6 @@ impl TrayzersApp {
                     &style.label_font,
                     Color32::WHITE,
                 );
-                if let Some(t) = &self.terrain_result {
-                    let d_t = angular_distance(t.center, p) * EARTH_RADIUS_KM;
-                    if d_t < terrain::MAX_RANGE_KM {
-                        let az_t = bearing(t.center, p);
-                        let i = TerrainResult::az_index(az_t);
-                        let here = t
-                            .sample(az_t, d_t)
-                            .map(|(e, v)| {
-                                format!("{e:.0} m {}", if v { "visible" } else { "hidden" })
-                            })
-                            .unwrap_or_default();
-                        let hit = if t.hit_km[i].is_finite() {
-                            format!(
-                                "0° ray hits land at {:.1} km ({:.0} m)",
-                                t.hit_km[i], t.hit_elev_m[i]
-                            )
-                        } else {
-                            "0° ray clears all terrain".to_owned()
-                        };
-                        let text = format!(
-                            "terrain az {:.2}°: {here}   horizon {:+.2}° at {:.1} km   {hit}",
-                            i as f64 * terrain::AZ_STEP_DEG,
-                            t.horizon_angle_deg[i],
-                            t.horizon_dist_km[i]
-                        );
-                        layers::label(
-                            &painter,
-                            Pos2::new(avail.left() + 10.0, avail.bottom() - 26.0),
-                            Align2::LEFT_BOTTOM,
-                            &text,
-                            &style.label_font,
-                            Color32::from_rgb(255, 200, 120),
-                        );
-                    }
-                }
-            }
-        }
-
-        if !self.panel_open {
-            let btn_rect = Rect::from_min_size(
-                avail.left_top() + Vec2::new(8.0, 8.0),
-                Vec2::new(64.0, 24.0),
-            );
-            if ui.put(btn_rect, egui::Button::new(tr("Menu"))).clicked() {
-                self.panel_open = true;
             }
         }
 
@@ -6260,18 +6207,10 @@ impl TrayzersApp {
                 Color32::from_gray(220),
             );
         }
-        if let Some(right) = right {
-            self.alt_map_area(ctx, ui, right, indicator);
-        }
-        if let Some(col) = location_rect {
-            // The same square as the maps.
-            let side = col.width().min(col.height());
-            self.location_view_area(ui, col, Rect::from_center_size(col.center(), Vec2::splat(side)));
-        }
     }
 
     /// The location view: station A's or B's surroundings in 2-D or 3-D.
-    fn location_view_area(&mut self, ui: &mut egui::Ui, rect: Rect, picture: Rect) {
+    fn location_view_area(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let have_b = self.stations[1].is_some() || self.slice_target.is_some();
         if !have_b {
             self.location_view_slot = 0;
@@ -6308,7 +6247,7 @@ impl TrayzersApp {
             dem: &self.dem_fetch,
         };
         self.library
-            .station_view(ui, rect, picture, &ctx, &target, &mut self.location_view_slot, have_b);
+            .station_view(ui, rect, &mut self.map_rays, &ctx, &target, &mut self.location_view_slot, have_b);
     }
 }
 
@@ -6318,6 +6257,7 @@ impl TrayzersApp {
         let now = Utc::now().timestamp();
         // Header: title, window, status, close.
         ui.horizontal(|ui| {
+            expand_pane(ui, &mut self.expanded, Expanded::Charts, None);
             ui.label(egui::RichText::new(tr("Space weather")).strong());
             ui.separator();
             for w in ChartWindow::ALL {
@@ -6604,23 +6544,35 @@ impl TrayzersApp {
         }
     }
 
-    fn ray_map_section(&mut self, ui: &mut egui::Ui) {
+    fn raytracing_section(&mut self, ui: &mut egui::Ui) {
+        use raytraces::map::{SetupContext, Submission};
         let profiles = self.wamipe_profiles();
         let terrain = self.terrain_result.as_ref().filter(|t| t.center == self.center);
         let revision = self.ray_maps.revision();
-        let request = self.ray_maps.ui(
-            ui,
-            self.center,
-            self.radius_deg,
-            self.iono_configs.items(),
-            profiles.as_ref().and_then(|p| p.density.as_ref()),
-            terrain.is_some(),
-        );
+        let (az_deg, max_km) = self.slice_path();
+        let ctx = SetupContext {
+            section: raytraces::Section { center: self.center, az_deg, max_km },
+            target: self.slice_target.is_some() && !self.coincident_stations(),
+            tx_is_a: self.tx_is_a,
+            configs: self.iono_configs.items(),
+            wam: profiles.as_ref().and_then(|p| p.density.as_ref()),
+            terrain: terrain.is_some(),
+        };
+        let request = self.ray_panel.ui(ui, &mut self.raytraces, &mut self.ray_maps, ctx);
         if revision != self.ray_maps.revision() {
             self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
             ui.ctx().request_repaint();
         }
-        let Some(request) = request else { return };
+        let (request, both) = match request {
+            Some(Submission::Directed(request, both)) => {
+                self.slice_long_path = request.long_path();
+                self.start_directed_trace(request, both);
+                ui.ctx().request_repaint();
+                return;
+            }
+            Some(Submission::Map(request, both)) => (request, both),
+            None => return,
+        };
         let drivers = self.ray_drivers(&request.input);
 
         // Use the active placement for the primary map and the other saved
@@ -6638,7 +6590,7 @@ impl TrayzersApp {
             antennas,
             noise: self.ray_noise(0),
         };
-        self.ray_maps.start(request, resources);
+        self.ray_maps.start_paths(request, resources, both);
         ui.ctx().request_repaint();
     }
 
@@ -6658,6 +6610,7 @@ impl TrayzersApp {
         if waiting {
             let mut close = false;
             ui.horizontal(|ui| {
+                expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
                 ui.label(egui::RichText::new(tr("Prediction panel: calculating…")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = close_button(ui, "Close prediction panel");
@@ -6701,6 +6654,7 @@ impl TrayzersApp {
         let stat_table = stat.and_then(|s| res.table_stat(s, was));
         let mut close = false;
         ui.horizontal(|ui| {
+            expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
             ui.label(
                 egui::RichText::new(crate::i18n::msg("Prediction panel: {0}, {1}", &[&title, &was.label().split(' ').next().unwrap_or("")]))
                 .strong(),
@@ -6985,8 +6939,10 @@ impl TrayzersApp {
         self.models2.running = Some(rx);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.models2_stop = Some(Arc::clone(&stop));
+        let preempted = crate::priority::interrupted_since_now();
         let ctx = ctx.clone();
-        std::thread::spawn(move || models2::pool().install(move || {
+        std::thread::spawn(move || crate::priority::background(|| models2::pool().install(move || {
+            let interrupted = || stop.load(std::sync::atomic::Ordering::Relaxed) || preempted();
             let names = jobs.iter().map(|(row, ..)| row.name.as_str()).collect::<Vec<_>>().join(", ");
             let activity = crate::job_log::Job::start(format!("Propagation models · {names}"));
             let dist = target_km.map_or(max_km.max(50.0), |d| d.min(max_km).max(0.0));
@@ -7022,6 +6978,7 @@ impl TrayzersApp {
             let mut early: Vec<Run> = Vec::new();
             let prepared: Vec<_> = jobs
                 .into_iter()
+                .take_while(|_| !interrupted())
                 .map(|(row, mut data, roles, mut notes, maps, want_table)| {
                     let t0 = std::time::Instant::now();
                     let settings = roles.settings.clone();
@@ -7042,6 +6999,7 @@ impl TrayzersApp {
                         let started = std::time::Instant::now();
                         let (mut fetched, mut failed, mut skipped) = (0, 0, 0);
                         for p in &wanted {
+                            if interrupted() { break; }
                             let key = models2::soil_key(*p);
                             if soil_cache.lock().unwrap().contains_key(&key) {
                                 continue;
@@ -7052,6 +7010,7 @@ impl TrayzersApp {
                             }
                             let label = format!("SoilGrids · {:.4}, {:.4}", p.lat, p.lon);
                             let got = crate::job_log::run(label, || crate::soil::fetch_soilgrids(*p));
+                            if interrupted() { break; }
                             match &got {
                                 Ok(_) => fetched += 1,
                                 Err(e) => {
@@ -7131,6 +7090,11 @@ impl TrayzersApp {
                     (row, data, roles, maps, want_table, settings)
                 })
                 .collect();
+            if interrupted() {
+                activity.cancel();
+                ctx.request_repaint();
+                return;
+            }
             // A run of the whole selection sends the path ahead; one that
             // only adds a layer or table keeps everything together.
             let mut held = Vec::new();
@@ -7174,7 +7138,7 @@ impl TrayzersApp {
                         })
                         .collect();
                     // Superseded: skip the maps, nobody is waiting for them.
-                    let grids = if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let grids = if interrupted() {
                         Vec::new()
                     } else {
                         CoverageGrid::compute_set(
@@ -7184,6 +7148,7 @@ impl TrayzersApp {
                             &map_circuit,
                             edge_km,
                             &wanted,
+                            &interrupted,
                         )
                     };
                     // With the path parts when they were held back; else
@@ -7212,15 +7177,14 @@ impl TrayzersApp {
             } else {
                 models2::Part::Maps
             };
-            if stop.load(std::sync::atomic::Ordering::Relaxed)
-                || tx.send(results(runs, part).with_stats()).is_err()
+            if interrupted() || tx.send(results(runs, part).with_stats()).is_err()
             {
                 activity.cancel();
             } else {
                 activity.succeed();
             }
             ctx.request_repaint();
-        }));
+        })));
     }
 
     /// What the selections on show need of one configuration: the map
@@ -7343,6 +7307,16 @@ impl TrayzersApp {
     /// Collect a finished calculation, and start a new one when anything it
     /// depends on has changed and then held still for a moment.
     fn models2_poll(&mut self, ctx: &egui::Context) {
+        if crate::priority::active() {
+            if self.models2.running.take().is_some() {
+                if let Some(stop) = self.models2_stop.take() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // The ordinary invalidation path will rebuild from the latest selection.
+                self.models2_ran = None;
+            }
+            return;
+        }
         // Zoomed out past what was calculated: the layers must reach further.
         if self.radius_deg > self.models2_range_deg {
             self.models2_range_deg = self.radius_deg;
@@ -7467,7 +7441,11 @@ impl TrayzersApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100))
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.models2.running = None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.models2.running = None;
+                self.models2_ran = None;
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -7546,8 +7524,8 @@ impl TrayzersApp {
                     egui::DragValue::new(&mut c.near_miles)
                         .speed(5.0)
                         .range(1.0..=12500.0)
-                        .suffix(tr(" miles"))
-                        .max_decimals(0),
+                        .max_decimals(0)
+                        .with_unit(tr(" miles")),
                 );
                 ui.end_row();
             }
@@ -7560,7 +7538,7 @@ impl TrayzersApp {
                     .on_hover_text(tr("Only stations sending with this power or less. Only WSPR reports say their power: with this on, RBN and PSK Reporter spots are hidden."));
                 match (on, c.max_power_w.as_mut()) {
                     (true, Some(w)) => {
-                        ui.add(egui::DragValue::new(w).speed(0.05).range(0.001..=1500.0).suffix(" W").max_decimals(3));
+                        ui.add(egui::DragValue::new(w).speed(0.05).range(0.001..=1500.0).max_decimals(3).with_unit(" W"));
                     }
                     (true, None) => c.max_power_w = Some(1.0),
                     (false, _) => c.max_power_w = None,
@@ -7574,7 +7552,7 @@ impl TrayzersApp {
                     .on_hover_text(tr("Only paths heard at this signal-to-noise ratio or better. Each source measures it its own way: WSPR in 2.5 kHz, RBN as the skimmer gives it, PSK Reporter as the decoder reports it."));
                 match (on, c.min_snr_db.as_mut()) {
                     (true, Some(v)) => {
-                        ui.add(egui::DragValue::new(v).speed(0.5).range(-40.0..=60.0).suffix(" dB").max_decimals(0));
+                        ui.add(egui::DragValue::new(v).speed(0.5).range(-40.0..=60.0).max_decimals(0).with_unit(" dB"));
                     }
                     (true, None) => c.min_snr_db = Some(-10.0),
                     (false, _) => c.min_snr_db = None,
@@ -7587,7 +7565,7 @@ impl TrayzersApp {
                 ui.checkbox(&mut on, tr("from"));
                 match (on, c.min_km.as_mut()) {
                     (true, Some(v)) => {
-                        ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).suffix(" km").max_decimals(0));
+                        ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).max_decimals(0).with_unit(" km"));
                     }
                     (true, None) => c.min_km = Some(1000.0),
                     (false, _) => c.min_km = None,
@@ -7596,7 +7574,7 @@ impl TrayzersApp {
                 ui.checkbox(&mut on, tr("to"));
                 match (on, c.max_km.as_mut()) {
                     (true, Some(v)) => {
-                        ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).suffix(" km").max_decimals(0));
+                        ui.add(egui::DragValue::new(v).speed(25.0).range(0.0..=20000.0).max_decimals(0).with_unit(" km"));
                     }
                     (true, None) => c.max_km = Some(5000.0),
                     (false, _) => c.max_km = None,
@@ -7872,6 +7850,18 @@ impl TrayzersApp {
         points
     }
 
+    fn slice_with_buttons(&mut self, ui: &mut egui::Ui, indicator: &mut slice::MapIndicator) {
+        let rect = ui.available_rect_before_wrap();
+        self.slice_panel(ui, indicator);
+        expand_pane(ui, &mut self.expanded, Expanded::Slice, Some(rect.left_top() + Vec2::splat(3.)));
+        let x = Rect::from_min_size(Pos2::new(rect.right() - 24., rect.top() + 2.), Vec2::splat(20.));
+        let response = ui.allocate_rect(x, Sense::click());
+        if paint_close_button(ui, response, "Close slice view") {
+            self.slice_open = false;
+            self.expanded = None;
+        }
+    }
+
     fn slice_panel(&mut self, ui: &mut egui::Ui, indicator: &mut slice::MapIndicator) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -7884,7 +7874,7 @@ impl TrayzersApp {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 tr("A and B coincide. Select a different station to show a path."),
-                egui::FontId::proportional(14.0),
+                egui::FontId::proportional(crate::MIN_FONT_PT),
                 Color32::LIGHT_GRAY,
             );
             return;
@@ -8169,7 +8159,12 @@ impl TrayzersApp {
         );
         if let Some((_, data)) = &self.slice_cache {
             let painter = ui.painter_at(rect);
-            let mut hover = slice::Hover::new(response.hover_pos());
+            let mut hover = slice::Hover::new(response.hover_pos().filter(|_| !response.dragged()));
+            for layer in &traces {
+                self.slice_rays.entry(layer.id).or_default().sync(
+                    self.raytraces.revision, self.raytraces.raster_slices.generation,
+                );
+            }
             self.slice_hover_km = slice::draw(
                 &painter,
                 rect,
@@ -8185,6 +8180,7 @@ impl TrayzersApp {
                 self.slice_density.layer(),
                 self.slice_surface.as_ref(),
                 self.slice_view,
+                Some(&self.slice_rays),
             );
             if !response.dragged() {
                 hover.show(response);
@@ -8263,7 +8259,7 @@ enum RasterCategory {
 impl RasterCategory {
     fn label(self) -> &'static str {
         match self {
-            RasterCategory::Raytrace => "3D Raytracing",
+            RasterCategory::Raytrace => "Raytracing",
             RasterCategory::RealtimeIonosphere => "Realtime ionosphere",
             RasterCategory::RealtimeGround => "Realtime ground",
             RasterCategory::RealtimeMagnetic => "Realtime geomagnetic",
@@ -8287,8 +8283,9 @@ impl RasterCategory {
 }
 
 /// The raster layers: one is drawn at a time.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 enum Raster {
+    #[serde(skip)]
     Raytrace(raytraces::map::Output),
     Aurora,
     Drap,
@@ -8395,7 +8392,7 @@ impl Raster {
     fn hint(self) -> String {
         let fixed = match self {
             Raster::Raytrace(k) if k.empty => "No data for this output in the completed raytrace.",
-            Raster::Raytrace(_) => "Select this raytrace output and hover over the map for link details.",
+            Raster::Raytrace(_) => "Select this raytrace output and hover over a cell for link details.",
             Raster::Wamipe(k) => {
                 return k
                     .hint()
@@ -8573,8 +8570,8 @@ impl Raster {
     }
 }
 
-fn load_map_settings(locations: &LocationStore) -> (f64, Option<String>) {
-    let settings = locations
+fn load_map_settings(locations: &LocationStore) -> (f64, Option<String>, serde_json::Value) {
+    let mut settings = locations
         .dir()
         .and_then(|dir| std::fs::read(dir.join("settings.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -8583,7 +8580,8 @@ fn load_map_settings(locations: &LocationStore) -> (f64, Option<String>) {
     let limit = settings["cache_limit_mb"].as_f64()
         .map_or(default, |mb| mb.clamp(crate::cache::MIN_BYTES as f64 / 1048576.0, default));
     let station = settings["default_station_a"].as_str().map(str::to_owned);
-    (limit, station)
+    let menu = settings.get_mut("menu").map(serde_json::Value::take).unwrap_or_default();
+    (limit, station, menu)
 }
 
 fn launch_station_a(
@@ -8611,7 +8609,7 @@ fn startup_station_picker(
         ui.strong(tr("Station A at startup")).reveal("Station A at startup");
         ui.add_enabled_ui(!locations.is_empty(), |ui| {
             egui::ComboBox::from_id_salt("default_station_a")
-                .width(260.)
+                .width(260.).truncate()
                 .height(320.)
                 .selected_text(selected.map(label).unwrap_or_else(|| tr("None").to_owned()))
                 .show_ui(ui, |ui| {
@@ -8630,6 +8628,98 @@ fn startup_station_picker(
 
 fn point_text(p: LatLon) -> String {
     format!("{:.4}°, {:.4}°", p.lat, p.lon)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expanded {
+    Map(ViewKind),
+    Slice,
+    Charts,
+    Prediction,
+}
+
+// Paint corner marks directly, independent of the selected language's font.
+pub(crate) fn expand_button(ui: &mut egui::Ui, expanded: bool, at: Option<Pos2>) -> bool {
+    let size = Vec2::splat(23.);
+    let response = if let Some(pos) = at {
+        ui.allocate_rect(Rect::from_min_size(pos, size), Sense::click())
+    } else {
+        ui.allocate_response(size, Sense::click())
+    };
+    let label = tr(if expanded { "Restore layout" } else { "Full screen" });
+    let response = response.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let painter = ui.painter();
+    let background = if response.hovered() { ui.visuals().selection.bg_fill } else { Color32::from_black_alpha(170) };
+    painter.rect_filled(response.rect, 4., background);
+    let stroke = Stroke::new(1.6, Color32::WHITE);
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            let v = Vec2::new(x, y);
+            let corner = response.rect.center() + v * if expanded { 2. } else { 6. };
+            let arm = v * if expanded { 4. } else { -4. };
+            painter.line_segment([corner, corner + Vec2::new(arm.x, 0.)], stroke);
+            painter.line_segment([corner, corner + Vec2::new(0., arm.y)], stroke);
+        }
+    }
+    response.clicked()
+}
+
+fn expand_pane(ui: &mut egui::Ui, focus: &mut Option<Expanded>, pane: Expanded, at: Option<Pos2>) {
+    let selected = *focus == Some(pane);
+    if expand_button(ui, selected, at) {
+        *focus = (!selected).then_some(pane);
+        ui.ctx().request_repaint();
+    }
+}
+
+pub(crate) fn back_arrow(ui: &mut egui::Ui) -> bool {
+    let back = ui
+        .add(egui::Button::new("").min_size(egui::vec2(36., 26.)))
+        .on_hover_text(tr("Back"));
+    back.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tr("Back")));
+    let stroke = ui.style().interact(&back).fg_stroke;
+    ui.painter().arrow(
+        back.rect.center() + egui::vec2(9., 0.),
+        egui::vec2(-18., 0.),
+        egui::Stroke::new(1.8, stroke.color),
+    );
+    back.clicked()
+}
+
+/// Combine the full layer name and metadata in one tooltip, including for
+/// checkbox rows where egui does not supply the elided text automatically.
+pub(crate) fn row_hint(row: egui::Response, name: &str, hint: &str) -> egui::Response {
+    row.on_hover_ui(|ui| {
+        if hint.starts_with(name) {
+            ui.label(hint);
+            return;
+        }
+        ui.label(name);
+        if !hint.is_empty() {
+            ui.small(hint);
+        }
+    })
+}
+
+/// Leave enough room for the adjacent selector even with a long translation.
+pub(crate) fn control_label(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let width = (ui.available_width() - 72. - ui.spacing().item_spacing.x).max(30.);
+    ui.allocate_ui(egui::vec2(width, ui.spacing().interact_size.y), |ui| {
+        ui.add(egui::Label::new(label).truncate())
+    })
+    .inner
+}
+
+/// Lay out the trailing controls first and give the title the remaining width.
+/// A bounded row keeps the vertical alignment independent of scroll area height.
+pub(crate) fn action_row<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        egui::Layout::right_to_left(egui::Align::Center),
+        contents,
+    )
+    .inner
 }
 
 fn close_button(ui: &mut egui::Ui, tooltip: &str) -> bool {
@@ -8663,6 +8753,47 @@ fn paint_close_button(ui: &egui::Ui, response: egui::Response, tooltip: &str) ->
 
 const MIN_SLICE_HEIGHT: f32 = 180.0;
 
+fn raytrace_dock(ui: &mut egui::Ui, open: &mut bool, controls: impl FnOnce(&mut egui::Ui)) {
+    egui::Panel::right("raytrace_controls")
+        .resizable(false)
+        .default_size(330.0)
+        .show_collapsible(ui, open, |ui| {
+            ui.add_space(8.0);
+            ui.heading(tr("Raytracing")).reveal("Raytracing");
+            ui.separator();
+            controls(ui);
+        });
+}
+
+/// Anchor to the live panel boundary, including while egui animates it closed.
+fn menu_handle(ui: &egui::Ui, left: bool, open: &mut bool) -> Rect {
+    let area = ui.available_rect_before_wrap();
+    let size = Vec2::new(18., 58.);
+    let edge = if left { area.left_center() } else { area.right_center() };
+    egui::Area::new(egui::Id::unique(("menu_handle", left)))
+        .order(egui::Order::Foreground)
+        // The area stays inside the window when the panel is fully closed.
+        .pivot(Align2::CENTER_CENTER)
+        .fixed_pos(edge)
+        .default_size(size)
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let label = if *open { "Collapse this panel" } else if left { "Menu" } else { "Raytracing" };
+            let response = response.on_hover_text(tr(label)).on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(label)));
+            let visuals = ui.style().interact(&response);
+            ui.painter().rect_filled(rect, 5., visuals.bg_fill);
+            let c = rect.center();
+            let dx = if left == *open { -3. } else { 3. };
+            for dy in [-6., 6.] {
+                ui.painter().line_segment([c + Vec2::new(-dx, dy), c + Vec2::new(dx, 0.)], Stroke::new(2., visuals.text_color()));
+            }
+            if response.clicked() { *open = !*open; }
+            rect
+        }).inner
+}
+
 fn slice_dock(available: f32) -> egui::Panel {
     let max = (available - 96.0).max(MIN_SLICE_HEIGHT).min(available);
     egui::Panel::bottom("slice")
@@ -8673,39 +8804,35 @@ fn slice_dock(available: f32) -> egui::Panel {
 
 impl eframe::App for TrayzersApp {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.save_menu(true);
         if let Some(gl) = gl {
             self.map_rays.destroy(gl);
+            self.graphs.release_unused(gl, true);
+            for cache in self.slice_rays.values_mut() { cache.release(gl); }
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_start = std::time::Instant::now();
+        // Keep all ordinary UI, shortcuts, worker polling and feed updates
+        // out of the benchmark, including while its workers are cancelling.
+        if self.benchmark.active() {
+            egui::CentralPanel::default().show(ui, |ui| self.benchmark.running_ui(ui));
+            return;
+        }
         self.sync_feeds();
         let ctx = ui.ctx().clone();
+        self.library.python.poll(&ctx);
         self.raytraces.poll(&ctx);
         self.live_verify.poll(&ctx);
         self.transfers.poll(&ctx, &mut self.raytraces, &mut self.ray_maps);
-        let revision = self.ray_maps.revision();
         self.ray_maps.poll(&ctx);
-        if revision != self.ray_maps.revision() {
-            // Preserve automatic display of a completed run through the same
-            // exclusive selection used by the raster picker.
-            if let Some(output) = self.ray_maps.current_output(self.center, self.tx_is_a) {
-                self.select_raster(raster_picker::Choice::Layer(Some(Raster::Raytrace(output))));
-            } else {
-                self.ray_maps.select(None);
-            }
-        }
         self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
         self.map_rays.poll(&ctx, &self.raytraces, &self.ray_maps);
         if let Some(gl) = frame.gl() {
-            self.map_rays.release_unused(gl, self.interactive);
-        }
-        // The benchmark is the sole input surface while it owns the UI.
-        // Skip app shortcuts, drag/drop and other interactive windows.
-        if self.library.benchmark.active() {
-            egui::CentralPanel::default().show(ui, |ui| self.library.benchmark.running_ui(ui));
-            return;
+            self.map_rays.release_unused(gl, self.interactive, self.location_view);
+            self.graphs.release_unused(gl, false);
+            for cache in self.slice_rays.values_mut() { cache.release_unused(gl, self.slice_open); }
         }
         // The model configs' maps follow what is saved in the Library.
         self.iono_configs.poll_sami3();
@@ -8753,6 +8880,7 @@ impl eframe::App for TrayzersApp {
         // The spot filter follows the stations.
         self.spot_cfg.station_a = Some(self.center);
         self.spot_cfg.station_b = self.slice_target;
+        self.save_menu(false);
         self.handle_screenshot(&ctx);
         // Antenna project files dropped on the window are imported.
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -8787,15 +8915,34 @@ impl eframe::App for TrayzersApp {
         }
         self.sync_adhoc();
         self.refresh_terrain_result();
-        egui::Panel::bottom("utility")
-            .resizable(false)
-            .show(ui, |ui| self.utility_bar(ui));
+        self.expanded = self.expanded.filter(|pane| match pane {
+            Expanded::Map(ViewKind::Azimuth) => true,
+            Expanded::Map(ViewKind::Interactive) => self.interactive,
+            Expanded::Map(ViewKind::Location) => self.location_view,
+            Expanded::Slice => self.slice_open && self.slice_target.is_some(),
+            Expanded::Charts => self.layers.indices,
+            Expanded::Prediction => self.models2.panel.is_some(),
+        });
+        if self.expanded.is_some() && !egui::Popup::is_any_open(&ctx)
+            && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.expanded = None;
+        }
+        if self.expanded.is_none()
+            && !self.graphs.expanded()
+            && !self.live_verify.expanded()
+            && !self.library.expanded()
+        {
+            egui::Panel::bottom("utility")
+                .resizable(false)
+                .show(ui, |ui| self.utility_bar(ui));
+        }
         if let Some(view) = self.transfers.dialog(&ctx, &mut self.raytraces, &self.ray_maps) {
             self.graphs.open = false;
             self.live_verify.open = false;
             self.job_log.open = false;
             self.library.open = false;
             self.settings_open = false;
+            self.benchmark.open = false;
             self.show_raytrace(view);
         }
         self.find_shortcut(ui);
@@ -8837,18 +8984,6 @@ impl eframe::App for TrayzersApp {
         let library_shown = self.library.open || !actions.is_empty();
         for a in actions {
             match a {
-                LibAction::RunBenchmark => {
-                    let ground = self.ray_ground();
-                    let mut benchmark = std::mem::take(&mut self.library.benchmark);
-                    benchmark.start(
-                        &self.locations, self.iono_configs.items(), &self.antennas,
-                        |c, time| self.model_inputs(c, c.snapshot_time().unwrap_or(time)),
-                        |d| self.model_env(d), ground, Arc::clone(&self.voa),
-                        self.ray_maps.running() || self.raytraces.running(),
-                    );
-                    self.library.benchmark = benchmark;
-                    ctx.request_repaint();
-                }
                 LibAction::FetchTerrain(id) => {
                     self.terrain_failed.remove(&id);
                     self.apply_staged_terrain();
@@ -8868,11 +9003,37 @@ impl eframe::App for TrayzersApp {
             }
         }
         if library_shown {
+            self.benchmark.open = false;
             self.graphs.open = false;
             self.live_verify.open = false;
             self.job_log.open = false;
             self.settings_open = false;
             ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
+        if self.benchmark.open {
+            let busy = self.ray_maps.running() || self.raytraces.running() || self.live_verify.running();
+            let wam = self.live_density();
+            let stations = self.stations.each_ref().map(|pick| {
+                pick.as_ref().map(|p| (p.location.as_str(), p.placement.as_deref()))
+            });
+            let run = egui::CentralPanel::default().show(ui, |ui| {
+                self.benchmark.show(
+                    ui, &self.locations, self.iono_configs.items(), &self.antennas,
+                    wam.as_ref(), stations, busy,
+                )
+            }).inner;
+            if let Some(index) = run {
+                let mut benchmark = std::mem::take(&mut self.benchmark);
+                benchmark.start(
+                    index, &self.locations, self.iono_configs.items(), &self.antennas, wam.as_ref(),
+                    |input, time| self.ray_drivers_at(input, time),
+                    |d| self.model_env(d), self.ray_ground(), Arc::clone(&self.voa),
+                    busy,
+                );
+                self.benchmark = benchmark;
+                ctx.request_repaint();
+            }
             return;
         }
         if self.graphs.open {
@@ -8913,18 +9074,47 @@ impl eframe::App for TrayzersApp {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
+        if let Some(pane) = self.expanded {
+            self.spots.set_config(&self.spot_cfg);
+            self.sync_slice_density(&ctx);
+            let mut indicator = slice::MapIndicator::default();
+            egui::CentralPanel::default().show(ui, |ui| match pane {
+                Expanded::Slice => self.slice_with_buttons(ui, &mut indicator),
+                Expanded::Charts => self.charts_panel(ui),
+                Expanded::Prediction => self.models2_panel(ui),
+                Expanded::Map(_) => {
+                    self.slice_hover_km = None;
+                    self.map_area(&ctx, ui, &mut indicator);
+                }
+            });
+            ctx.request_repaint_after(Duration::from_secs(1));
+            return;
+        }
         let mut open = self.panel_open;
         egui::Panel::left("controls")
             .resizable(false)
-            .default_size(290.0)
+            .default_size(320.0)
             .show_collapsible(ui, &mut open, |ui| {
                 self.panel_header(ui);
                 egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
             });
         // Keep the spot workers in sync even when the map isn't drawing paths.
         self.spots.set_config(&self.spot_cfg);
-        // Hide can close the panel from within the callback.
-        self.panel_open &= open;
+        self.panel_open = open;
+
+        let mut open = self.right_panel_open;
+        raytrace_dock(ui, &mut open, |ui| {
+            self.transfers.footer(ui);
+            egui::ScrollArea::vertical().show(ui, |ui| self.raytracing_section(ui));
+        });
+        self.right_panel_open = open;
+        menu_handle(ui, true, &mut self.panel_open);
+        menu_handle(ui, false, &mut self.right_panel_open);
+
+        // Dock above the utility bar, below the resizable charts and slice.
+        let now = Utc::now();
+        let frame = self.dipole_frame(Wmm::decimal_year(now));
+        self.time_panel.show(ui, now, [Some(self.center), self.slice_target], &frame);
 
         // A saved location or an unsaved map point can supply station B.
         let has_b = self.slice_target.is_some();
@@ -8963,16 +9153,7 @@ impl eframe::App for TrayzersApp {
         if has_b {
             let mut slice_open = self.slice_open;
             slice_dock(ui.available_height()).show_collapsible(ui, &mut slice_open, |ui| {
-                let rect = ui.available_rect_before_wrap();
-                self.slice_panel(ui, &mut indicator);
-                let x = Rect::from_min_size(
-                    Pos2::new(rect.right() - 24.0, rect.top() + 2.0),
-                    Vec2::splat(20.0),
-                );
-                let response = ui.allocate_rect(x, Sense::click());
-                if paint_close_button(ui, response, "Close slice view") {
-                    self.slice_open = false;
-                }
+                self.slice_with_buttons(ui, &mut indicator);
             });
             self.slice_open &= slice_open;
         }
@@ -9056,7 +9237,7 @@ mod startup_station_tests {
         store.create("Home", LatLon::new(52., 20.), 8.).unwrap();
 
         let mut store = open();
-        let (mb, saved) = load_map_settings(&store);
+        let (mb, saved, _) = load_map_settings(&store);
         assert_eq!(mb, 240.);
         let selected = launch_station_a(&startup, &store, saved.as_deref()).unwrap();
         assert_eq!(store.items()[selected].name, "Z / Station");
@@ -9211,6 +9392,167 @@ mod slice_layout_tests {
         assert_eq!(reverse, [forward[1].clone(), forward[0].clone()]);
         let other = spot_endpoints(&spot, true, [Some((LatLon::new(40., -75.1), &tx)), None]);
         assert!(other.iter().all(|(_, pick)| pick.is_none()));
+    }
+
+    #[test]
+    fn copying_a_highlighted_label_emits_native_clipboard_text() {
+        use crate::app::layer_picker::input::click;
+        let ctx = egui::Context::default();
+        configure_style(&ctx);
+        let frame = |events| {
+            let mut area = Rect::NOTHING;
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                area = ui.label("North 45°").rect;
+            });
+            output.textures_delta.clear();
+            (area, output.platform_output.commands)
+        };
+        let (label, _) = frame(vec![]);
+        let start = label.left_center() + Vec2::new(0.5, 0.);
+        let end = label.right_center() - Vec2::new(0.5, 0.);
+        frame(click(start, true));
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(click(end, false));
+        let (_, commands) = frame(vec![egui::Event::Copy]);
+        assert!(commands.iter().any(|cmd| {
+            matches!(cmd, egui::OutputCommand::CopyText(text) if text == "North 45°")
+        }));
+    }
+
+    #[test]
+    fn menu_handles_straddle_the_dividers_and_reopen_from_the_window_edges() {
+        use crate::app::layer_picker::input::click;
+        for left in [true, false] {
+            let ctx = egui::Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 600.));
+            let frame = |open: &mut bool, events| {
+                let mut handle = Rect::NOTHING;
+                let mut output = ctx.run_ui(
+                    egui::RawInput { events, screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        if *open {
+                            let panel = if left { egui::Panel::left("left") } else { egui::Panel::right("right") };
+                            panel.exact_size(300.).show(ui, |_| {});
+                        }
+                        handle = menu_handle(ui, left, open);
+                    },
+                );
+                output.textures_delta.clear();
+                handle
+            };
+            let mut open = true;
+            for was_open in [true, false] {
+                frame(&mut open, vec![]);
+                let handle = frame(&mut open, vec![]);
+                let inset = if was_open { 300. } else { handle.width() / 2. };
+                let expected = if left { screen.left() + inset } else { screen.right() - inset };
+                assert!((handle.center().x - expected).abs() < 1.);
+                assert!(screen.contains_rect(handle));
+                frame(&mut open, click(handle.center(), true));
+                frame(&mut open, click(handle.center(), false));
+                assert_ne!(open, was_open);
+            }
+        }
+    }
+
+    #[test]
+    fn right_dock_pins_title_footer_and_centered_handle() {
+        use crate::app::layer_picker::input::click;
+        let ctx = egui::Context::default();
+        let mut open = true;
+        let frame = |open: &mut bool, events| {
+            let mut control = None;
+            let mut handle = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 600.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    raytrace_dock(ui, open, |ui| {
+                        raytraces::transfer::Transfers::default().footer(ui);
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            control = Some(ui.label("Run raytrace").rect);
+                            ui.add_space(1000.);
+                        });
+                    });
+                    handle = menu_handle(ui, false, open);
+                },
+            );
+            output.textures_delta.clear();
+            let text = |label: &str| output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            });
+            if let Some(import) = text("Import") {
+                assert!(import.bottom() > 560. && import.right() < text("Export").unwrap().left() && text("Export").unwrap().right() > 960.);
+            } else {
+                assert!(text("Raytracing").is_none());
+            }
+            assert!(text("Hide").is_none());
+            (control, text("Raytracing"), handle)
+        };
+        let (control, heading, handle) = frame(&mut open, vec![]);
+        let (control, heading) = (control.unwrap(), heading.unwrap());
+        assert!(heading.top() >= 8.);
+        assert!((handle.center().y - 300.).abs() < 2.);
+        assert!(control.top() > heading.bottom() && control.top() < 100.);
+        assert!((control.left() - heading.left()).abs() < 2.);
+        find::navigate(&ctx, find::Target::Control("Raytracing", "Raytracing"));
+        assert!(frame(&mut open, vec![]).0.is_some());
+        frame(&mut open, click(heading.center(), true));
+        frame(&mut open, click(heading.center(), false));
+        assert!(frame(&mut open, vec![]).0.is_some());
+        frame(&mut open, click(handle.center(), true));
+        frame(&mut open, click(handle.center(), false));
+        assert!(!open);
+    }
+
+    #[test]
+    fn ray_controls_preserve_slice_and_map_heights() {
+        for width in [245., 410., 900.] {
+            let ctx = egui::Context::default();
+            configure_style(&ctx);
+            ctx.all_styles_mut(|style| {
+                style.animation_time = 0.;
+                style
+                    .text_styles
+                    .get_mut(&egui::TextStyle::Button)
+                    .unwrap()
+                    .size = 18.;
+            });
+            let mut view = slice::SliceTransform::default();
+            let mut frame = |initial: bool, rays: bool| {
+                let mut heights = (0., 0.);
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 700.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut dock = slice_dock(ui.available_height());
+                        if initial {
+                            dock = dock.exact_size(234.);
+                        }
+                        dock.show_collapsible(ui, &mut true, |ui| {
+                            let rect = ui.available_rect_before_wrap();
+                            let response = ui.allocate_rect(rect, Sense::click_and_drag());
+                            view.interact(&response, rays);
+                            view.controls(ui, rect, false, rays.then_some(50.));
+                            heights.0 = rect.height();
+                        });
+                        heights.1 = ui.available_height();
+                    },
+                );
+                output.textures_delta.clear();
+                heights
+            };
+            let expected = frame(true, false);
+            for rays in [false, true, true, true, false] {
+                assert_eq!(frame(false, rays), expected, "width {width}, rays {rays}");
+            }
+        }
     }
 
     #[test]

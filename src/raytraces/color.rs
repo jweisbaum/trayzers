@@ -1,8 +1,8 @@
-//! Display-only mapping shared by all enabled traces on the current slice.
+//! Display-only mapping for a raytrace and its legend.
 use super::RayMetrics;
 use egui::{Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Vec2};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ColorBy {
     #[default]
     Layer,
@@ -27,7 +27,7 @@ impl ColorBy {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Layer => "Layer",
+            Self::Layer => "Raytrace",
             Self::Signal => "Signal strength",
             Self::Loss => "Path loss",
             Self::Absorption => "Absorption",
@@ -39,7 +39,7 @@ impl ColorBy {
 
     pub(crate) fn hint(self) -> &'static str {
         match self {
-            Self::Layer => "Use a different color for each raytrace layer.",
+            Self::Layer => "Use a different color for each raytrace.",
             Self::Signal => "Estimated received power in dBm at the selected transmit power. Yellow is stronger.",
             Self::Loss => "Net loss in dB including antenna gains, independent of transmit power. Yellow means less loss.",
             Self::Absorption => "Ionospheric absorption in dB, excluding spreading and ground reflections. Yellow means less absorption.",
@@ -333,7 +333,7 @@ mod tests {
             let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(215., 24.));
             for n in 1..=3 {
                 let key = ColorBy::Signal.scale(rays[..n].iter());
-                let used = key.legend(ui.painter(), area, &FontId::proportional(12.));
+                let used = key.legend(ui.painter(), area, &FontId::proportional(crate::MIN_FONT_PT));
                 assert!(used > 0. && used - 16. <= area.width());
             }
         });

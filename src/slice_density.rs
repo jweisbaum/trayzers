@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub enum Input {
     WamIpe(Arc<wamipe::Density>),
     Config(IonoConfig, Drivers, Env),
@@ -29,7 +30,7 @@ pub struct Grid {
 
 pub fn sample(section: Section, input: &Input, cancelled: &AtomicBool) -> Result<Grid, String> {
     let check = || {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled.load(Ordering::Relaxed) || crate::priority::active() {
             Err("Density sampling cancelled.".to_owned())
         } else {
             Ok(())

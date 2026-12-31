@@ -11,6 +11,7 @@ struct Branch<'a> {
     peak: f64,
     // A later qualifying hop also needs its prefix drawn exactly once.
     continuation: Option<f64>,
+    arrival_miss_km: Option<f64>,
     end_km: f64,
 }
 
@@ -40,6 +41,7 @@ fn branches<'a>(trace: &'a Trace, normal: Vec3, o: &Options) -> Vec<Branch<'a>> 
             parent,
             peak: 0.,
             continuation: None,
+            arrival_miss_km: None,
             end_km: 0.,
         });
     }
@@ -57,6 +59,7 @@ fn branches<'a>(trace: &'a Trace, normal: Vec3, o: &Options) -> Vec<Branch<'a>> 
             parent,
             peak: 0.,
             continuation: None,
+            arrival_miss_km: None,
             end_km: 0.,
         });
     }
@@ -108,6 +111,25 @@ impl Plot {
             check_cancelled(ctl)?;
             for trace in &survey.traces {
                 let mut legs = branches(trace, self.normal, o);
+                // A split fan can have several returns that share an earlier
+                // hop. Propagate only toward the launch, never to siblings.
+                if self.volume {
+                    for i in (0..legs.len()).rev() {
+                        let (prior, rest) = legs.split_at_mut(i);
+                        let b = &mut rest[0];
+                        let Some(hit) = b.hit else { continue };
+                        if o.off_gc.policy != PathPolicy::OffGreatCircleOnly
+                            || b.peak.abs() >= o.off_gc.threshold_km
+                        {
+                            let miss = hit.at.distance(target);
+                            b.arrival_miss_km = Some(b.arrival_miss_km.map_or(miss, |d| d.min(miss)));
+                        }
+                        if let (Some(j), Some(miss)) = (b.parent, b.arrival_miss_km) {
+                            let parent = &mut prior[j].arrival_miss_km;
+                            *parent = Some(parent.map_or(miss, |d| d.min(miss)));
+                        }
+                    }
+                }
                 for i in 0..legs.len() {
                     let (prior, rest) = legs.split_at_mut(i);
                     let b = &mut rest[0];
@@ -137,7 +159,7 @@ impl Plot {
                         if let Some(spread) = hit.spreading_km {
                             label.push_str(&format!(" · spreading {spread:.1} km"));
                         }
-                        let metrics = landing(hit, hit.dbm1(tx, None, o.mhz), &service, o.mhz);
+                        let metrics = landing(hit, tx, hit.dbm1(tx, None, o.mhz), &service, o.mhz);
                         let signal = received(&service, metrics.signal_dbm);
                         let distance = if self.volume {
                             "ground track"
@@ -148,7 +170,7 @@ impl Plot {
                             " · {distance} {:.1} km · {signal}",
                             hit.surface_km
                         ));
-                        label.push_str(&pattern_gains(hit, tx, None));
+                        label.push_str(&pattern_gains(&metrics));
                         (mode, label, metrics)
                     } else {
                         let hop = parent.and_then(|p| p.hit).map_or(1, |h| h.hops + 1);
@@ -157,6 +179,7 @@ impl Plot {
                             Mode::Scalar,
                             label,
                             RayMetrics {
+                                takeoff_gain_dbi: pattern_gain(tx, trace.launch, None),
                                 launch_az_deg: Some(trace.launch.az_deg),
                                 escaped: b.leg.stop == Stop::Escape,
                                 unreported_mode: true,
@@ -179,6 +202,9 @@ impl Plot {
                             label.push_str(&route_label(class, b.peak, trace.launch.az_deg));
                         }
                     }
+                    let mut metrics = metrics;
+                    metrics.arrival_miss_km = b.arrival_miss_km;
+                    metrics.off_circle = Some(self.volume && (prefix || class == PathClass::OffGreatCircle));
                     b.end_km = self.leg(b.leg, start, mode, &label, metrics)?;
                     returns += usize::from(
                         b.hit.is_some() && !prefix && (0.0..=self.max_km).contains(&b.end_km),
@@ -221,7 +247,7 @@ impl Plot {
             }
         }
         if filtered > 0 && self.rays.is_empty() {
-            summary.push_str(&format!(". No visible ray met the {} km cross-track threshold. Try Either or a smaller threshold.", o.off_gc.threshold_km));
+            summary.push_str(&format!(". No visible ray met the {} km cross-track threshold. Try Great-Circle or Non-GC or a smaller threshold.", o.off_gc.threshold_km));
         }
         Ok(summary)
     }
@@ -285,6 +311,8 @@ mod tests {
         o.off_gc.policy = PathPolicy::OffGreatCircleOnly;
         let filtered = solve(&o, &Tilt).unwrap();
         assert_eq!(filtered.rays.len(), 2);
+        let miss = routes[1].hit.unwrap().at.distance(rx.at);
+        assert!(filtered.rays.iter().all(|r| r.metrics.arrival_miss_km == Some(miss)));
         assert!(filtered.rays[0].label.contains("part of Non-great-circle"));
         assert!(filtered.rays[1].label.contains("Non-great-circle"));
         assert!(filtered.summary.contains("returns in view 1"));

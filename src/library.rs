@@ -6,6 +6,7 @@
 //! (choosing a station, fetching terrain), so the window never reaches into
 //! the map state.
 
+use crate::units::WithUnit;
 use crate::i18n::tr;
 use crate::antenna::store::{AntennaStore, SolveQueue};
 use crate::antenna::view::{self, Orientation, View3d};
@@ -27,7 +28,7 @@ pub enum Tab {
     Locations,
     Antennas,
     IonoModels,
-    Benchmark,
+    Python,
 }
 
 /// What the window asks the app to do.
@@ -45,7 +46,6 @@ pub enum Action {
     /// The antenna library changed in a way the stations may notice
     /// (an antenna was deleted, so placements were removed).
     PlacementsChanged,
-    RunBenchmark,
 }
 
 /// Terrain state of one location, for the status line.
@@ -114,7 +114,7 @@ pub enum StationTarget {
 /// The elevation around a viewer's location, ready to draw.
 struct DemView {
     at: (u64, u64),
-    patch: crate::dem::Patch,
+    patch: std::sync::Arc<crate::dem::Patch>,
     points: std::sync::Arc<crate::cloud3d::Points>,
 }
 
@@ -133,6 +133,7 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             layers: ViewLayers {
+                rays: true,
                 map: true,
                 ring: true,
                 noise: true,
@@ -157,7 +158,7 @@ impl ViewState {
             self.dem = crate::dem::Patch::load(dir, center).map(|patch| DemView {
                 at,
                 points: std::sync::Arc::new(patch.points(center)),
-                patch,
+                patch: std::sync::Arc::new(patch),
             });
         }
         self.dem.as_ref()
@@ -284,6 +285,7 @@ struct CloudForm {
 /// Which layers a location's view shows.
 #[derive(Clone, Copy)]
 struct ViewLayers {
+    rays: bool,
     /// The street map as the ground of the 3-D view.
     map: bool,
     ring: bool,
@@ -321,6 +323,8 @@ struct GroundLayers<'a> {
 
 /// What the 3-D view shows besides the points.
 struct Scene<'a> {
+    bottom_inset: f32,
+    rays: Option<&'a mut crate::app::MapRays>,
     lidar: bool,
     /// The scan's points laid flat on the map.
     flat: bool,
@@ -382,7 +386,7 @@ fn draw_ground_layers(
     }
     let radius = layers.radius_m;
     let gold = Color32::from_rgb(255, 200, 80);
-    let font = egui::FontId::proportional(11.0);
+    let font = egui::FontId::proportional(crate::MIN_FONT_PT);
     let at = |bearing: f64, frac: f64| lift(bearing, radius * frac, 0.0);
     if layers.ring {
         for (frac, width) in [(1.0, 2.0), (0.5, 1.0)] {
@@ -414,7 +418,6 @@ fn draw_ground_layers(
             }
         }
     }
-    let mut legend: Vec<(Color32, String)> = Vec::new();
     // The terrain horizon: in 3-D a wall on the ring whose top is at the
     // horizon's angle (made taller to be seen); flat, a band outside it.
     if let Some(h) = layers.horizon.filter(|h| h.len() >= 360) {
@@ -451,14 +454,6 @@ fn draw_ground_layers(
             let base: Vec<Option<Pos2>> = (0..=120).map(|k| at(k as f64 * 3.0, foot)).collect();
             broken_line(painter, &base, egui::Stroke::new(1.0, brown.gamma_multiply(0.7)));
         }
-        legend.push((
-            brown,
-            if flat || tall <= 1.0 {
-                format!("terrain horizon {lo:.1}° to {hi:.1}°")
-            } else {
-                format!("terrain horizon {lo:.1}° to {hi:.1}° (drawn {tall:.0}× taller)")
-            },
-        ));
     }
     // Each placement: a mast to its height and its azimuth pattern there.
     for m in layers.marks {
@@ -485,18 +480,17 @@ fn draw_ground_layers(
             let axis = [lift(0.0, 0.0, height), lift(*x_bearing, radius, height)];
             broken_line(painter, &axis, egui::Stroke::new(1.0, m.color.gamma_multiply(0.8)));
         }
-        legend.push((m.color, m.label.clone()));
     }
-    // What the lines are, in the top right corner.
+    // Antenna placement legend in the top right corner.
     let mut y = clip.top() + 8.0;
-    for (color, text) in legend {
-        let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+    for m in layers.marks {
+        let galley = painter.layout_no_wrap(m.label.clone(), font.clone(), Color32::WHITE);
         let size = galley.size() + Vec2::new(22.0, 6.0);
         let back = Rect::from_min_size(Pos2::new(clip.right() - 8.0 - size.x, y), size);
         painter.rect_filled(back, 3.0, Color32::from_black_alpha(170));
         painter.line_segment(
             [back.left_center() + Vec2::new(4.0, 0.0), back.left_center() + Vec2::new(16.0, 0.0)],
-            egui::Stroke::new(2.5, color),
+            egui::Stroke::new(2.5, m.color),
         );
         painter.galley(back.min + Vec2::new(19.0, 3.0), galley, Color32::WHITE);
         y += size.y + 3.0;
@@ -713,6 +707,9 @@ impl CloudForm {
         }
         ui.horizontal_wrapped(|ui| {
             self.view_choice(ui, true);
+            if self.show_3d {
+                crate::i18n::small(ui, "drag to orbit · Shift-drag or right-drag to slide · scroll to zoom · double-click to reset");
+            }
         });
         self.align_rows(ui, position, with_delete);
     }
@@ -732,7 +729,6 @@ impl CloudForm {
                 ui.label(tr("Point size"));
                 ui.add(egui::Slider::new(&mut self.point_scale, 0.3..=4.0).show_value(false));
             }
-            crate::i18n::small(ui, "drag to orbit · Shift-drag or right-drag to slide · scroll to zoom · double-click to reset");
         }
     }
 
@@ -751,7 +747,7 @@ impl CloudForm {
                     .speed(0.05)
                     .range(-360.0..=360.0)
                     .fixed_decimals(2)
-                    .suffix("°"),
+                    .with_unit("°"),
             )
             .on_hover_text(tr("Bearing of the scan's northing axis, clockwise from true north"));
             ui.label(tr("Scale"));
@@ -760,7 +756,7 @@ impl CloudForm {
                     .speed(0.0005)
                     .range(0.001..=1000.0)
                     .fixed_decimals(4)
-                    .suffix(tr(" m/unit")),
+                    .with_unit(tr(" m/unit")),
             )
             .on_hover_text(tr("Metres on the ground per unit of the file: 1 for metres, 0.3048 for feet"));
             ui.label(tr("Opacity"));
@@ -997,6 +993,9 @@ impl CloudForm {
                 note = Some(format!("The 3D view is not available on this display: {problem}"));
             }
         }
+        if let Some(rays) = scene.rays {
+            rays.local_3d(&painter, rect, frame, cam, reach, dem.map(|(d, _)| &d.patch));
+        }
         draw_ground_layers(&painter, rect, &on_ground, &lift, false, &scene.ground);
         if let Some(p) = position {
             // The position: a pole standing on the ground level, labelled
@@ -1007,7 +1006,7 @@ impl CloudForm {
                 painter.circle_stroke(a, 6.0, egui::Stroke::new(2.0, red));
                 painter.circle_filled(b, 3.0, red);
                 let text = format!("{}°, {}°", fmt_deg(p.lat), fmt_deg(p.lon));
-                let font = egui::FontId::proportional(12.0);
+                let font = egui::FontId::proportional(crate::MIN_FONT_PT);
                 let at_label = b + Vec2::new(8.0, -2.0);
                 let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
                 let back = egui::Align2::LEFT_CENTER
@@ -1037,7 +1036,7 @@ impl CloudForm {
                     } else {
                         format!("LiDAR scan {away:.0} m")
                     };
-                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+                    let galley = painter.layout_no_wrap(text, egui::FontId::proportional(crate::MIN_FONT_PT), Color32::WHITE);
                     let back = egui::Align2::CENTER_CENTER
                         .anchor_size(edge - dir * 62.0, galley.size())
                         .expand(4.0);
@@ -1047,20 +1046,21 @@ impl CloudForm {
             }
         }
         if let Some(text) = note.filter(|t| !t.is_empty()) {
-            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::from_gray(220));
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(crate::MIN_FONT_PT), Color32::from_gray(220));
             let back = egui::Align2::CENTER_TOP
                 .anchor_size(rect.center_top() + Vec2::new(0.0, 10.0), galley.size())
                 .expand(4.0);
             painter.rect_filled(back, 3.0, Color32::from_black_alpha(170));
             painter.galley(back.min + Vec2::splat(4.0), galley, Color32::from_gray(220));
         }
+        let footer = rect.bottom() - scene.bottom_inset;
         // Compass: which way true north lies on screen.
         let tip = [cam.target[0], cam.target[1] + cam.dist * 0.05, cam.target[2]];
         if let (Some(a), Some(b)) = (at(cam.target), at(tip)) {
             let dir = b - a;
             if dir.length() > 1e-6 {
                 let dir = dir.normalized();
-                let c = rect.left_bottom() + Vec2::new(34.0, -34.0);
+                let c = Pos2::new(rect.left() + 38., footer - 38.);
                 let stroke = egui::Stroke::new(2.0, Color32::from_rgb(255, 200, 80));
                 painter.circle_filled(c, 22.0, Color32::from_black_alpha(140));
                 painter.circle_stroke(c, 22.0, egui::Stroke::new(1.0, Color32::from_gray(90)));
@@ -1069,7 +1069,7 @@ impl CloudForm {
                     c + dir * 30.0,
                     egui::Align2::CENTER_CENTER,
                     "N",
-                    egui::FontId::proportional(12.0),
+                    egui::FontId::proportional(crate::MIN_FONT_PT),
                     Color32::from_rgb(255, 200, 80),
                 );
             }
@@ -1086,9 +1086,12 @@ impl CloudForm {
             corner.push("© OpenStreetMap contributors".to_owned());
         }
         if !corner.is_empty() {
-            let galley = painter.layout_no_wrap(corner.join("  ·  "), egui::FontId::proportional(11.0), Color32::WHITE);
+            let galley = painter.layout(
+                corner.join("  ·  "), egui::FontId::proportional(crate::MIN_FONT_PT),
+                Color32::WHITE, (rect.width() - 90.).max(1.),
+            );
             let back = egui::Align2::RIGHT_BOTTOM
-                .anchor_size(rect.right_bottom() + Vec2::new(-6.0, -6.0), galley.size() + Vec2::splat(6.0));
+                .anchor_size(Pos2::new(rect.right() - 6., footer - 6.), galley.size() + Vec2::splat(6.0));
             painter.rect_filled(back, 3.0, Color32::from_black_alpha(150));
             painter.galley(back.min + Vec2::splat(3.0), galley, Color32::WHITE);
         }
@@ -1387,8 +1390,9 @@ impl LocForm {
 
 pub struct Library {
     pub open: bool,
+    map_expanded: bool,
     pub tab: Tab,
-    pub benchmark: crate::raytraces::benchmark::Page,
+    pub(crate) python: crate::raytraces::python::Manager,
 
     loc_query: String,
     pub loc_selected: Option<String>,
@@ -1457,8 +1461,9 @@ impl Default for Library {
     fn default() -> Self {
         Self {
             open: false,
+            map_expanded: false,
             tab: Tab::Locations,
-            benchmark: Default::default(),
+            python: Default::default(),
             loc_query: String::new(),
             loc_selected: None,
             loc_notice: None,
@@ -1652,7 +1657,7 @@ pub(crate) fn picker<T>(
                 .show(ui, |ui| {
                     for item in matches {
                         let (label, detail, selected) = row_info(&item);
-                        let resp = ui.selectable_label(selected, label);
+                        let resp = ui.add(egui::Button::selectable(selected, label).truncate());
                         if enter || resp.clicked() {
                             label.clone_into(query);
                             picked = Some(item);
@@ -1660,9 +1665,7 @@ pub(crate) fn picker<T>(
                             ui.close();
                             break;
                         }
-                        if !detail.is_empty() {
-                            resp.on_hover_text(detail);
-                        }
+                        crate::app::row_hint(resp, label, detail);
                     }
                 });
         });
@@ -1909,10 +1912,42 @@ impl Library {
         self.tab = Tab::Locations;
     }
 
+    pub(crate) fn expanded(&self) -> bool {
+        self.open && self.map_expanded && self.tab == Tab::Locations
+    }
+
     /// Draw the Library full screen. Returns the actions the app should apply.
     pub fn show(&mut self, ui: &mut egui::Ui, shared: &mut Shared) -> Vec<Action> {
         let mut actions = Vec::new();
-        ui.horizontal(|ui| {
+        if self.expanded() {
+            // Leave Escape to the drawing tool while placing a noise source.
+            if !ui.ctx().egui_wants_keyboard_input() && !egui::Popup::is_any_open(ui.ctx())
+                && !self.noise_map.as_ref().is_some_and(|m| m.tool.is_some())
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                self.map_expanded = false;
+            } else if self.noise_map.is_some() {
+                self.noise_map_view(ui, shared);
+                self.map_expanded &= self.noise_map.is_some();
+                return actions;
+            } else if self.loc_form.is_some() {
+                self.location_form(ui, shared, &mut actions);
+                self.map_expanded &= self.loc_form.is_some();
+                return actions;
+            } else if self.loc_draft.as_ref().and_then(|d| d.editing.as_deref())
+                .is_some_and(|id| shared.locations.find_id(id).is_some())
+            {
+                self.location_view(ui, shared, 0.);
+                return actions;
+            } else {
+                self.map_expanded = false;
+            }
+        }
+        if self.tab == Tab::Python && self.python.editing() {
+            self.python.show(ui);
+            return actions;
+        }
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button(tr("Back"))
                 .on_hover_text(tr("Return to the map"))
@@ -1938,7 +1973,9 @@ impl Library {
                 Tab::IonoModels,
                 crate::i18n::msg("Ionosphere models ({0})", &[&shared.iono.len()]),
             );
-            ui.selectable_value(&mut self.tab, Tab::Benchmark, tr("Benchmark"));
+            use crate::app::Reveal;
+            ui.selectable_value(&mut self.tab, Tab::Python, tr("Python Raytracers"))
+                .reveal("Python Raytracers");
             if shared.solver.running_count() > 0 {
                 ui.spinner();
                 ui.small(crate::i18n::msg("solving {0}", &[&shared.solver.running_count()]));
@@ -1949,11 +1986,7 @@ impl Library {
             Tab::Locations => self.locations_tab(ui, shared, &mut actions),
             Tab::Antennas => self.antennas_tab(ui, shared, &mut actions),
             Tab::IonoModels => self.iono_tab(ui, shared),
-            Tab::Benchmark => {
-                if self.benchmark.show(ui, shared.locations, shared.iono.items(), shared.antennas) {
-                    actions.push(Action::RunBenchmark);
-                }
-            }
+            Tab::Python => self.python.show(ui),
         }
         actions
     }
@@ -1997,8 +2030,7 @@ impl Library {
                         for i in matches {
                             let e = &shared.locations.items()[i];
                             let selected = self.loc_selected.as_deref() == Some(e.id.as_str());
-                            let text = e.name.clone();
-                            let resp = ui.selectable_label(selected, text);
+                            let resp = ui.add(egui::Button::selectable(selected, &e.name).truncate()).on_hover_text(&e.name);
                             let mut detail = format!(
                                 "{}  {}°, {}°",
                                 e.locator(),
@@ -2068,6 +2100,9 @@ impl Library {
         let mut save = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
+            if crate::app::expand_button(ui, self.map_expanded, None) {
+                self.map_expanded = !self.map_expanded;
+            }
             ui.label(
                 egui::RichText::new(match &editing {
                     Some(e) => crate::i18n::msg("Location of {0}", &[&e.name]),
@@ -2109,7 +2144,8 @@ impl Library {
             let mut resp = ui.add(
                 egui::TextEdit::singleline(text)
                     .hint_text(tr(hint))
-                    .desired_width(190.0),
+                    .desired_width(190.0)
+                    .with_unit(if matches!(field, Some(PosField::LatLon)) { "°" } else { "" }),
             );
             if !hover.is_empty() {
                 resp = resp.on_hover_text(tr(hover));
@@ -2176,6 +2212,8 @@ impl Library {
         let form = self.loc_form.as_mut().expect("form checked above");
         if form.cloud.show_3d && form.cloud.view.is_some() {
             let scene = Scene {
+                bottom_inset: 0.,
+                rays: None,
                 lidar: true,
                 flat: false,
                 map: Some((&mut form.map, shared.tiles)),
@@ -2338,7 +2376,12 @@ impl Library {
         // As the page shows it: unsaved placements and settings included.
         let entry = draft.effective(&shared.locations.items()[idx]);
         let moved = entry.center != shared.locations.items()[idx].center;
-        ui.label(egui::RichText::new(tr("Location view")).strong());
+        ui.horizontal(|ui| {
+            if crate::app::expand_button(ui, self.map_expanded, None) {
+                self.map_expanded = !self.map_expanded;
+            }
+            ui.label(egui::RichText::new(tr("Location view")).strong());
+        });
         let ctx = ViewCtx {
             locations: shared.locations,
             antennas: shared.antennas,
@@ -2359,20 +2402,20 @@ impl Library {
                 terrain: None,
                 editable: true,
                 height,
-                picture: None,
+                rays: None,
             },
         );
     }
 
     /// The location view of the main window: station A or B (`slot`,
     /// chosen here when there is a B), in 2-D or 3-D. The options are at
-    /// the top of `rect` and the picture is in `picture`.
+    /// the top of `rect` and the map fills the rest of it.
     #[allow(clippy::too_many_arguments)]
     pub fn station_view(
         &mut self,
         ui: &mut egui::Ui,
         rect: Rect,
-        picture: Rect,
+        rays: &mut crate::app::MapRays,
         ctx: &ViewCtx,
         target: &StationTarget,
         slot: &mut usize,
@@ -2426,7 +2469,8 @@ impl Library {
             _ => None,
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(6.0)), |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(28.);
                 ui.label(egui::RichText::new(tr("Location view")).strong());
                 ui.selectable_value(slot, 0, tr("Station A"));
                 if have_b {
@@ -2450,7 +2494,7 @@ impl Library {
                     terrain,
                     editable: false,
                     height: 0.0,
-                    picture: Some(picture.shrink(6.0)),
+                    rays: Some(rays),
                 },
             );
         });
@@ -2560,7 +2604,7 @@ impl Library {
                 egui::DragValue::new(&mut draft.height)
                     .speed(0.5)
                     .range(0.0..=10_000.0)
-                    .suffix(" m"),
+                    .with_unit(" m"),
             )
             .on_hover_text(tr("Antenna height used when no placement is selected"));
         });
@@ -2794,7 +2838,7 @@ impl Library {
                                     egui::DragValue::new(&mut edited.height_agl_m)
                                         .speed(0.5)
                                         .range(0.0..=10_000.0)
-                                        .suffix(" m AGL"),
+                                        .with_unit(" m AGL"),
                                 );
                                 ui.label(tr("Model +x bearing"));
                                 let mut az = edited.azimuth_deg;
@@ -2803,8 +2847,8 @@ impl Library {
                                         egui::DragValue::new(&mut az)
                                             .speed(0.5)
                                             .range(-360.0..=720.0)
-                                            .suffix("°")
-                                            .max_decimals(1),
+                                            .max_decimals(1)
+                                            .with_unit("°"),
                                     )
                                     .changed()
                                 {
@@ -2848,7 +2892,7 @@ impl Library {
                                 rect.right_bottom() + Vec2::new(-3.0, -2.0),
                                 egui::Align2::RIGHT_BOTTOM,
                                 tr("© OpenStreetMap contributors"),
-                                egui::FontId::proportional(9.0),
+                                egui::FontId::proportional(crate::MIN_FONT_PT),
                                 Color32::from_gray(210),
                             );
                             match &pattern {
@@ -2877,7 +2921,7 @@ impl Library {
                                         rect.left_top() + Vec2::new(4.0, 2.0),
                                         egui::Align2::LEFT_TOP,
                                         crate::i18n::msg("az cut, {0}° el, north up", &[&format_args!("{:.0}", el)]),
-                                        egui::FontId::proportional(10.0),
+                                        egui::FontId::proportional(crate::MIN_FONT_PT),
                                         Color32::from_gray(170),
                                     );
                                 }
@@ -2886,7 +2930,7 @@ impl Library {
                                         rect.center(),
                                         egui::Align2::CENTER_CENTER,
                                         if shared.solver.is_running(&p.antenna_id) { tr("solving…") } else { tr("no pattern yet") },
-                                        egui::FontId::proportional(12.0),
+                                        egui::FontId::proportional(crate::MIN_FONT_PT),
                                         Color32::from_gray(150),
                                     );
                                 }
@@ -2906,7 +2950,7 @@ impl Library {
                                             pat.gain(el, phi),
                                             pat.takeoff_angle(phi)
                                         ),
-                                        egui::FontId::proportional(10.0),
+                                        egui::FontId::proportional(crate::MIN_FONT_PT),
                                         Color32::from_gray(200),
                                     );
                                 }
@@ -2970,7 +3014,7 @@ impl Library {
                                         } else {
                                             tr("3D, no terrain profile for this location yet  ·  drag to orbit, scroll to zoom")
                                         },
-                                        egui::FontId::proportional(10.0),
+                                        egui::FontId::proportional(crate::MIN_FONT_PT),
                                         Color32::from_gray(170),
                                     );
                                 }
@@ -2979,7 +3023,7 @@ impl Library {
                                         rect3.center(),
                                         egui::Align2::CENTER_CENTER,
                                         tr("no pattern yet"),
-                                        egui::FontId::proportional(12.0),
+                                        egui::FontId::proportional(crate::MIN_FONT_PT),
                                         Color32::from_gray(150),
                                     );
                                 }
@@ -3042,7 +3086,7 @@ impl Library {
                     egui::DragValue::new(&mut self.new_placement_height)
                         .speed(0.5)
                         .range(0.0..=10_000.0)
-                        .suffix(" m AGL"),
+                        .with_unit(" m AGL"),
                 );
                 if ui.button(tr("Add placement")).clicked() {
                     if let Some(aid) = self.new_placement_antenna.clone() {
@@ -3110,12 +3154,12 @@ impl Library {
                     crate::i18n::small(ui, "FEKO .ffe · CST .ffs or ASCII · HFSS .ffd or CSV · openEMS NF2FF .h5");
                     crate::i18n::small(ui, "AN-SOF and COMSOL RF · export a table of theta, phi and total gain in dBi. Include all azimuths and the upper hemisphere.");
                     ui.horizontal(|ui| {
-                        ui.label(tr("Missing MHz"));
-                        ui.add(egui::TextEdit::singleline(&mut self.ant_default_mhz).hint_text(tr("optional")).desired_width(82.));
+                        ui.label(tr("Missing frequency"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_default_mhz).hint_text(tr("optional")).desired_width(82.).with_unit("MHz"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label(tr("HFSS accepted W"));
-                        ui.add(egui::TextEdit::singleline(&mut self.ant_accepted_w).hint_text(tr("optional")).desired_width(68.));
+                        ui.label(tr("HFSS accepted power"));
+                        ui.add(egui::TextEdit::singleline(&mut self.ant_accepted_w).hint_text(tr("optional")).desired_width(68.).with_unit("W"));
                     });
                     crate::i18n::small(ui, "Without accepted power, FFD imports use directivity from the full sphere. External patterns stay fixed across soil and frequency changes.");
                 });
@@ -3209,7 +3253,7 @@ impl Library {
                         for i in matches {
                             let e = &shared.antennas.items()[i];
                             let selected = self.ant_selected.as_deref() == Some(e.id.as_str());
-                            let resp = ui.selectable_label(selected, &e.name);
+                            let resp = ui.add(egui::Button::selectable(selected, &e.name).truncate()).on_hover_text(&e.name);
                             let status = if shared.solver.is_running(&e.id) {
                                 "solving…".to_string()
                             } else {
@@ -3404,14 +3448,14 @@ impl Library {
                     egui::DragValue::new(&mut self.cut_el)
                         .speed(0.5)
                         .range(pattern.el_min_deg as f32..=90.0)
-                        .suffix(tr("° el")),
+                        .with_unit(tr("° el")),
                 );
                 ui.label(tr("Elevation cut at"));
                 ui.add(
                     egui::DragValue::new(&mut self.cut_az)
                         .speed(1.0)
                         .range(0.0..=359.0)
-                        .suffix(tr("° az")),
+                        .with_unit(tr("° az")),
                 );
             }
         });
@@ -3464,7 +3508,7 @@ impl Library {
                 half.left_top() + Vec2::new(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
                 crate::i18n::msg("azimuth cut, {0}° elevation", &[&format_args!("{:.0}", self.cut_el)]),
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(crate::MIN_FONT_PT),
                 Color32::from_gray(170),
             );
             let ecut = pattern.elevation_cut(self.cut_az as f64);
@@ -3481,7 +3525,7 @@ impl Library {
                 other.left_top() + Vec2::new(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
                 crate::i18n::msg("elevation cut, model azimuth {0}° (left: {1}°)", &[&format_args!("{:.0}", self.cut_az), &format_args!("{:.0}", (self.cut_az + 180.0).rem_euclid(360.0))]),
-                egui::FontId::proportional(11.0),
+                egui::FontId::proportional(crate::MIN_FONT_PT),
                 Color32::from_gray(170),
             );
         }
@@ -3523,7 +3567,7 @@ impl Library {
                             .speed(10.0)
                             .range(50.0..=20_000.0)
                             .max_decimals(0)
-                            .suffix(" Hz"),
+                            .with_unit(" Hz"),
                     )
                     .on_hover_text(tr("Receiver bandwidth the noise floor was read in: about 2400 Hz for SSB, 500 Hz for CW"));
                 }
@@ -3579,7 +3623,7 @@ impl Library {
                             .speed(0.5)
                             .range(-160.0..=-20.0)
                             .max_decimals(1)
-                            .suffix(" dBm"),
+                            .with_unit(" dBm"),
                     )
                     .on_hover_text(crate::i18n::msg("Noise floor on {0} with the antenna connected: {1}. S9 is −73 dBm and each S-unit is 6 dB.", &[&band, &noise::s_units(n.floor_dbm[i])]));
                 }
@@ -3696,6 +3740,9 @@ impl Library {
             nm.line.clear();
         };
         ui.horizontal(|ui| {
+            if crate::app::expand_button(ui, self.map_expanded, None) {
+                self.map_expanded = !self.map_expanded;
+            }
             ui.label(
                 egui::RichText::new(crate::i18n::msg("Noise sources around {0}", &[&entry.name]))
                     .strong()
@@ -3840,11 +3887,17 @@ impl Library {
         let full = ui.available_rect_before_wrap();
         let list_w = 400.0f32.min(full.width() * 0.45);
         let list_rect = Rect::from_min_size(full.min, Vec2::new(list_w, full.height()));
-        let map_rect =
-            Rect::from_min_max(Pos2::new(full.left() + list_w + 8.0, full.top()), full.max);
+        let map_rect = if self.map_expanded {
+            full
+        } else {
+            Rect::from_min_max(Pos2::new(full.left() + list_w + 8.0, full.top()), full.max)
+        };
         let f_mhz = nm.probe_mhz;
         let mut remove = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            if self.map_expanded {
+                return;
+            }
             // What the sources add up to, whatever mode the page is in.
             let model = noise::Noise {
                 mode: noise::Mode::Annotate,
@@ -4002,9 +4055,9 @@ impl Library {
         }
         let painter = ui.painter_at(map_rect);
         let to_screen = |p: LatLon| nm.map.latlon_to_screen(p, map_rect);
-        let glyph_font = egui::FontId::proportional(9.0);
+        let glyph_font = egui::FontId::proportional(crate::MIN_FONT_PT);
         let tip = |at: Pos2, text: String| {
-            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(12.0), Color32::WHITE);
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(crate::MIN_FONT_PT), Color32::WHITE);
             let mut r = Rect::from_min_size(at + Vec2::new(16.0, 14.0), galley.size() + Vec2::splat(8.0));
             if r.right() > map_rect.right() {
                 r = r.translate(Vec2::new(-(r.width() + 32.0), 0.0));
@@ -4281,7 +4334,7 @@ impl Library {
                                 .speed(0.1)
                                 .range(0.001..=10_000.0)
                                 .max_decimals(3)
-                                .suffix(" mS/m"),
+                                .with_unit(" mS/m"),
                         )
                         .on_hover_text(tr("Conductivity. 1 mS/m is 0.001 S/m; sea water is about 5000 mS/m."))
                         .changed()
@@ -4404,9 +4457,8 @@ struct Viewed<'a> {
     editable: bool,
     /// Height of the picture; 0 takes what is left of the space.
     height: f32,
-    /// Where the picture goes when it is not simply below the options: it
-    /// starts lower only if the options reach into it.
-    picture: Option<Rect>,
+    /// Selected map raytraces, only in the main window.
+    rays: Option<&'a mut crate::app::MapRays>,
 }
 
 /// A location's view: the map with the point cloud laid over it, or
@@ -4454,6 +4506,9 @@ fn location_viewer(
     let mut marks = Vec::new();
     ui.horizontal_wrapped(|ui| {
         ui.label(tr("Show"));
+        if viewed.rays.as_ref().is_some_and(|r| r.selected()) {
+            ui.checkbox(&mut layers.rays, tr("Rays"));
+        }
         if form.cloud.show_3d {
             ui.checkbox(&mut layers.map, tr("Map"))
                 .on_hover_text(tr("The street map as the ground of the 3-D view"));
@@ -4542,18 +4597,16 @@ fn location_viewer(
         horizon: horizon.as_deref().filter(|_| layers.terrain),
         noise: if layers.noise { &entry.noise.sources } else { &[] },
     };
-    let height = if viewed.height > 0.0 {
-        viewed.height
+    let rect = if viewed.height > 0.0 {
+        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), viewed.height))
     } else {
-        ui.available_height().max(80.0)
+        ui.available_rect_before_wrap()
     };
-    let rect = match viewed.picture {
-        Some(pic) => Rect::from_min_max(
-            Pos2::new(pic.left(), pic.top().max(ui.cursor().top()).min(pic.bottom() - 40.0)),
-            pic.max,
-        ),
-        None => Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height)),
-    };
+    if !rect.is_positive() {
+        return;
+    }
+    let bottom_inset = if viewed.rays.is_some() { 22. } else { 0. };
+    let rays = viewed.rays.filter(|_| layers.rays);
     if form.cloud.show_3d {
         let saved_scan = viewed.scan.and_then(|i| ctx.locations.point_cloud_scan(i));
         let dem_renderer = std::sync::Arc::clone(&vs.dem_renderer);
@@ -4562,6 +4615,8 @@ fn location_viewer(
             _ => None,
         };
         let scene = Scene {
+            bottom_inset,
+            rays,
             lidar,
             flat: layers.flat,
             map: layers.map.then_some((&mut form.map, ctx.tiles)),
@@ -4575,17 +4630,21 @@ fn location_viewer(
         form.map.drag_pans = !moving;
         form.map.mark_clicks = false;
         form.map.marker = Some(position);
-        form.map.show(ui, ctx.tiles, rect);
+        let painter = ui.painter_at(rect);
+        form.map.show_with_layers(ui, ctx.tiles, rect, bottom_inset, false, |ui, map| {
+            if lidar {
+                let was = std::mem::replace(&mut form.cloud.move_mode, moving);
+                form.cloud.draw(ui, map, rect);
+                form.cloud.move_mode = was;
+            }
+            if let Some(rays) = rays {
+                rays.street(&painter, rect, map);
+            }
+        });
         if ui.rect_contains_pointer(rect) {
             // The map zoomed; do not scroll the page as well.
             ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
         }
-        if lidar {
-            let was = std::mem::replace(&mut form.cloud.move_mode, moving);
-            form.cloud.draw(ui, &form.map, rect);
-            form.cloud.move_mode = was;
-        }
-        let painter = ui.painter_at(rect);
         let to_screen = |p: LatLon| Some(form.map.latlon_to_screen(p, rect));
         let lift = |bearing: f64, d: f64, _h: f64| to_screen(offset_point(position, bearing, d));
         draw_ground_layers(&painter, rect, &to_screen, &lift, true, &ground);
@@ -4674,7 +4733,7 @@ fn noise_spectrum_plot(
     let y = |v: f64| {
         plot.bottom() - (((v - bottom) / (top - bottom)).clamp(0.0, 1.0)) as f32 * plot.height()
     };
-    let small = egui::FontId::proportional(10.0);
+    let small = egui::FontId::proportional(crate::MIN_FONT_PT);
     let grid = egui::Stroke::new(1.0, Color32::from_gray(45));
     let mut v = bottom;
     while v <= top + 0.5 {
@@ -4719,7 +4778,7 @@ fn noise_spectrum_plot(
                 Pos2::new(x(*f), plot.top() - 1.0),
                 egui::Align2::CENTER_BOTTOM,
                 name.trim_end_matches(" m").trim_end_matches('m'),
-                egui::FontId::proportional(9.0),
+                egui::FontId::proportional(crate::MIN_FONT_PT),
                 Color32::from_gray(130),
             );
         }
@@ -4787,7 +4846,7 @@ fn noise_spectrum_plot(
                 ));
             }
         }
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(11.0), Color32::WHITE);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(crate::MIN_FONT_PT), Color32::WHITE);
         let mut r = Rect::from_min_size(
             Pos2::new(x(f) + 8.0, plot.top() + 6.0),
             galley.size() + Vec2::splat(8.0),
@@ -5196,14 +5255,11 @@ fn iono_option_row(ui: &mut egui::Ui, model: ModelType, opt: &ionoconfig::Opt,
                 }
                 (Kind::Number { min, max, step, decimals, unit }, Val::Number(x)) => {
                     ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
-                    let mut drag = egui::DragValue::new(x)
+                    let drag = egui::DragValue::new(x)
                         .speed(*step)
                         .range(*min..=*max)
                         .fixed_decimals(*decimals);
-                    if !unit.is_empty() {
-                        drag = drag.suffix(format!(" {unit}"));
-                    }
-                    ui.add(drag);
+                    ui.add(drag.with_unit(unit));
                 }
                 (Kind::Text { empty }, Val::Text(t)) => {
                     ui.label(egui::RichText::new(tr(opt.label)).color(label_color));
@@ -5360,7 +5416,7 @@ impl Library {
                         for i in matches {
                             let c = &shared.iono.items()[i];
                             let selected = self.iono_selected.as_deref() == Some(c.id.as_str());
-                            let resp = ui.selectable_label(selected, &c.name);
+                            let resp = ui.add(egui::Button::selectable(selected, &c.name).truncate()).on_hover_text(&c.name);
                             let n = c.changed();
                             let detail = match n {
                                 _ if matches!(c.model, ModelType::Archive(_) | ModelType::WamCapture) => c.model.label().to_owned(),

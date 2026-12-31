@@ -23,6 +23,7 @@ fn input(name: &str, schema: Schema, data: Data) -> Arc<Sample> {
 }
 fn trace(i: usize) -> Arc<Sample> {
     let mut r = Ray {
+        ionosphere: None,
         points: vec![
             RayPoint::default(),
             RayPoint {
@@ -169,7 +170,7 @@ fn native_figures_build_and_render_with_no_measured_data_substitutions() {
         }
         let mut views = vec![];
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            render::show(ui, &figure, &mut views, false)
+            render::show(ui, &figure, &mut views, false, &mut Default::default())
         });
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty(), "{kind:?}")
@@ -466,4 +467,42 @@ fn selecting_one_geographic_launch_keeps_all_of_its_hops() {
     }
     o.launch = Some(u64::MAX);
     assert!(geographic::load(&map, offer.meta, &o).is_err());
+}
+
+#[test]
+#[ignore = "requires PYTRAZERS_PYTHON with pytrazers installed"]
+fn python_map_reaches_raster_ray_slice_and_graph_pickers() {
+    use crate::raytraces::{map, python};
+    use hf_raytracers::{Geometry, Method};
+    let method = Method::External(python::register_fixture(), true);
+    let ctx = egui::Context::default();
+    for geometry in [Geometry::Volume, Geometry::Sweep] {
+        let maps = map::State::test_paths_with_method(geometry, method);
+        let raster = maps.graph_outputs().next().unwrap().0;
+        assert!(raster.dataset().contains("Python · Virtual"));
+        assert!(maps.grid(raster).is_some());
+        let mut overlay = crate::app::MapRays::default();
+        overlay.poll(&ctx, &Default::default(), &maps);
+        assert_eq!(overlay.searchable().filter(|row| row.label.contains("Virtual")).count(), 2);
+
+        let path = maps.graph_paths().find(|p| p.archive.mhz == 14.).unwrap();
+        let section = Section { center: path.center, az_deg: 30., max_km: 2000. };
+        let mut slices = map::slices::Slices::default();
+        slices.sync(&maps, section);
+        assert!(slices.entries().iter().any(|e| e.id == path.id() && e.name.contains("Virtual")));
+        slices.set(path.id(), true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while slices.loading() {
+            slices.poll(&ctx, &maps, section);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        assert!(!slices.visible(section).next().unwrap().rays.is_empty());
+        let offer = geographic::offer(path.clone(), &[]).unwrap();
+        assert!(offer.meta.name.contains("Python · Virtual"));
+        let graph = sample(options(Kind::Section), None, vec![Work::Geographic(offer.meta, path)]).unwrap();
+        let Data::Paths(p) = &graph.inputs[0].data else { panic!() };
+        assert!(!p.rays.is_empty());
+        assert_eq!(p.solver, "Python · Virtual");
+    }
 }

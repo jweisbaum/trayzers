@@ -1,10 +1,10 @@
-//! Adapter for the Library's isolated interactive map panel.
-use crate::i18n::tr;
+//! Benchmark map outputs and compatibility with older saved setups.
 use super::*;
+use crate::i18n::tr;
 use crate::raytraces::benchmark::{Plan, Step};
 
 impl Plan {
-    fn map_settings(&self, method: Method, sweep: bool) -> Settings {
+    pub(in crate::raytraces) fn map_settings(&self, method: Method, sweep: bool) -> Settings {
         let (map, range) = self.coverage(sweep);
         let mut settings = Settings::default();
         let mut o = map.launch.options(method, &self.model, self.terrain);
@@ -57,6 +57,12 @@ impl Plan {
 }
 
 impl State {
+    pub(in crate::raytraces) fn profiled(profile: Profile) -> Self {
+        let mut state = Self::default();
+        state.profile = profile;
+        state
+    }
+
     pub(in crate::raytraces) fn submit(&mut self) {
         self.queued_submit = true;
     }
@@ -74,7 +80,7 @@ impl State {
             step.details = self
                 .error
                 .clone()
-                .unwrap_or_else(|| "Map editor could not submit these inputs.".into());
+                .unwrap_or_else(|| "Raytrace editor could not submit these inputs.".into());
             return;
         };
         let rasters = &run.methods[0].1;
@@ -134,7 +140,7 @@ pub(in crate::raytraces) struct MapPreview {
 
 impl MapResult {
     pub(in crate::raytraces) fn preview(self, method: Method) -> Result<MapPreview, String> {
-        if !(4..=360).contains(&self.columns)
+        if !(4..=720).contains(&self.columns)
             || !(1..=240).contains(&self.rows)
             || !(0.01..=180.).contains(&self.radius)
             || self.rasters.is_empty()
@@ -161,6 +167,10 @@ impl MapResult {
             })
             .unwrap_or(0);
         let run = Maps {
+            elapsed: None,
+            valid: None,
+            method_ids: Vec::new(),
+            path_samples: None,
             paths: vec![],
             id: 1,
             center: LatLon::new(self.center[0], self.center[1]),
@@ -188,18 +198,27 @@ impl MapPreview {
         let (center, radius) = (run.center, run.radius_deg);
         let rasters = &run.methods[0].1;
         let mut choice = state.current.unwrap().2;
+        let sweep = rasters.iter().any(|r| r.carrier_hz.is_some());
+        let label = |r: &Raster| {
+            let name = tr(r.metric.label());
+            match r.carrier_hz {
+                Some(hz) => format!("{name} · {} MHz", f64::from(hz) / 1e6),
+                None if sweep => format!("{name} · {}", tr("Sweep")),
+                None => name.into(),
+            }
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.strong(tr("Map layer"));
+            ui.strong(tr("Raster layer"));
             egui::ComboBox::from_id_salt("saved_raster")
                 .width(238.)
                 .height(360.)
-                .selected_text(tr(rasters[choice].metric.label()))
+                .selected_text(label(&rasters[choice]))
                 .show_ui(ui, |ui| {
                     for (i, r) in rasters.iter().enumerate() {
                         let name = if r.has_data() {
-                            r.metric.label().into()
+                            label(r)
                         } else {
-                            format!("{} · empty", r.metric.label())
+                            format!("{} · empty", label(r))
                         };
                         ui.selectable_value(&mut choice, i, name)
                             .on_hover_text(&r.note);
@@ -222,6 +241,7 @@ impl MapPreview {
             center_px: area.center(),
             radius_px: area.height().min(area.width()) * 0.45,
             max_c: radius.to_radians(),
+            viewport: None,
             rim_label_offset: 0.,
             top_az_deg: 0.,
             alt: None,
@@ -279,6 +299,9 @@ impl MapPreview {
         if let Some(point) = response.hover_pos().and_then(|p| view.unproject(p)) {
             state.hover(&response, point, center, true);
         }
-        ui.small(crate::i18n::msg("North up · Station A at center · {0}° radius · Hover for cell values", &[&format_args!("{:.1}", radius)]));
+        ui.small(crate::i18n::msg(
+            "North up · Station A at center · {0}° radius · Hover for cell values",
+            &[&format_args!("{:.1}", radius)],
+        ));
     }
 }

@@ -80,6 +80,20 @@ impl SlippyMap {
 
     /// Draw the map into `rect`. Returns the point clicked this frame, if any.
     pub fn show(&mut self, ui: &mut egui::Ui, tiles: &TileStore, rect: Rect) -> Option<LatLon> {
+        self.show_with_layers(ui, tiles, rect, 0., true, |_, _| {})
+    }
+
+    /// Draw overlays after the map has handled zoom and pan, below the station
+    /// marker and labels. Leave space for any tab over the bottom of the map.
+    pub fn show_with_layers(
+        &mut self,
+        ui: &mut egui::Ui,
+        tiles: &TileStore,
+        rect: Rect,
+        bottom_inset: f32,
+        show_zoom: bool,
+        overlays: impl FnOnce(&egui::Ui, &Self),
+    ) -> Option<LatLon> {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let mut picked = None;
@@ -125,6 +139,8 @@ impl SlippyMap {
 
         self.paint_tiles(ui.ctx(), &painter, tiles, rect);
 
+        overlays(ui, self);
+
         // Marker and readouts.
         if let Some(m) = self.marker {
             let p = self.latlon_to_screen(m, rect);
@@ -141,13 +157,14 @@ impl SlippyMap {
                 );
             }
         }
-        let font = FontId::proportional(11.0);
+        let font = FontId::proportional(crate::MIN_FONT_PT);
         let text_bg = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
         let label = |pos: Pos2, anchor: Align2, text: String| {
-            let galley = painter.layout_no_wrap(text, font.clone(), Color32::WHITE);
+            let galley = painter.layout(text, font.clone(), Color32::WHITE, (rect.width() - 18.).max(1.));
             let r = anchor.anchor_size(pos, galley.size() + Vec2::splat(6.0));
             painter.rect_filled(r, 3.0, text_bg);
             painter.galley(r.min + Vec2::splat(3.0), galley, Color32::WHITE);
+            r
         };
         if let Some(pos) = response.hover_pos() {
             let p = self.screen_to_latlon(pos, rect);
@@ -162,16 +179,21 @@ impl SlippyMap {
                 ),
             );
         }
-        label(
-            rect.left_bottom() + Vec2::new(6.0, -6.0),
-            Align2::LEFT_BOTTOM,
-            format!("zoom {:.1}", self.zoom),
-        );
-        label(
-            rect.right_bottom() + Vec2::new(-6.0, -6.0),
+        let credit = label(
+            rect.right_bottom() - Vec2::new(6., 6. + bottom_inset),
             Align2::RIGHT_BOTTOM,
             "© OpenStreetMap contributors".to_string(),
         );
+        if show_zoom {
+            let zoom = format!("zoom {:.1}", self.zoom);
+            let zoom_width = painter.layout_no_wrap(zoom.clone(), font.clone(), Color32::WHITE).size().x;
+            let bottom = if credit.left() < rect.left() + zoom_width + 18. {
+                credit.top() - 3.
+            } else {
+                credit.bottom()
+            };
+            label(Pos2::new(rect.left() + 6., bottom), Align2::LEFT_BOTTOM, zoom);
+        }
         picked
     }
 

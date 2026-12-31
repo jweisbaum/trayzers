@@ -818,7 +818,7 @@ pub fn import(
     // Classification byte and the withheld flag differ by format family.
     let new_format = h.format >= 6;
     while read < h.n_points {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || crate::priority::active() {
             return Err("cancelled".into());
         }
         let n = (h.n_points - read).min(BATCH) as usize;
@@ -940,9 +940,13 @@ impl ImportJob {
                         }
                     });
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let activity = crate::job_log::Job::start(format!("Point cloud import · {name}"));
-                    let r = import(&path, &done, &total, &cancel);
-                    activity.complete(&r, cancel.load(Ordering::Relaxed));
+                    let r = crate::priority::retry(|| {
+                        let activity = crate::job_log::Job::start(format!("Point cloud import · {name}"));
+                        done.store(0, Ordering::Relaxed);
+                        let r = import(&path, &done, &total, &cancel);
+                        activity.complete(&r, cancel.load(Ordering::Relaxed) || crate::priority::active());
+                        r
+                    });
                     ticking.store(false, Ordering::Relaxed);
                     r
                 });

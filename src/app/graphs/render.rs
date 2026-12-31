@@ -1,4 +1,6 @@
 //! Interactive egui plots. Reuse heat textures through pan, zoom and rotation.
+mod lines;
+pub(super) use lines::{Scene, Buffers};
 use super::figure::*;
 use crate::raster::Gradient;
 use egui::{
@@ -22,7 +24,7 @@ fn fmt(x: f64) -> String {
     }
 }
 fn text(p: &Painter, at: Pos2, align: Align2, label: &str, c: Color) {
-    p.text(at, align, label, FontId::proportional(11.), c);
+    p.text(at, align, label, FontId::proportional(crate::MIN_FONT_PT), c);
 }
 
 #[derive(Clone, Copy)]
@@ -219,7 +221,7 @@ fn axes(area: &Painter, plot: &Painter, pr: &Projection) {
     );
     text(
         area,
-        rect.center_bottom() + vec2(0., 20.),
+        rect.center_bottom() + vec2(0., 24.),
         Align2::CENTER_TOP,
         &p.axes[0],
         INK,
@@ -343,13 +345,20 @@ fn glyphs(plot: &Painter, pr: &Projection, pos: Option<Pos2>) -> Option<String> 
     }
     tip
 }
-fn traces(plot: &Painter, pr: &Projection, pos: Option<Pos2>) -> Option<String> {
+fn traces(plot: &Painter, pr: &Projection, pos: Option<Pos2>, gpu: &mut Buffers) -> Option<String> {
     let mut nearest = 13.;
     let mut labels = HashSet::new();
     let longitude = pr.p.axes[0] == "Longitude (°)";
     let mut hit = None;
     let [[_, _], [y0, y1], _] = pr.p.bounds;
-    for series in &pr.p.series {
+    let scene = pr.p.scene.as_ref().filter(|s| gpu.draw(plot, pr, s));
+    if let (Some(scene), Some(pointer)) = (scene, pos) {
+        hit = scene.pick(pr, pointer, &mut nearest);
+    }
+    // Sparse markers and the fallback for older GL drivers use egui.
+    let count = scene.map_or(pr.p.series.len(), |s| s.other.len());
+    for i in 0..count {
+        let series = &pr.p.series[scene.map_or(i, |s| s.other[i])];
         let mark = series.mark;
         let c = series.color;
         let line = matches!(mark, Mark::Line | Mark::Right | Mark::Mesh | Mark::Coast);
@@ -497,20 +506,10 @@ fn legend(ui: &mut Ui, p: &Panel) {
             Gradient::Turbo.color(t)
         });
     }
-    let mut shown = HashSet::new();
     ui.horizontal_wrapped(|ui| {
-        for s in &p.series {
-            let label = s.label.split(" · hop ").next().unwrap_or(&s.label);
-            let label = if p.right > 0. {
-                label.split(" · ").next().unwrap_or(label)
-            } else {
-                s.label.split('\n').next().unwrap_or(&s.label)
-            };
-            if matches!(s.mark, Mark::Reflection | Mark::Coast) || !shown.insert((label, s.color)) {
-                continue;
-            }
+        for (label, color) in &p.legend {
             let (r, _) = ui.allocate_exact_size(vec2(13., 7.), Sense::hover());
-            ui.painter().rect_filled(r, 2., s.color);
+            ui.painter().rect_filled(r, 2., *color);
             ui.small(label);
         }
     });
@@ -551,9 +550,9 @@ fn bar(ui: &mut Ui, label: &str, range: [f64; 2], color: impl Fn(f32) -> Color) 
     });
 }
 
-fn draw(ui: &mut Ui, p: &Panel, view: &mut View, h: f32) -> bool {
+fn draw(ui: &mut Ui, p: &Panel, view: &mut View, h: f32, gpu: &mut Buffers) -> bool {
     if !p.title.is_empty() {
-        ui.strong(&p.title);
+        ui.add(egui::Label::new(egui::RichText::new(&p.title).strong()).truncate());
     }
     let width = ui.available_width().max(155.);
     let size = vec2(
@@ -571,8 +570,8 @@ fn draw(ui: &mut Ui, p: &Panel, view: &mut View, h: f32) -> bool {
     }
     let mut rect = outer.shrink2(vec2(12., 18.));
     if !p.is3() {
-        rect.min += vec2(44., 9.);
-        rect.max -= vec2(if p.right > 0. { 38. } else { 12. }, 21.);
+        rect.min += vec2(53., 11.);
+        rect.max -= vec2(if p.right > 0. { 50. } else { 18. }, 29.);
     }
     let area = ui.painter_at(outer);
     area.rect_filled(outer, 5., BG);
@@ -611,7 +610,7 @@ fn draw(ui: &mut Ui, p: &Panel, view: &mut View, h: f32) -> bool {
         image(ui, &plot, &pr, h, view)
     }
     axes(&area, &plot, &pr);
-    let hit = traces(&plot, &pr, pos);
+    let hit = traces(&plot, &pr, pos.filter(|_| !changed), gpu);
     let mut tip = glyphs(&plot, &pr, pos).or(hit);
     if let Some(m) = pos.filter(|_| !p.is3()) {
         let [x, y] = pr.inverse(m);
@@ -634,15 +633,16 @@ fn draw(ui: &mut Ui, p: &Panel, view: &mut View, h: f32) -> bool {
     changed
 }
 
-pub fn show(ui: &mut Ui, figure: &Figure, views: &mut Vec<View>, large: bool) {
+pub fn show(ui: &mut Ui, figure: &Figure, views: &mut Vec<View>, fullscreen: bool, gpu: &mut Buffers) {
     views.resize_with(figure.panels.len(), View::default);
     let cols = figure
         .cols
         .min((ui.available_width() / 310.) as usize)
         .max(1);
     let width = ui.available_width() / cols as f32;
-    let height = if large {
-        (ui.ctx().content_rect().height() * 0.67).max(360.)
+    let height = if fullscreen {
+        let rows = figure.panels.len().div_ceil(cols).max(1);
+        (ui.clip_rect().height() / rows as f32 - 66.).max(175.)
     } else {
         (width * 0.63).clamp(252., 435.)
     };
@@ -650,13 +650,13 @@ pub fn show(ui: &mut Ui, figure: &Figure, views: &mut Vec<View>, large: bool) {
         ui.columns(cols, |columns| {
             for (j, p) in chunk.iter().enumerate() {
                 let i = row * cols + j;
-                let h = if p.polar.is_some() {
+                let h = if !fullscreen && p.polar.is_some() {
                     width.min(height + 80.)
                 } else {
                     height
                 };
                 if columns[j]
-                    .push_id(i, |ui| draw(ui, p, &mut views[i], h))
+                    .push_id(i, |ui| draw(ui, p, &mut views[i], h, gpu))
                     .inner
                     && p.link != 0
                 {

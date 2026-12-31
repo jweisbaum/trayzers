@@ -455,14 +455,14 @@ mod tests {
             let word = language("he").display("עברית");
             let galley = ui.painter().layout_no_wrap(
                 word,
-                egui::FontId::proportional(14.),
+                egui::FontId::proportional(crate::MIN_FONT_PT),
                 egui::Color32::WHITE,
             );
             assert_eq!(galley.rows[0].glyphs[0].chr, 'ת');
             ui.fonts_mut(|fonts| {
                 let missing = glyphs
                     .iter()
-                    .filter(|&&c| !fonts.has_glyph(&egui::FontId::proportional(14.), c))
+                    .filter(|&&c| !fonts.has_glyph(&egui::FontId::proportional(crate::MIN_FONT_PT), c))
                     .collect::<String>();
                 assert!(missing.is_empty(), "Missing UI glyphs: {missing:?}");
             });

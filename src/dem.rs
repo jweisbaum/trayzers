@@ -187,7 +187,7 @@ impl DemFetch {
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
             let label = format!("Elevation tiles · {:.4}, {:.4}", center.lat, center.lon);
-            let ok = crate::job_log::run(label, || {
+            let ok = crate::priority::run(label, || {
                 tiles.iter().try_for_each(|t| crate::terrain::fetch_tile(*t, Some(&dir)).map(|_| ()))
             }).is_ok();
             {

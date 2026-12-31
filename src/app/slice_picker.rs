@@ -25,10 +25,23 @@ pub(super) enum Layer {
 }
 
 impl Layer {
+    fn ray_id(&self) -> Option<raytraces::LayerId> {
+        match self {
+            Self::Trace(id, _) => Some(*id),
+            Self::RasterRays(id, _) => Some(id.slice_id()),
+            _ => None,
+        }
+    }
+
+    fn color_by(&self, caches: &crate::slice::RayCaches) -> raytraces::ColorBy {
+        self.ray_id().and_then(|id| caches.get(&id)).map(|c| c.color_by).unwrap_or_default()
+    }
+
     fn group(&self) -> (&'static str, Color32) {
         match self {
-            Self::Trace(..) => ("Raytraces", Color32::from_rgb(94, 210, 218)),
-            Self::RasterRays(..) => ("3D raster rays", Color32::from_rgb(94, 210, 218)),
+            Self::Trace(..) | Self::RasterRays(..) => {
+                ("Raytraces", Color32::from_rgb(94, 210, 218))
+            }
             Self::Density(_) => ("Electron density", Color32::from_rgb(110, 190, 255)),
             Self::Band(..) | Self::Unavailable => {
                 ("Ionosphere bands and heights", Color32::from_rgb(255, 170, 90))
@@ -67,7 +80,7 @@ fn selectable_layers(
     popup: Popup,
     search: &mut Search,
     items: &[Item<Choice>],
-    by: raytraces::ColorBy,
+    caches: &crate::slice::RayCaches,
 ) -> Option<(Layer, bool)> {
     let (rows, results) = popup.search(ui, search, items, "Search layers or choose a field");
     let mut group = None;
@@ -89,7 +102,7 @@ fn selectable_layers(
         };
         let mut row = if let Layer::Trace(_, color) | Layer::RasterRays(_, color) = choice.layer {
             ui.horizontal(|ui| {
-                raytraces::swatch(ui, color, by);
+                raytraces::swatch(ui, color, choice.layer.color_by(caches));
                 checkbox(ui)
             })
             .inner
@@ -105,10 +118,8 @@ fn selectable_layers(
         }
         if let Some(reason) = choice.disabled {
             row.on_disabled_hover_text(crate::i18n::tr(reason))
-        } else if item.hint.is_empty() {
-            row
         } else {
-            row.on_hover_text(&item.hint)
+            super::row_hint(row, &item.label, &item.hint)
         }
     });
     change
@@ -130,23 +141,6 @@ impl TrayzersApp {
     }
 
     pub(super) fn slice_layers_ui(&mut self, ui: &mut Ui, section: Section) {
-        if self.slice_target.is_some() && !self.coincident_stations() {
-            let slices = &mut self.raytraces.raster_slices;
-            slices.sync(&self.ray_maps, section);
-            if slices.has_sources {
-                ui.label(crate::i18n::tr("3D raster rays"));
-                // Commit on release so dragging across a large archive only
-                // starts one projection and keeps the current view in place.
-                let id = ui.make_persistent_id("raster_ray_azimuth_range");
-                let mut span = ui.data_mut(|d| d.remove_temp::<f64>(id))
-                    .unwrap_or_else(|| slices.span_deg());
-                if raytraces::azimuth_range_ui(ui, &mut span).dragged() {
-                    ui.data_mut(|d| d.insert_temp(id, span));
-                } else {
-                    slices.set_span_deg(span);
-                }
-            }
-        }
         let mut items = Vec::new();
         let caption = crate::i18n::tr("Select layers…");
         let button = layer_picker::dropdown(ui, "slice_layers", caption, |ui, popup| {
@@ -156,7 +150,7 @@ impl TrayzersApp {
                 popup,
                 &mut self.slice_search,
                 &items,
-                self.raytraces.color_by,
+                &self.slice_rays,
             ) {
                 self.set_slice_layer(layer, on);
                 items.clear();
@@ -170,27 +164,26 @@ impl TrayzersApp {
             items.retain(|item| item.key.checked);
         }
         ui.small(crate::i18n::msg("Enabled ({0})", &[&items.len()]));
-        for item in items {
-            let layer = item.key.layer;
-            ui.horizontal_top(|ui| {
+        for item in &items {
+            let layer = item.key.layer.clone();
+            let mut error = None;
+            super::action_row(ui, |ui| {
                 if super::close_button(ui, &format!("Remove {}", item.label)) {
                     self.set_slice_layer(layer.clone(), false);
                 }
-                let mut label = item.label;
+                let mut label = item.label.clone();
                 match &layer {
                     Layer::Trace(_, color) => {
-                        raytraces::swatch(ui, *color, self.raytraces.color_by)
+                        raytraces::swatch(ui, *color, layer.color_by(&self.slice_rays))
                     }
                     Layer::RasterRays(id, color) => {
-                        raytraces::swatch(ui, *color, self.raytraces.color_by);
+                        raytraces::swatch(ui, *color, layer.color_by(&self.slice_rays));
                         let entries = self.raytraces.raster_slices.entries();
                         if let Some(entry) = entries.iter().find(|r| r.id == *id) {
                             if entry.loading() && self.slice_open {
                                 ui.spinner();
                             }
-                            if let Some(error) = entry.error() {
-                                label.push_str(&format!("\n{error}"));
-                            }
+                            error = entry.error().map(str::to_owned);
                         }
                     }
                     Layer::Band(row, source) if !source.thickness() => {
@@ -222,13 +215,70 @@ impl TrayzersApp {
                     }
                     _ => {}
                 }
-                let response = ui.add(egui::Label::new(label).wrap());
-                if !item.hint.is_empty() {
-                    response.on_hover_text(item.hint);
-                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    layer_picker::layer_name(ui, &label, &item.hint);
+                });
             });
+            if let Some(error) = error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
         }
         self.slice_density.status(ui, self.slice_open);
+        items.retain(|item| item.key.layer.ray_id().is_some());
+        if items.is_empty() { return; }
+        let reveal = super::find::revealing_arrivals(ui.ctx());
+        ray_layer_options(ui, &items, reveal, |ui, layer, id| {
+            self.slice_ray_options(ui, section, layer, id);
+        });
+    }
+
+    fn slice_ray_options(&mut self, ui: &mut Ui, section: Section, layer: &Layer, id: raytraces::LayerId) {
+        use crate::i18n::tr;
+        let cache = self.slice_rays.entry(id).or_default();
+        raytraces::color_picker(ui, &mut cache.color_by);
+        let filter = &mut cache.filter;
+        let trace = self.raytraces.visible(section).into_iter().find(|r| r.id == id);
+        if let Some(trace) = trace {
+            filter.shared.ui(ui, "Filters", trace.domain());
+        }
+        let projected = match layer {
+            Layer::RasterRays(path, _) => Some(*path),
+            _ => None,
+        };
+        let volume = projected.map_or_else(
+            || trace.is_some_and(|t| t.peak_cross_km.is_some()),
+            |p| self.raytraces.raster_slices.entries().iter().any(|e| e.id == p && e.volume),
+        );
+        if !volume { return; }
+        super::find::check(ui, &mut filter.arrivals_only, "Only show arrivals")
+            .on_hover_text(tr("Only show 3D rays arriving near Station B"));
+        if filter.arrivals_only {
+            let key = ui.make_persistent_id("slice_arrival_radius");
+            let mut km = ui.data_mut(|d| d.remove_temp::<f64>(key)).unwrap_or(filter.radius_km);
+            let slider = egui::Slider::new(&mut km, 0.1..=20_000.)
+                .logarithmic(true);
+            if crate::units::slider(ui, slider, "km", tr("Radius")).dragged() {
+                ui.data_mut(|d| d.insert_temp(key, km));
+            } else {
+                filter.radius_km = km;
+            }
+        }
+        let from_b = trace.is_some_and(|t| t.from_b);
+        // Commit on release. Reproject only the selected geographic archive.
+        let slices = &mut self.raytraces.raster_slices;
+        let original = projected.map(|p| slices.range(p)).unwrap_or_else(|| filter.azimuth.map_or(90., |a| a.1));
+        let key = ui.make_persistent_id("slice_azimuth_range");
+        let mut span = ui.data_mut(|d| d.remove_temp::<f64>(key)).unwrap_or(original);
+        if raytraces::azimuth_range_ui(ui, &mut span).dragged() {
+            ui.data_mut(|d| d.insert_temp(key, span));
+        } else if span != original {
+            if let Some(path) = projected {
+                slices.set_range(path, span, &self.ray_maps, section);
+            } else {
+                let axis = if from_b { section.reversed() } else { section };
+                filter.azimuth = (span < 90.).then_some((axis.az_deg, span));
+            }
+        }
     }
 
     fn set_slice_layer(&mut self, layer: Layer, on: bool) {
@@ -317,7 +367,8 @@ impl TrayzersApp {
                 continue;
             }
             let key = Choice::new(Layer::Trace(trace.id, trace.color), trace.enabled);
-            let method = trace.id.method_name();
+            let options = self.raytraces.settings(trace.id);
+            let method = trace.id.method_name(options);
             let group = if ensemble { "Ensemble" } else { "" };
             let dimension = if trace.peak_cross_km.is_some() { "3D" } else { "2D" };
             let dataset = format!("{dimension} Raytrace, {method}");
@@ -326,13 +377,15 @@ impl TrayzersApp {
                 "Raytracing",
                 &method,
                 &format!("{} {group}", trace.name),
+            ).with_ray_fields(
+                options.fields(false, section.long()), &method, trace.mhz(options), trace.id.run(),
             );
             item.label.clone_from(&trace.name);
             items.push(item);
         }
         if self.slice_target.is_some() && !self.coincident_stations() {
             self.raytraces.raster_slices.sync(&self.ray_maps, section);
-            items.extend(raster_ray_choices(&self.raytraces.raster_slices, enabled_only));
+            items.extend(raster_ray_choices(&self.raytraces.raster_slices, &self.ray_maps, enabled_only));
         }
         let entries = ionomodel::entries();
         ionosphere_choices(
@@ -382,15 +435,44 @@ impl TrayzersApp {
     }
 }
 
-fn raster_ray_choices(
-    slices: &raytraces::map::slices::Slices,
+fn ray_layer_options(
+    ui: &mut Ui,
+    items: &[Item<Choice>],
+    reveal: bool,
+    mut show: impl FnMut(&mut Ui, &Layer, raytraces::LayerId),
+) {
+    super::find::group_header("Layer options", false)
+        .id_salt("slice_layer_options")
+        .open(reveal.then_some(true))
+        .show(ui, |ui| {
+            for item in items {
+                let layer = &item.key.layer;
+                let Some(id) = layer.ray_id() else { continue };
+                egui::CollapsingHeader::new(&item.label)
+                    .id_salt(("slice_options", id))
+                    .open(reveal.then_some(true))
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .show(ui, |ui| {
+                        ui.push_id(id, |ui| show(ui, layer, id));
+                    })
+                    .header_response
+                    .on_hover_text(&item.label);
+            }
+        });
+}
+
+fn raster_ray_choices<'a>(
+    slices: &'a raytraces::map::slices::Slices,
+    maps: &'a raytraces::map::State,
     enabled_only: bool,
-) -> impl Iterator<Item = Item<Choice>> + '_ {
-    slices.entries().iter().filter(move |e| !enabled_only || e.enabled).map(|e| {
+) -> impl Iterator<Item = Item<Choice>> + 'a {
+    slices.entries().iter().filter(move |e| !enabled_only || e.enabled).map(move |e| {
+        let run = e.id.slice_id().run();
         let key = Choice::new(Layer::RasterRays(e.id, e.color), e.enabled);
-        let dataset = format!("3D Raytrace, {}", e.solver);
-        let mut item = Item::layer(key, "3D raster rays", &dataset, "MHz", &e.detail)
-            .aliases("3D raster map raytracing", "raytrace", &e.name);
+        let dataset = format!("Raytrace, {}", e.solver);
+        let mut item = Item::layer(key, "Raytrace", &dataset, "MHz", &e.detail)
+            .aliases("raster map raytracing", "raster rays raytraces", &e.name)
+            .with_ray_fields(maps.settings(run).fields(true, e.long_path), &e.solver, e.mhz, run);
         item.label.clone_from(&e.name);
         item
     })
@@ -483,6 +565,45 @@ mod tests {
     };
 
     #[test]
+    fn slice_options_align_each_level_and_shorten_long_names() {
+        let traces = raytraces::State::test_slice_rays();
+        let layer = traces.graph_layers().next().unwrap().1;
+        let choice = Choice::new(Layer::Trace(layer.id, layer.color), true);
+        let mut item = Item::layer(choice, "Raytrace", "Test", "MHz", "");
+        item.label = "An unusually long custom name for a propagation experiment".into();
+        let ctx = egui::Context::default();
+        crate::app::configure_style(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(290.);
+            super::super::find::slice_group(ui, true, true, |ui| {
+                ray_layer_options(ui, std::slice::from_ref(&item), true, |ui, _, _| {
+                    raytraces::color_picker(ui, &mut Default::default());
+                    raytraces::filters::Filters::default().ui(ui, "Filters", layer.domain());
+                });
+            });
+        });
+        out.textures_delta.clear();
+        let left = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        assert_eq!(t.galley.rows.len(), 1);
+                        assert_eq!(t.galley.elided, label == item.label);
+                        Some(t.visual_bounding_rect().left())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        assert!(left("Layer options") > left("Slice Panel"));
+        assert!(left(&item.label) > left("Layer options"));
+        assert!(left("Color rays by") + 1. >= left(&item.label));
+        assert!(left("Filters") > left(&item.label));
+    }
+
+    #[test]
     fn raster_rays_can_be_found_and_checked_individually() {
         let maps = raytraces::map::State::test_geographic_paths();
         let section = Section {
@@ -492,14 +613,22 @@ mod tests {
         };
         let mut slices = raytraces::map::slices::Slices::default();
         slices.sync(&maps, section);
-        let items: Vec<_> = raster_ray_choices(&slices, false).collect();
+        let items: Vec<_> = raster_ray_choices(&slices, &maps, false).collect();
         assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|item| item.key.layer.group().0 == "Raytraces"));
+        let fields = layer_picker::completions("", &matches(&items, ""));
+        assert!(fields.iter().any(|c| c.label == "frequency:"));
+        assert!(!fields.iter().any(|c| matches!(c.label.as_str(), "units:" | "parameter:")));
+        assert_eq!(matches(&items, "frequency:14").len(), 1);
+        assert!(layer_picker::completions("units:", &matches(&items, "units:")).is_empty());
+        // Previously typed queries still match.
+        assert_eq!(matches(&items, "parameter:raytrace").len(), 2);
         let results = matches(&items, "parameter:rays dataset:scalar units:MHz 14");
         assert_eq!(results.len(), 1);
         let Layer::RasterRays(id, _) = results[0].key.layer else { unreachable!() };
-        assert_eq!(raster_ray_choices(&slices, true).count(), 0);
+        assert_eq!(raster_ray_choices(&slices, &maps, true).count(), 0);
         slices.set(id, true);
-        let chosen: Vec<_> = raster_ray_choices(&slices, true).collect();
+        let chosen: Vec<_> = raster_ray_choices(&slices, &maps, true).collect();
         assert_eq!(chosen.len(), 1);
         assert!(chosen[0].key.checked && chosen[0].label.contains("30.00°"));
         slices.set(id, false);
@@ -590,7 +719,7 @@ mod tests {
                     let caption = crate::i18n::tr("Select layers…");
                     let picker = layer_picker::dropdown(ui, "slice_layers", caption, |ui, popup| {
                         if let Some((layer, checked)) =
-                            selectable_layers(ui, popup, &mut search, &items, Default::default())
+                            selectable_layers(ui, popup, &mut search, &items, &Default::default())
                         {
                             items
                                 .iter_mut()

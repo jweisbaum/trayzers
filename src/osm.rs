@@ -177,13 +177,14 @@ impl TileStore {
 
 /// Which tiles a pixel grid touches at zoom `z` (sampled on a coarse stride).
 pub fn tiles_needed(grid: &crate::raster::PixelGrid, z: u8) -> HashSet<TileKey> {
-    let stride = (grid.size / 192).max(1);
+    let [width, height] = grid.size;
+    let stride = (width.max(height) / 192).max(1);
     let mut set = HashSet::new();
     let mut j = 0;
-    while j < grid.size {
+    while j < height {
         let mut i = 0;
-        while i < grid.size {
-            let [lat, lon] = grid.coords[j * grid.size + i];
+        while i < width {
+            let [lat, lon] = grid.coords[j * width + i];
             if !lat.is_nan() {
                 if let Some((key, _, _)) = tile_pixel(lat as f64, lon as f64, z) {
                     set.insert(key);
@@ -237,19 +238,14 @@ fn fetch_tile(key: TileKey, cache: Option<&std::path::Path>) -> Result<Vec<u8>, 
         }
     }
     let url = format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png");
-    crate::job_log::run(format!("Download · OpenStreetMap tile {z}/{x}/{y}"), || {
+    crate::priority::run(format!("Download · OpenStreetMap tile {z}/{x}/{y}"), || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(USER_AGENT)
             .build()
             .into();
         let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
-        let bytes = resp
-            .body_mut()
-            .with_config()
-            .limit(4 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|e| e.to_string())?;
+        let bytes = crate::realtime::response_bytes(&mut resp, 4 * 1024 * 1024)?;
         let rgb = decode_png(&bytes)?;
         if let Some(p) = &path {
             if let Some(parent) = p.parent() {

@@ -221,7 +221,7 @@ pub struct Progress {
 impl Progress {
     fn checkpoint(&self, percent: u32) -> Result<(), String> {
         self.percent.store(percent, Relaxed);
-        if self.cancel.load(Relaxed) {
+        if self.cancel.load(Relaxed) || crate::priority::active() {
             Err("Generation cancelled.".into())
         } else {
             Ok(())

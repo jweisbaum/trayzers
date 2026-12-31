@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+const MIN_FONT_PT: f32 = 15.;
+mod units;
 mod antenna;
 mod app;
 mod borders;
@@ -18,6 +20,7 @@ mod hdf5;
 mod identity;
 mod i18n;
 mod job_log;
+mod priority;
 mod ionex;
 mod iono;
 mod layers;
@@ -128,7 +131,9 @@ pub struct StartupOptions {
     pub rx: bool,
     /// Antenna project files to import into the library at launch.
     pub import_antennas: Vec<std::path::PathBuf>,
-    /// Open the Library window on this tab (`--library locations|antennas|ionosphere|benchmark`).
+    /// Open the dedicated raytracer benchmark page.
+    pub benchmark: bool,
+    /// Open the Library window on this tab (`--library locations|antennas|ionosphere|python`).
     pub library: Option<library::Tab>,
     /// Select this antenna (by name) in the Library at launch.
     pub antenna: Option<String>,
@@ -339,13 +344,19 @@ fn parse_args() -> Result<StartupOptions, String> {
             "--second" => o.second = Some(value("--second")?),
             "--rx" => o.rx = true,
             "--import-antenna" => o.import_antennas.push(value("--import-antenna")?.into()),
+            "--benchmark" => o.benchmark = true,
             "--library" => {
                 o.library = Some(match value("--library")?.to_ascii_lowercase().as_str() {
                     "locations" => library::Tab::Locations,
                     "antennas" => library::Tab::Antennas,
                     "ionosphere" => library::Tab::IonoModels,
-                    "benchmark" => library::Tab::Benchmark,
-                    _ => return Err("--library expects locations, antennas, ionosphere or benchmark".into()),
+                    "python" => library::Tab::Python,
+                    // Keep older launch shortcuts working.
+                    "benchmark" => {
+                        o.benchmark = true;
+                        continue;
+                    }
+                    _ => return Err("--library expects locations, antennas, ionosphere or python".into()),
                 })
             }
             "--antenna" => o.antenna = Some(value("--antenna")?),
@@ -390,7 +401,7 @@ fn parse_args() -> Result<StartupOptions, String> {
                      \t[--layers all|none|a,b,c] [--clock utc|local|both] [--terrain HEIGHT_M]\n\
                      \t[--slice AZ_DEG] [--slice-flat] [--slice-long] [--slice-midpoints] [--slice-target LAT,LON] [--charts all|none|a,b,c]\n\
                      \t[--location NAME[/PLACEMENT]] [--second NAME[/PLACEMENT]] [--rx] [--import-antenna FILE]...\n\
-                     \t[--library locations|antennas|ionosphere|benchmark] [--antenna NAME] [--iono-config NAME] [--iono-new iri-2026|nequick-2|e-chaim|nedm|sami3|wam-ipe-nowcast-capture] [--model-layer \"CONFIG/output\"] [--slice-model \"CONFIG/output\"]... [--slice-layer D|E|F=glotec|glotec-height|wamipe|wamipe-height|CONFIG|CONFIG@height]... [--slice-layer density=wamipe|CONFIG] [--pattern-3d] [--pick-map] [--noise-map] [--edit-location] [--point-cloud FILE] [--point-cloud-3d]\n\
+                     \t[--library locations|antennas|ionosphere|python] [--benchmark] [--antenna NAME] [--iono-config NAME] [--iono-new iri-2026|nequick-2|e-chaim|nedm|sami3|wam-ipe-nowcast-capture] [--model-layer \"CONFIG/output\"] [--slice-model \"CONFIG/output\"]... [--slice-layer D|E|F=glotec|glotec-height|wamipe|wamipe-height|CONFIG|CONFIG@height]... [--slice-layer density=wamipe|CONFIG] [--pattern-3d] [--pick-map] [--noise-map] [--edit-location] [--point-cloud FILE] [--point-cloud-3d]\n\
                      \t[--chart-window 6h|24h|3d|7d|30d]\n\
                      \t[--models2 MODEL,MODEL,...] [--models2-all] [--models2-map QUANTITY] [--models2-ground fixed|landsea|average|soil|soil+ecmwf] [--models2-height secant|p533|glotec|wamipe|ionosondes]\n\
                      \t[--size W,H] [--no-panel] [--interactive | --interactive-globe] [--location-view] [--settings | --live-verify | --graph-playground] [--slice-layers a,b,..] [--top DEG] [--search TEXT] [--screenshot FILE.png]\n\

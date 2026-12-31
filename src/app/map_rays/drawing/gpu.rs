@@ -1,18 +1,21 @@
 //! Draw a fan as one instanced strip per segment, into a transparent texture.
 //! The texture belongs to egui, so an unchanged view costs one ordinary quad.
 use super::*;
+use crate::raytraces::strips::{Strips, PLAIN as STRIDE};
 use eframe::glow::{self, HasContext};
 use egui::{Pos2, Rect, TextureHandle};
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
 
 type Point = [f32; 3];
-// Two three-component endpoints, followed by premultiplied RGBA8.
+
 // A zero second endpoint denotes a ground marker (real points have unit
 // length on the globe or z = 1 in a plane).
-const STRIDE: usize = 28;
-
 #[derive(Default)]
-pub(super) struct Batch(Vec<u8>);
+pub(super) struct Batch {
+    bytes: Vec<u8>,
+    // Consecutive instances of the same layer share one pair of uniforms.
+    runs: Vec<(usize, usize)>,
+}
 
 fn unit(p: LatLon) -> Point {
     let (s, c) = p.lat.to_radians().sin_cos();
@@ -21,52 +24,61 @@ fn unit(p: LatLon) -> Point {
 }
 
 impl Batch {
-    fn push(&mut self, a: Point, b: Point, color: Color32) {
-        self.0.reserve(STRIDE);
-        for v in a.into_iter().chain(b) {
-            self.0.extend_from_slice(&v.to_ne_bytes());
+    pub(super) fn push(&mut self, a: Point, b: Point, color: Color32, layer: usize) {
+        if let Some((_, count)) = self.runs.last_mut().filter(|(i, _)| *i == layer) {
+            *count += 1;
+        } else {
+            self.runs.push((layer, 1));
         }
-        self.0.extend_from_slice(&color.to_array());
+        self.bytes.reserve(STRIDE);
+        for v in a.into_iter().chain(b) {
+            self.bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+        self.bytes.extend_from_slice(&color.to_array());
     }
 
-    pub(super) fn globe(sets: &[Set], style: Style, scale: RayScale) -> Self {
+    pub(super) fn globe(sets: &[Set], heat: bool) -> Self {
         let mut batch = Self::default();
         let mut dots = vec![];
-        for (layer, tracks) in sets {
-            for track in tracks.iter() {
-                let tint = color(track, *layer, style, scale);
-                // Use the same great-circle interpolation as the CPU renderer.
-                let mut points = layers::densify(&track.points, 2.).into_iter().map(unit);
-                let Some(mut a) = points.next() else { continue };
-                for b in points {
-                    if a != b {
-                        batch.push(a, b, tint);
-                        a = b;
+        for set in sets {
+            for track in set.tracks.iter() {
+                if set.style.ray(track) {
+                    let tint = set.color(track, false);
+                    // Use the same great-circle interpolation as the CPU renderer.
+                    let mut points = layers::densify(&track.points, 2.).into_iter().map(unit);
+                    let Some(mut a) = points.next() else { continue };
+                    for b in points {
+                        if a != b {
+                            batch.push(a, b, tint, set.index);
+                            a = b;
+                        }
                     }
                 }
-                if style.landings && track.metrics.arrival_hop.is_some() {
-                    dots.push((a, tint));
+                if !heat && set.style.landing(track) {
+                    if let Some(&p) = track.points.last() {
+                        dots.push((unit(p), set.color(track, true), set.index));
+                    }
                 }
             }
         }
-        for (p, tint) in dots {
-            batch.push(p, [0.; 3], tint);
+        for (p, tint, layer) in dots {
+            batch.push(p, [0.; 3], tint, layer);
         }
         batch
     }
 
-    pub(super) fn plane(view: MapView, sets: &[Set], style: Style, scale: RayScale) -> Self {
+    pub(super) fn plane(view: MapView, sets: &[Set], heat: bool) -> Self {
         let mut batch = Self::default();
         let local = |p: Pos2| [p.x - view.center_px.x, view.center_px.y - p.y, 1.];
-        let dots = paths(view, sets, style, scale, |path, tint| {
+        let dots = paths(view, sets, heat, |path, tint, layer| {
             for pair in path.points.windows(2) {
                 if pair[0] != pair[1] {
-                    batch.push(local(pair[0]), local(pair[1]), tint);
+                    batch.push(local(pair[0]), local(pair[1]), tint, layer);
                 }
             }
         });
-        for (p, tint) in dots {
-            batch.push(local(p), [0.; 3], tint);
+        for (p, tint, layer) in dots {
+            batch.push(local(p), [0.; 3], tint, layer);
         }
         batch
     }
@@ -95,10 +107,26 @@ fn camera(view: &MapView, dpi: f32) -> [f32; 9] {
     .map(|x| x as f32)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Camera {
+    Map(MapView),
+    // Both station projections map their stored vertices directly into clip space.
+    Station(Rect, [f32; 16]),
+}
+
+impl Camera {
+    pub(super) fn rect(self) -> Rect {
+        match self {
+            Self::Map(view) => view.bounds(),
+            Self::Station(rect, _) => rect,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     gl: Option<Gl>,
-    rendered: Option<(MapView, f32, Style)>,
+    rendered: Option<(Camera, f32, Vec<Pen>)>,
     failed: bool,
 }
 
@@ -106,6 +134,7 @@ struct State {
 pub(super) struct Renderer {
     state: Arc<Mutex<State>>,
     texture: Option<TextureHandle>,
+    last_motion: Option<std::time::Instant>,
 }
 
 impl Renderer {
@@ -119,6 +148,7 @@ impl Renderer {
 
     pub(super) fn release(&mut self, gl: &glow::Context) {
         self.texture = None;
+        self.last_motion = None;
         let mut state = self.state.lock().unwrap();
         state.rendered = None;
         if let Some(resources) = state.gl.take() {
@@ -131,33 +161,56 @@ impl Renderer {
     pub(super) fn draw(
         &mut self,
         painter: &Painter,
-        view: &MapView,
+        view: Camera,
         batch: &Arc<Batch>,
-        style: Style,
+        pens: &[Pen],
     ) {
-        if batch.0.is_empty() {
+        if batch.bytes.is_empty() {
             return;
         }
         let ctx = painter.ctx();
-        let dpi = ctx.pixels_per_point();
-        let view = *view;
-        let rect = view.square();
-        let side =
-            ((rect.width() * dpi).round() as usize).clamp(1, ctx.input(|i| i.max_texture_side));
-        if self
-            .texture
-            .as_ref()
-            .is_none_or(|t| t.resolution() != [side; 2])
-        {
+        let mut dpi = ctx.pixels_per_point();
+        let rect = view.rect();
+        let mut limit = ctx.input(|i| i.max_texture_side);
+        // A dense fan can shade the same pixel thousands of times at the
+        // station. Keep every segment but bound fill cost while moving.
+        if matches!(view, Camera::Station(..)) && batch.bytes.len() >= 4096 * STRIDE {
+            if self
+                .state
+                .lock()
+                .unwrap()
+                .rendered
+                .as_ref()
+                .is_some_and(|(old, ..)| *old != view)
+            {
+                self.last_motion = Some(std::time::Instant::now());
+            }
+            let settle = Duration::from_millis(120);
+            if self.last_motion.is_some_and(|t| t.elapsed() < settle) {
+                dpi = dpi.min(1.);
+                limit = limit.min(1024);
+                ctx.request_repaint_after(settle);
+            }
+        }
+        let size = layers::texture_size(rect, dpi, limit);
+        if self.texture.as_ref().is_none_or(|t| t.resolution() != size) {
             self.texture = Some(ctx.load_texture(
                 "ray overlay",
-                egui::ColorImage::filled([side; 2], Color32::TRANSPARENT),
+                egui::ColorImage::filled(size, Color32::TRANSPARENT),
                 egui::TextureOptions::LINEAR,
             ));
             self.invalidate();
         }
         let id = self.texture.as_ref().unwrap().id();
-        if self.state.lock().unwrap().rendered != Some((view, dpi, style)) {
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .rendered
+            .as_ref()
+            .is_none_or(|(c, d, p)| *c != view || *d != dpi || p != pens)
+        {
+            let pens = pens.to_vec();
             let state = self.state.clone();
             let batch = batch.clone();
             let ctx = ctx.clone();
@@ -174,14 +227,14 @@ impl Renderer {
                         state.gl.as_mut().unwrap().render(
                             gl,
                             texture,
-                            side as i32,
+                            size.map(|n| n as i32),
                             &batch,
                             &view,
-                            style,
+                            &pens,
                         )
                     });
                 match result {
-                    Ok(()) => state.rendered = Some((view, dpi, style)),
+                    Ok(()) => state.rendered = Some((view, dpi, pens.clone())),
                     Err(err) => {
                         log::warn!("Ray overlay using CPU projection: {err}");
                         state.failed = true;
@@ -205,11 +258,8 @@ impl Renderer {
 }
 
 struct Gl {
-    program: glow::Program,
-    vao: glow::VertexArray,
-    vbo: glow::Buffer,
+    strips: Strips<Batch>,
     fbo: glow::Framebuffer,
-    uploaded: Weak<Batch>,
 }
 
 // Expand segments in screen pixels, after clipping their centre lines at
@@ -220,89 +270,29 @@ const FRAGMENT: &str = include_str!("rays.frag");
 
 impl Gl {
     unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
-        let version = gl.version();
-        let header = match (version.is_embedded, version.major, version.minor) {
-            (true, 3.., _) => "#version 300 es\nprecision highp float;\n",
-            (false, 4.., _) | (false, 3, 3..) => "#version 330 core\n",
-            _ => return Err("instanced drawing unavailable".into()),
-        };
-        let program = gl.create_program()?;
-        let mut vao = None;
-        let mut vbo = None;
-        let mut fbo = None;
-        let result = (|| -> Result<Self, String> {
-            for (kind, source) in [
-                (glow::VERTEX_SHADER, VERTEX),
-                (glow::FRAGMENT_SHADER, FRAGMENT),
-            ] {
-                let shader = gl.create_shader(kind)?;
-                gl.shader_source(shader, &format!("{header}{source}"));
-                gl.compile_shader(shader);
-                if !gl.get_shader_compile_status(shader) {
-                    let error = gl.get_shader_info_log(shader);
-                    gl.delete_shader(shader);
-                    return Err(error);
-                }
-                gl.attach_shader(program, shader);
-                gl.delete_shader(shader);
+        let strips = Strips::new(gl, VERTEX, FRAGMENT, STRIDE)?;
+        match gl.create_framebuffer() {
+            Ok(fbo) => Ok(Self { strips, fbo }),
+            Err(err) => {
+                strips.destroy(gl);
+                Err(err)
             }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                return Err(gl.get_program_info_log(program));
-            }
-            vao = Some(gl.create_vertex_array()?);
-            vbo = Some(gl.create_buffer()?);
-            fbo = Some(gl.create_framebuffer()?);
-            gl.bind_vertex_array(vao);
-            gl.bind_buffer(glow::ARRAY_BUFFER, vbo);
-            for (i, size, kind, offset) in [
-                (0, 3, glow::FLOAT, 0),
-                (1, 3, glow::FLOAT, 12),
-                (2, 4, glow::UNSIGNED_BYTE, 24),
-            ] {
-                gl.enable_vertex_attrib_array(i);
-                gl.vertex_attrib_pointer_f32(i, size, kind, i == 2, STRIDE as i32, offset);
-                gl.vertex_attrib_divisor(i, 1);
-            }
-            gl.bind_vertex_array(None);
-            Ok(Self {
-                program,
-                vao: vao.unwrap(),
-                vbo: vbo.unwrap(),
-                fbo: fbo.unwrap(),
-                uploaded: Weak::new(),
-            })
-        })();
-        if result.is_err() {
-            if let Some(vao) = vao {
-                gl.delete_vertex_array(vao);
-            }
-            if let Some(vbo) = vbo {
-                gl.delete_buffer(vbo);
-            }
-            if let Some(fbo) = fbo {
-                gl.delete_framebuffer(fbo);
-            }
-            gl.delete_program(program);
         }
-        result
     }
 
     unsafe fn destroy(self, gl: &glow::Context) {
-        gl.delete_program(self.program);
+        self.strips.destroy(gl);
         gl.delete_framebuffer(self.fbo);
-        gl.delete_vertex_array(self.vao);
-        gl.delete_buffer(self.vbo);
     }
 
     unsafe fn render(
         &mut self,
         gl: &glow::Context,
         texture: glow::Texture,
-        side: i32,
+        [width, height]: [i32; 2],
         batch: &Arc<Batch>,
-        view: &MapView,
-        style: Style,
+        view: &Camera,
+        pens: &[Pen],
     ) -> Result<(), String> {
         // egui_glow sets premultiplied blending and restores the viewport,
         // scissor and program after a callback. Restore the target ourselves.
@@ -318,27 +308,45 @@ impl Gl {
         let complete =
             gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
         if complete {
-            gl.viewport(0, 0, side, side);
+            gl.viewport(0, 0, width, height);
             gl.disable(glow::SCISSOR_TEST);
             gl.clear_buffer_f32_slice(glow::COLOR, 0, &[0.; 4]);
-            gl.bind_vertex_array(Some(self.vao));
-            if self.uploaded.as_ptr() != Arc::as_ptr(batch) {
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &batch.0, glow::STATIC_DRAW);
-                self.uploaded = Arc::downgrade(batch);
+            self.strips.bind(gl, batch, &batch.bytes);
+            let uniform = |name| gl.get_uniform_location(self.strips.program, name);
+            let dpi = width as f32 / view.rect().width();
+            match view {
+                Camera::Map(map) => {
+                    gl.uniform_1_i32(uniform("station").as_ref(), 0);
+                    gl.uniform_matrix_3_f32_slice(
+                        uniform("camera").as_ref(),
+                        false,
+                        &camera(map, dpi),
+                    );
+                }
+                Camera::Station(_, matrix) => {
+                    gl.uniform_1_i32(uniform("station").as_ref(), 1);
+                    gl.uniform_matrix_4_f32_slice(uniform("projection").as_ref(), false, matrix);
+                }
             }
-            gl.use_program(Some(self.program));
-            let uniform = |name| gl.get_uniform_location(self.program, name);
-            let dpi = side as f32 / (2. * view.radius_px);
-            gl.uniform_matrix_3_f32_slice(uniform("camera").as_ref(), false, &camera(view, dpi));
-            gl.uniform_1_f32(uniform("pixel_to_clip").as_ref(), 2. / side as f32);
-            gl.uniform_1_f32(uniform("width").as_ref(), style.width);
-            gl.uniform_1_f32(uniform("dpi").as_ref(), dpi);
-            gl.uniform_1_f32(
-                uniform("opacity").as_ref(),
-                1. - style.transparency as f32 / 100.,
+            gl.uniform_2_f32(
+                uniform("pixel_to_clip").as_ref(),
+                2. / width as f32,
+                2. / height as f32,
             );
-            gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, (batch.0.len() / STRIDE) as i32);
+            gl.uniform_1_f32(uniform("dpi").as_ref(), dpi);
+            let width = uniform("width");
+            let opacity = uniform("opacity");
+            let mut offset = 0;
+            for &(layer, count) in &batch.runs {
+                let pen = pens[layer];
+                if pen.transparency < 100 {
+                    self.strips.set_offset(gl, offset);
+                    gl.uniform_1_f32(width.as_ref(), pen.width);
+                    gl.uniform_1_f32(opacity.as_ref(), pen.opacity());
+                    gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count as i32);
+                }
+                offset += count * STRIDE;
+            }
             gl.bind_vertex_array(None);
         }
         gl.framebuffer_texture_2d(
@@ -371,6 +379,7 @@ mod tests {
             center_px: Pos2::new(425., 275.),
             radius_px: 200.,
             max_c: std::f64::consts::FRAC_PI_2,
+            viewport: None,
             rim_label_offset: 0.,
             top_az_deg: 0.,
             alt: Some(Alt::Globe { center, radius_px }),
@@ -379,7 +388,8 @@ mod tests {
 
     #[test]
     fn rotation_zoom_and_dpi_reuse_geometry_and_match_map_projection() {
-        let key = |view, dpi, fallback| Projection::for_view(view, dpi, Style::default(), fallback);
+        let key =
+            |view, dpi, fallback| Projection::for_view(view, dpi, &[Pen::default()], fallback);
         let first = globe(LatLon::new(0., 0.), 200.);
         let mut plane = first;
         plane.alt = None;
@@ -412,18 +422,19 @@ mod tests {
     fn unchanged_frames_reuse_the_texture_and_style_changes_redraw_it() {
         let ctx = Context::default();
         let view = globe(LatLon::new(30., 90.), 200.);
-        let style = Style::default();
+        let style = Pen::default();
         let mut renderer = Renderer::default();
         let mut data = Batch::default();
         data.push(
             unit(view.focus()),
             unit(LatLon::new(31., 90.)),
             Color32::BLUE,
+            0,
         );
         let batch = Arc::new(data);
         let frame = |renderer: &mut Renderer, view: MapView, style| {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                renderer.draw(ui.painter(), &view, &batch, style);
+                renderer.draw(ui.painter(), Camera::Map(view), &batch, &[style]);
             });
             out.textures_delta.clear();
             out.shapes
@@ -434,48 +445,146 @@ mod tests {
         assert_eq!(frame(&mut renderer, view, style), 1);
         let id = renderer.texture.as_ref().unwrap().id();
         // Simulate successful completion of the renderer callback.
-        renderer.state.lock().unwrap().rendered = Some((view, ctx.pixels_per_point(), style));
+        renderer.state.lock().unwrap().rendered =
+            Some((Camera::Map(view), ctx.pixels_per_point(), vec![style]));
         assert_eq!(frame(&mut renderer, view, style), 0);
-        assert_eq!(frame(&mut renderer, view, Style { width: 3., ..style }), 1);
+        assert_eq!(frame(&mut renderer, view, Pen { width: 3., ..style }), 1);
         assert_eq!(frame(&mut renderer, globe(view.focus(), 350.), style), 1);
         assert_eq!(renderer.texture.as_ref().unwrap().id(), id);
         renderer.invalidate();
         assert_eq!(frame(&mut renderer, view, style), 1);
+        let tall = Rect::from_center_size(view.center_px, egui::vec2(180., 580.));
+        let view = MapView {
+            viewport: Some(tall),
+            ..view
+        };
+        assert_eq!(frame(&mut renderer, view, style), 1);
+        assert_eq!(renderer.texture.as_ref().unwrap().resolution(), [180, 580]);
+    }
+
+    #[test]
+    fn dense_station_motion_uses_a_smaller_texture_then_returns_to_native_resolution() {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(2.);
+        let mut renderer = Renderer::default();
+        let style = Pen::default();
+        let batch = Arc::new(Batch {
+            bytes: vec![0; 10_000 * STRIDE],
+            runs: vec![(0, 10_000)],
+        });
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 600.));
+        let frame = |renderer: &mut Renderer, dx: f32| {
+            let mut m = [0.; 16];
+            m[12] = dx;
+            let camera = Camera::Station(rect, m);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                renderer.draw(ui.painter(), camera, &batch, &[style]);
+            });
+            out.textures_delta.clear();
+            let size = renderer.texture.as_ref().unwrap().resolution();
+            renderer.state.lock().unwrap().rendered =
+                Some((camera, size[0] as f32 / 400., vec![style]));
+            size
+        };
+        assert_eq!(frame(&mut renderer, 0.), [800, 1200]);
+        assert_eq!(frame(&mut renderer, 0.1), [400, 600]);
+        renderer.last_motion = Some(std::time::Instant::now() - Duration::from_secs(1));
+        assert_eq!(frame(&mut renderer, 0.1), [800, 1200]);
+    }
+
+    #[test]
+    fn layers_keep_separate_draw_ranges_and_point_colors() {
+        let tracks = Arc::new(vec![Track {
+            points: vec![LatLon::new(0., 0.), LatLon::new(0., 1.)],
+            heights_m: vec![0., 0.],
+            metrics: RayMetrics {
+                hop: 1,
+                arrival_hop: Some(1),
+                ..Default::default()
+            },
+            mode: Mode::X,
+        }]);
+        let style = Style {
+            landings: true,
+            ..Default::default()
+        };
+        let mut a = Set::sample(Color32::GOLD, tracks.clone(), style.clone());
+        a.style.ground_mode = true;
+        let mut b = Set::sample(Color32::GREEN, tracks, style);
+        b.index = 1;
+        b.style.mode = true;
+        let sets = [a, b];
+        let points = Batch::globe(&sets, false);
+        assert_eq!(points.runs, [(0, 1), (1, 1), (0, 1), (1, 1)]);
+        let x = mode_color(Some(Mode::X));
+        for (segment, color) in
+            points
+                .bytes
+                .chunks_exact(STRIDE)
+                .zip([Color32::GOLD, x, x, Color32::GREEN])
+        {
+            assert_eq!(&segment[24..], &color.to_array());
+        }
+        let heat = Batch::globe(&sets, true);
+        assert_eq!(heat.runs, [(0, 1), (1, 1)]);
     }
 
     #[test]
     fn packed_segments_keep_separate_legs_and_append_only_ground_returns() {
-        let leg = |lon, arrival_hop, mode| Track {
+        let leg = |lon, hop, arrival_hop, mode| Track {
+            heights_m: vec![0., 0.],
             points: vec![LatLon::new(0., lon), LatLon::new(0., lon + 3.)],
             metrics: RayMetrics {
+                hop,
                 arrival_hop,
+                off_circle: Some(mode == Mode::X),
                 ..Default::default()
             },
             mode,
         };
-        let sets = [(
-            Color32::BLUE,
-            Arc::new(vec![leg(179., Some(1), Mode::X), leg(20., None, Mode::O)]),
-        )];
-        let style = Style {
+        let tracks = Arc::new(vec![
+            leg(179., 2, Some(2), Mode::X),
+            leg(20., 1, None, Mode::O),
+        ]);
+        let draw = |style: &Style| {
+            Batch::globe(
+                &[Set::sample(Color32::BLUE, tracks.clone(), style.clone())],
+                false,
+            )
+        };
+        let mut style = Style {
             mode: true,
+            ground_mode: true,
             ..Default::default()
         };
-        let scale = style.by.scale(std::iter::empty());
-        let lines = Batch::globe(&sets, style, scale);
-        let marked = Batch::globe(
-            &sets,
-            Style {
-                landings: true,
-                ..style
-            },
-            scale,
-        );
+        let lines = draw(&style);
+        style.landings = true;
+        let marked = draw(&style);
         // Each three degree leg becomes two segments. No line connects the legs.
-        assert_eq!(lines.0.len(), 4 * STRIDE);
-        assert!(marked.0.starts_with(&lines.0));
-        let segments: Vec<_> = marked.0.chunks_exact(STRIDE).collect();
+        assert_eq!(lines.bytes.len(), 4 * STRIDE);
+        style.filter.off_circle = false;
+        let lines_filtered = draw(&style);
+        assert_eq!(lines_filtered.bytes.len(), 3 * STRIDE);
+        assert_eq!(
+            &lines_filtered.bytes[2 * STRIDE..],
+            &marked.bytes[4 * STRIDE..]
+        );
+        style.ground_filter.off_circle = false;
+        let filtered = draw(&style);
+        assert_eq!(filtered.bytes, &lines.bytes[2 * STRIDE..]);
+        style.filter.off_circle = true;
+        style.ground_filter.off_circle = true;
+        style.filter.hop_limit = Some(1);
+        style.ground_filter.hop_limit = Some(1);
+        assert_eq!(draw(&style).bytes, filtered.bytes);
+        assert!(marked.bytes.starts_with(&lines.bytes));
+        let segments: Vec<_> = marked.bytes.chunks_exact(STRIDE).collect();
         assert_eq!(segments.len(), 5);
+        style.rays = false;
+        style.ground_filter.hop_limit = None;
+        assert_eq!(draw(&style).bytes, segments[4]);
+        style.landings = false;
+        assert!(draw(&style).bytes.is_empty());
         assert_eq!(&segments[0][12..24], &segments[1][..12]);
         assert_eq!(&segments[4][..12], &segments[1][12..24]);
         assert_eq!(&segments[4][12..24], &[0; 12]);

@@ -38,6 +38,7 @@ pub(super) struct Atmosphere {
     pub(super) python: Option<super::python::Session>,
     table: Option<SectionField>,
     density: Arc<dyn Medium>,
+    pub(super) native_axis: Option<[f64; 3]>,
     field: Arc<WmmEpoch>,
     absorption: QuietDRegion,
     ground: Ground,
@@ -47,6 +48,7 @@ pub(super) struct Atmosphere {
 
 // Freeze time and solar activity with the density field. The engine samples
 // the two D-layer crossings of each leg independently and averages their dB.
+#[derive(Clone)]
 struct QuietDRegion {
     subsolar: LatLon,
     r12: f64,
@@ -90,6 +92,21 @@ impl QuietDRegion {
     }
 }
 
+// Native products need not start at the south pole or the date line.
+// Preserve their axes when exposing the frozen volume to a Python worker.
+fn native_axis(source: &Source<'_>) -> Option<[f64; 3]> {
+    let grid = match source {
+        Source::WamIpe(d) => d.levels.first()?,
+        Source::Config(c) => match c.model {
+            ModelType::Sami3 => c.sami3.as_ref()?.levels.first()?,
+            ModelType::Archive(_) => c.archive.as_ref()?.density.levels.first()?,
+            ModelType::WamCapture => c.capture.as_ref()?.density.levels.first()?,
+            _ => return None,
+        },
+    };
+    Some([grid.lat0 as f64, grid.dlat as f64, grid.lon0 as f64])
+}
+
 /// Capture the source before launching rays. Model-specific profile calls
 /// avoid repeating the expensive peak calculations for each height.
 pub(super) fn prepare(
@@ -104,6 +121,7 @@ pub(super) fn prepare(
     if ctl.cancelled() {
         return Err("Raytrace cancelled.".into());
     }
+    let native_axis = native_axis(&source);
     let (density, note, absorption): (Arc<dyn Medium>, String, QuietDRegion) = match source {
         Source::Config(c) => {
             let (field, note): (Arc<dyn Medium>, String) = if matches!(c.model, ModelType::Archive(_)) {
@@ -134,6 +152,7 @@ pub(super) fn prepare(
         python: None,
         table: None,
         density,
+        native_axis,
         absorption,
         field: Arc::clone(&env.wmm),
         ground,
@@ -233,14 +252,14 @@ fn from_config(
     let total = visible * HEIGHTS;
     if missing == total {
         return Err(format!(
-            "{} has no density coverage along this slice. Choose a different source.",
+            "{} has no density coverage along this path. Choose a different source.",
             kind.label()
         ));
     }
     let mut note = ionomodel::config_label(config);
     if missing > 0 {
         note.push_str(&format!(
-            " · NeQuick 2 filled {missing} of {total} density samples along the slice"
+            " · NeQuick 2 filled {missing} of {total} density samples along the path"
         ));
     }
     Ok((
@@ -352,6 +371,10 @@ pub(super) fn prepare_map(
         python: None,
         table: None,
         density: Arc::new(volume),
+        native_axis: native_axis(&match input {
+            Input::Config(c) => Source::Config(c),
+            Input::WamIpe(d) => Source::WamIpe(d),
+        }),
         absorption: match input {
             Input::WamIpe(_) => QuietDRegion::new(drivers, drivers.r12),
             Input::Config(c) => QuietDRegion::configured(c, drivers, env),
@@ -509,6 +532,37 @@ impl SectionField {
     }
 }
 
+/// Shared only within one submission, with the same station(s), model,
+/// coordinates and time. Each solver owns its Python process and field table.
+#[derive(Default)]
+pub(super) struct SharedField {
+    base: Option<Atmosphere>,
+    pub preparation: std::time::Duration,
+}
+
+impl SharedField {
+    pub fn get(&mut self, prepare: impl FnOnce() -> Result<Atmosphere, String>) -> Result<Atmosphere, String> {
+        self.preparation = std::time::Duration::ZERO;
+        if self.base.is_none() {
+            let started = std::time::Instant::now();
+            self.base = Some(prepare()?);
+            self.preparation = started.elapsed();
+        }
+        let base = self.base.as_ref().unwrap();
+        Ok(Atmosphere {
+            density: base.density.clone(),
+            native_axis: base.native_axis,
+            field: base.field.clone(),
+            absorption: base.absorption.clone(),
+            ground: base.ground.clone(),
+            soil: base.soil,
+            note: base.note.clone(),
+            python: None,
+            table: None,
+        })
+    }
+}
+
 impl Atmosphere {
     pub(super) fn tabulate_field(&mut self, section: &Section) {
         self.table = Some(SectionField::new(section, &self.field));
@@ -598,6 +652,11 @@ impl Medium for Atmosphere {
                 None => text.push_str(" · ECMWF unavailable"),
             }
             text.push_str(" · average land outside SoilGrids coverage");
+        }
+        if let Some(session) = &self.python {
+            if session.local_fields.iter().any(|k| k == "field") {
+                text.push_str("\nPython · magnetic field interpolated on a 2° grid (≤50 km vertical)");
+            }
         }
         text
     }
@@ -863,6 +922,7 @@ mod tests {
         let air = Atmosphere {
             python: None,
             density: Arc::new(density),
+            native_axis: None,
             field: Arc::new(crate::wmm::Wmm::embedded().at(2026.97)),
             table: None,
             absorption: QuietDRegion::new(&drivers, 80.),
@@ -1065,6 +1125,7 @@ mod tests {
             let field = Atmosphere {
                 python: None,
                 density: Arc::new(Chapman::default()),
+                native_axis: None,
                 field: Arc::clone(&env.wmm),
                 absorption: QuietDRegion::new(&drivers, drivers.r12),
                 table: None,

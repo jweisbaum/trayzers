@@ -40,7 +40,7 @@ impl Orbit {
         tilt: FRAC_PI_2,
     };
 
-    fn rotate(&mut self, delta: Vec2) {
+    pub(super) fn rotate(&mut self, delta: Vec2) {
         // Avoid changing either exact cardinal angle on a zero-delta frame.
         if delta.x != 0. {
             self.yaw = (self.yaw - delta.x * 0.008 + PI).rem_euclid(TAU) - PI;
@@ -103,7 +103,27 @@ impl SliceTransform {
         } else {
             format!("Reset view ({:.1}×)", self.zoom)
         };
-        let size = Vec2::new(if compact { 74. } else { 150. }, 22.);
+        // These controls overlay an already allocated plot. Advancing the
+        // parent's cursor here would feed their height back into the dock.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let button_width = |ui: &egui::Ui, text: &str| {
+            ui.painter()
+                .layout_no_wrap(text.into(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+                .ceil()
+                + 2. * ui.spacing().button_padding.x
+                + 2.
+        };
+        let height = (ui.text_style_height(&egui::TextStyle::Button)
+            + 2. * ui.spacing().button_padding.y)
+            .max(22.);
+        let size = Vec2::new(
+            button_width(ui, &label)
+                .max(if compact { 74. } else { 150. })
+                .min(rect.width() - 20.),
+            height,
+        );
         let reset = Rect::from_min_size(rect.right_bottom() - size - Vec2::new(10., 8.), size);
         let help = if half_km.is_some() {
             "Drag to rotate. Shift-drag or right-drag to pan. Scroll or pinch to zoom. Double-click to reset."
@@ -111,7 +131,7 @@ impl SliceTransform {
             "Scroll or pinch over the slice to zoom about the pointer, drag to pan, double-click to reset."
         };
         if ui
-            .put(reset, egui::Button::new(label))
+            .place(reset, egui::Button::new(label).truncate())
             .on_hover_text(help)
             .clicked()
         {
@@ -136,16 +156,31 @@ impl SliceTransform {
                 "Look straight down onto the ground tracks.",
             ),
         ];
+        let view_width = views
+            .iter()
+            .map(|(name, _, _)| button_width(ui, name))
+            .fold(42., f32::max);
+        let wide_label = if self.wide_map {
+            "Fit rays"
+        } else {
+            "Wider map"
+        };
+        let wide_width = button_width(ui, wide_label).max(85.);
+        let available = reset.left() - rect.left() - 10.;
         let mut left = reset.left();
         let mut slot = |w: f32| {
             left -= w + 4.;
-            Rect::from_min_size(egui::pos2(left, reset.top()), Vec2::new(w, 22.))
+            Rect::from_min_size(egui::pos2(left, reset.top()), Vec2::new(w, height))
         };
-        if rect.width() >= 280. {
+        let buttons_width = (view_width + 4.) * views.len() as f32;
+        if available >= buttons_width {
             for (name, orbit, description) in views.into_iter().rev() {
                 let selected = self.orbit == Some(orbit);
                 if ui
-                    .put(slot(42.), egui::Button::new(name).selected(selected))
+                    .place(
+                        slot(view_width),
+                        egui::Button::new(name).selected(selected).truncate(),
+                    )
                     .on_hover_text(description)
                     .clicked()
                 {
@@ -153,30 +188,25 @@ impl SliceTransform {
                 }
             }
         } else {
-            let r = slot((rect.width() - 96.).min(86.));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                egui::ComboBox::from_id_salt("slice-angle")
-                    .width(r.width())
-                    .selected_text("View")
-                    .show_ui(ui, |ui| {
-                        for (name, orbit, _) in views {
-                            ui.selectable_value(&mut self.orbit, Some(orbit), name);
-                        }
-                    });
-            });
+            let r = slot((available - 4.).min(86.));
+            let mut overlay = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            egui::ComboBox::from_id_salt("slice-angle")
+                .width(r.width())
+                .truncate()
+                .selected_text("View")
+                .show_ui(&mut overlay, |ui| {
+                    for (name, orbit, _) in views {
+                        ui.selectable_value(&mut self.orbit, Some(orbit), name);
+                    }
+                });
         }
         if self.orbit == Some(Orbit::default()) {
             return;
         }
         let width_help = format!("The basemap spans ±{} km on either side of A–B. Switch between fitting the rays and showing more geography.", crate::layers::fmt_deg(half));
-        if rect.width() >= 390. {
-            let label = if self.wide_map {
-                "Fit rays"
-            } else {
-                "Wider map"
-            };
+        if available >= buttons_width + wide_width + 4. {
             if ui
-                .put(slot(85.), egui::Button::new(label))
+                .place(slot(wide_width), egui::Button::new(wide_label).truncate())
                 .on_hover_text(width_help)
                 .clicked()
             {
@@ -196,7 +226,7 @@ impl SliceTransform {
         };
         let galley = ui.painter().layout_no_wrap(
             note,
-            FontId::proportional(11.),
+            FontId::proportional(crate::MIN_FONT_PT),
             Color32::from_rgb(180, 203, 219),
         );
         let pos = egui::pos2(left, reset.center().y)
@@ -263,6 +293,19 @@ impl Camera {
             p.x * self.cos_yaw + z * self.sin_yaw,
             p.y * self.cos_tilt - along * self.sin_tilt,
         ) * self.fit
+    }
+
+    pub(super) fn depth(&self) -> (f64, f32) {
+        (self.half_km, self.depth)
+    }
+
+    // Columns of the same orthographic projection used by project(), on
+    // coordinates with the cross-track axis already in layout points.
+    pub(super) fn matrix(&self, zoom: f32) -> [f32; 9] {
+        let x = self.project(Vec2::X, 0.) * zoom;
+        let y = self.project(Vec2::Y, 0.) * zoom;
+        let z = self.project(Vec2::ZERO, self.half_km) * (zoom / self.depth);
+        [x.x, x.y, 0., y.x, y.y, 0., z.x, z.y, 0.]
     }
 
     fn facing(&self) -> bool {

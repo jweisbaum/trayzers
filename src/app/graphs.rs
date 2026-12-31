@@ -108,7 +108,6 @@ struct Card {
     error: Option<String>,
     revision: Option<String>,
     dirty: bool,
-    large: bool,
 }
 
 impl Card {
@@ -152,7 +151,7 @@ impl Card {
                 self.error = None;
             }
         }
-        if !self.dirty || self.worker.is_some() || !capacity {
+        if !self.dirty || self.worker.is_some() || !capacity || crate::priority::active() {
             return;
         }
         self.dirty = false;
@@ -184,8 +183,8 @@ fn start(
     std::thread::Builder::new()
         .name("graph".into())
         .spawn(move || {
-            crate::job_log::run(label, || {
-                let g = data::sample(options, section, work)?;
+            crate::priority::run(label, || {
+                let g = data::sample(options.clone(), section, work.clone())?;
                 let mut stamps = vec![];
                 for s in &g.inputs {
                     if !s.stamp.is_empty() && !stamps.contains(&s.stamp) {
@@ -201,8 +200,28 @@ fn start(
         .map_err(|e| e.to_string())
 }
 
+impl Card {
+    fn show(&mut self, ui: &mut egui::Ui, fullscreen: bool, gpu: &mut render::Buffers) {
+        if self.worker.is_some() || self.dirty {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Preparing graph…");
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(70));
+        } else if let Some(e) = &self.error {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        } else if let Some(v) = &self.rendered {
+            if !v.stamps.is_empty() {
+                ui.small(v.stamps.join("  ·  "));
+            }
+            render::show(ui, &v.figure, &mut self.views, fullscreen, gpu);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Playground {
+    gpu: render::Buffers,
     pub open: bool,
     loaded: bool,
     defs: Vec<Definition>,
@@ -212,6 +231,7 @@ pub(super) struct Playground {
     checked: Option<Instant>,
     confirm: Option<usize>,
     focus: Option<usize>,
+    fullscreen: Option<usize>,
     error: Option<String>,
     read_error: bool,
 }
@@ -220,6 +240,13 @@ enum Action {
     Delete(usize),
 }
 impl Playground {
+    pub(super) fn release_unused(&mut self, gl: &eframe::glow::Context, exiting: bool) {
+        self.gpu.collect(gl, exiting || !self.open);
+    }
+
+    pub fn expanded(&self) -> bool {
+        self.open && self.fullscreen.is_some()
+    }
     pub fn sampling(&self) -> bool {
         self.open && (!self.loaded || self.cards.iter().any(|c| c.worker.is_some() || c.dirty))
     }
@@ -230,6 +257,7 @@ impl Playground {
         }
     }
     pub fn toggle(&mut self) {
+        self.fullscreen = None;
         self.open = !self.open;
         self.checked = None;
     }
@@ -305,6 +333,29 @@ impl Playground {
             }
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
+        if let Some(i) = self.fullscreen {
+            let card = &mut self.cards[i];
+            let def = &self.defs[i];
+            card.update(def, &self.offers, app, check, true);
+            ui.horizontal_wrapped(|ui| {
+                if super::expand_button(ui, true, None) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.fullscreen = None;
+                    self.focus = Some(i);
+                }
+                ui.add(egui::Label::new(egui::RichText::new(def.title()).heading()).truncate());
+                if ui.button(tr("Reset view")).clicked() {
+                    card.views.clear();
+                }
+                if ui.button(tr("Refresh")).clicked() {
+                    card.revision = None;
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("expanded_graph")
+                .auto_shrink([false, false])
+                .show(ui, |ui| card.show(ui, true, &mut self.gpu));
+            return;
+        }
         ui.horizontal_wrapped(|ui|{
             if ui.button(tr("Back")).on_hover_text(tr("Return to the map")).clicked(){
                 self.open=false;self.checked=None;self.editor=None;self.confirm=None;
@@ -357,7 +408,10 @@ impl Playground {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.heading(def.title());
+                                    if super::expand_button(ui, false, None) {
+                                        self.fullscreen = Some(i);
+                                    }
+                                    ui.add(egui::Label::new(egui::RichText::new(def.title()).heading()).truncate());
                                     if !def.options.name.trim().is_empty() {
                                         ui.weak(def.options.kind.label());
                                     }
@@ -371,7 +425,6 @@ impl Playground {
                                     if ui.button("Reset view").clicked() {
                                         card.views.clear()
                                     }
-                                    ui.toggle_value(&mut card.large, "Enlarge");
                                     if self.confirm == Some(i) {
                                         if ui.button("Delete graph").clicked() {
                                             action = Some(Action::Delete(i))
@@ -383,20 +436,7 @@ impl Playground {
                                         self.confirm = Some(i)
                                     }
                                 });
-                                if card.worker.is_some() || card.dirty {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label("Preparing graph…");
-                                    });
-                                    ui.ctx().request_repaint_after(Duration::from_millis(70));
-                                } else if let Some(e) = &card.error {
-                                    ui.colored_label(ui.visuals().warn_fg_color, e);
-                                } else if let Some(v) = &card.rendered {
-                                    if !v.stamps.is_empty() {
-                                        ui.small(v.stamps.join("  ·  "));
-                                    }
-                                    render::show(ui, &v.figure, &mut card.views, card.large);
-                                }
+                                card.show(ui, false, &mut self.gpu);
                             })
                             .response;
                         if self.focus == Some(i) && card.worker.is_none() && !card.dirty {

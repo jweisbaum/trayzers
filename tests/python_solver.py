@@ -23,6 +23,10 @@ class Solver:
         assert all(map(isfinite, run.medium.field((R+200, 0, 0))))
         self.medium = run.medium
 
+    def trace_paths(self, batch):
+        from pytrazers import trace_hops
+        return trace_hops(self.trace, batch)
+
     def trace(self, batch):
         assert len(self.medium.ne_batch([s.start for s in batch.launches])) == len(batch.launches)
         for s in batch.launches:

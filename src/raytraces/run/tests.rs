@@ -4,8 +4,9 @@ use crate::raytraces::{Options, Section};
 use hf_raytracers::{Chapman, OffGreatCircle, PathPolicy, Vec3};
 
 // The 14 MHz Chapman skip edge supports J's Airy pair as well as F.
-fn ensemble(mode: RunMode) -> Run {
+pub(in crate::raytraces) fn ensemble(mode: RunMode) -> Run {
     Run {
+        elapsed: None,
         id: 7,
         section: Section {
             center: LatLon::new(0., 175.),
@@ -195,7 +196,9 @@ fn ensemble_runs_all_methods_with_shared_settings_and_distinct_layers() {
             assert_eq!(
                 layer.id,
                 LayerId {
+                    projected: false,
                     run: run.id,
+                    carrier_hz: None,
                     method
                 }
             );
@@ -428,5 +431,29 @@ impl crate::raytraces::State {
             .unwrap(),
         );
         state
+    }
+}
+
+#[test]
+fn frequency_list_keeps_each_solved_fan_and_homing_layer() {
+    use crate::raytraces::FrequencyPlan;
+    for mode in [RunMode::Fan, RunMode::Ranges] {
+        let mut run = ensemble(mode);
+        run.options.ensemble = false;
+        run.options.method = Method::C;
+        run.options.plan = FrequencyPlan::List(vec![12_000_000, 14_000_000]);
+        let progress = Progress::default();
+        let run = run.solve(&Chapman::default(), DateTime::UNIX_EPOCH, Sites::default(), &progress).unwrap();
+        assert_eq!(progress.completed.load(Ordering::Relaxed), 2);
+        assert_eq!(run.layers.len(), 2, "{:?}", run.failures);
+        assert_ne!(run.layers[0].id, run.layers[1].id);
+        assert_eq!(run.layers.iter().filter(|l| l.report.is_some()).count(), usize::from(mode == RunMode::Ranges));
+        let mut state = crate::raytraces::State::default();
+        let path = run.section;
+        state.install(run);
+        assert_eq!(state.visible(path).len(), 2);
+        let mut mhz: Vec<_> = state.graph_layers().map(|(_,_,f,_)| f).collect();
+        mhz.sort_by(f64::total_cmp);
+        assert_eq!(mhz, [12.,14.]);
     }
 }

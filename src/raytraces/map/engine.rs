@@ -134,14 +134,8 @@ fn strongest<T>(
 
 // The E/F classification uses the apex of each hop. Hit.history describes
 // magnetoionic polarization and cannot determine the reflecting layer.
-fn mode(hops: usize, (low, high): (f64, f64)) -> String {
-    if high < 150. {
-        format!("{hops}E")
-    } else if low >= 150. {
-        format!("{hops}F2")
-    } else {
-        "Mixed".into()
-    }
+fn mode(hops: usize, span: (f64, f64)) -> String {
+    crate::raytraces::filters::Propagation::from_span(hops, span).label()
 }
 
 fn projected(paths: &[Contribution], tx: &Station) -> Option<Path> {
@@ -220,7 +214,7 @@ pub(super) fn trace_group<'a>(
         .columns
         .checked_mul(grid.ranges)
         .filter(|n| (1..=4_000_000).contains(n) && (1.0..=PI * EARTH).contains(&grid.radius_km))
-        .ok_or("Invalid map dimensions.")?;
+        .ok_or("Invalid grid dimensions.")?;
     let fan = uses_fan(method);
     let engine = build_engine(
         field,
@@ -387,11 +381,6 @@ impl Task<'_> {
         let selected = self
             .engine
             .survey_adaptive_batched(self.clear, grid, &sampling, self.ctl, batch_len, |trace| {
-                if write_error.is_none() {
-                    if let Some(recorder) = &mut frame.recorder {
-                        write_error = recorder.fan(trace, self.tx).err();
-                    }
-                }
                 frame.incomplete |= !trace.complete();
                 let mut seen = HashSet::new();
                 let mut route = Vec::new();
@@ -440,6 +429,11 @@ impl Task<'_> {
                                 self.bounces(frame, h, &mut seen);
                             }
                         }
+                    }
+                }
+                if write_error.is_none() {
+                    if let Some(recorder) = &mut frame.recorder {
+                        write_error = recorder.fan(trace, self.tx, &route, self.cfg.off_gc.threshold_km).err();
                     }
                 }
                 if volume {
@@ -626,10 +620,10 @@ impl Task<'_> {
                     if let Some(recorder) = &mut frame.recorder {
                         for pair in &pairs {
                             recorder
-                                .endpoint(&pair.lower.hit, self.tx, Source::Lower)
+                                .endpoint(&pair.lower, self.tx, Source::Lower)
                                 .map_err(storage_error)?;
                             recorder
-                                .endpoint(&pair.upper.hit, self.tx, Source::Upper)
+                                .endpoint(&pair.upper, self.tx, Source::Upper)
                                 .map_err(storage_error)?;
                         }
                     }
@@ -662,7 +656,7 @@ impl Task<'_> {
                     if let Some(recorder) = &mut frame.recorder {
                         for connection in &set.paths {
                             recorder
-                                .endpoint(&connection.hit, self.tx, Source::Home)
+                                .endpoint(connection, self.tx, Source::Home)
                                 .map_err(storage_error)?;
                         }
                     }

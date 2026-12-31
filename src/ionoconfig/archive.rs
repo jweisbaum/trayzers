@@ -21,7 +21,7 @@ use std::{
     thread::JoinHandle,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     Gis,
     Wam,
@@ -127,6 +127,10 @@ struct Progress {
 }
 
 impl Progress {
+    fn checkpoint(&self) -> Result<(), String> {
+        if crate::priority::active() { return Err("Download interrupted.".into()); }
+        self.check()
+    }
     fn check(&self) -> Result<(), String> {
         if self.cancel.load(Relaxed) {
             Err("Download cancelled.".into())
@@ -213,9 +217,20 @@ impl IonoConfigStore {
         let worker = std::thread::Builder::new()
             .name("archive-download".into())
             .spawn(move || {
-                let result = decode::prepare(dir, selection, local, &p);
-                p.check()?;
-                result
+                let parent = dir.path().parent().unwrap().to_owned();
+                let mut staged = Some(dir);
+                crate::priority::retry(|| {
+                    p.check()?;
+                    let dir = match staged.take() {
+                        Some(dir) => dir,
+                        None => tempfile::Builder::new().prefix(".download-").tempdir_in(&parent)
+                            .map_err(|e| e.to_string())?,
+                    };
+                    p.show("Connecting…");
+                    let result = decode::prepare(dir, selection.clone(), local.clone(), &p);
+                    p.check()?;
+                    result
+                })
             })
             .map_err(|e| e.to_string())?;
         self.downloads = Downloads {

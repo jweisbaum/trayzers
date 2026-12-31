@@ -579,7 +579,7 @@ impl AntennaStore {
                 let mut over = (*model).clone();
                 over.ground = Ground::Real { eps_r, sigma };
                 let label = format!("Antenna ground solve · {name} · εr {eps_r}, σ {sigma}");
-                let state = match crate::job_log::run(label, || mom::solve(&over)) {
+                let state = match crate::priority::run(label, || mom::solve_with(&over, crate::priority::active)) {
                     Ok(s) => GroundState::Done(Arc::new(s.pattern)),
                     Err(e) => {
                         log::warn!(
@@ -728,7 +728,7 @@ impl SolveQueue {
                 let t0 = std::time::Instant::now();
                 let name = if model.title.is_empty() { &id } else { &model.title };
                 let label = format!("Antenna solve · {name} · {} MHz", model.freq_mhz);
-                let result = crate::job_log::run(label, || mom::solve(&model));
+                let result = crate::priority::run(label, || mom::solve_with(&model, crate::priority::active));
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 match &result {
                     Ok(s) => log::info!(

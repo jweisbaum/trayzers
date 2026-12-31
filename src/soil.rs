@@ -500,24 +500,23 @@ impl SoilFetch {
         std::thread::Builder::new()
             .name("soilgrids".into())
             .spawn(move || {
-                let activity = crate::job_log::Job::start(format!(
-                    "SoilGrids · {:.4}, {:.4}", at.lat, at.lon
-                ));
-                let kept = cached
-                    .then(|| crate::cache::place_json(at, "soilgrids.json"))
-                    .flatten()
-                    .and_then(|v| estimate_from_json(&v, at));
-                let result = match kept {
-                    Some(e) => Ok(e),
-                    None => {
-                        let r = fetch_soilgrids(at);
-                        if let Ok(e) = &r {
-                            crate::cache::put_place_json(at, "soilgrids.json", &estimate_to_json(e));
+                let label = format!("SoilGrids · {:.4}, {:.4}", at.lat, at.lon);
+                let result = crate::priority::run(label, || {
+                    let kept = cached
+                        .then(|| crate::cache::place_json(at, "soilgrids.json"))
+                        .flatten()
+                        .and_then(|v| estimate_from_json(&v, at));
+                    match kept {
+                        Some(e) => Ok(e),
+                        None => {
+                            let r = fetch_soilgrids(at);
+                            if let Ok(e) = &r {
+                                crate::cache::put_place_json(at, "soilgrids.json", &estimate_to_json(e));
+                            }
+                            r
                         }
-                        r
                     }
-                };
-                activity.result(&result);
+                });
                 if let Err(e) = &result {
                     log::warn!("soil: {e}");
                 }

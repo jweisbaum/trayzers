@@ -229,7 +229,11 @@ mod tests {
             )
             .unwrap();
             let ray = &result.rays[0];
+            assert_eq!(ray.metrics.takeoff_gain_dbi.is_some(), a.antenna.is_some());
+            assert_eq!(ray.metrics.arrival_gain_dbi.is_some(), b.antenna.is_some());
             if b.antenna.is_some() {
+                assert!((ray.metrics.takeoff_gain_dbi.unwrap() - 3.).abs() < 1e-6);
+                assert!((ray.metrics.arrival_gain_dbi.unwrap() - 7.).abs() < 1e-6);
                 assert!(ray.label.contains("TX gain +3.0 dBi · RX gain +7.0 dBi"));
             }
             ray.metrics.signal_dbm.unwrap()

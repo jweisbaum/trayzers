@@ -483,7 +483,7 @@ pub struct Glotec {
 
 /// The further maps made from a GloTEC file: its other fields, what
 /// follows from them, and their change over the last hour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum GlotecLayer {
     NmF2,
     HmF2,
@@ -743,7 +743,7 @@ impl GlotecLayer {
 }
 
 /// The E and F1 maps reduced from WAM-IPE's density profiles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ProfileLayer {
     FoE,
     HmE,
@@ -980,10 +980,11 @@ impl<T: Send + Sync + 'static> Feed<T> {
                             || s.fetched_at.is_none_or(|t| t.elapsed() >= wait))
                 };
                 if due {
+                    crate::priority::wait();
                     feed.state.lock().unwrap().fetching = true;
                     on_change();
                     let action = if feed.data().is_some() { "Refresh" } else { "Load" };
-                    let result = crate::job_log::run(format!("{action} · {}", feed.name), &mut fetch);
+                    let result = crate::priority::run(format!("{action} · {}", feed.name), &mut fetch);
                     {
                         let mut s = feed.state.lock().unwrap();
                         s.fetching = false;
@@ -1137,22 +1138,30 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
+// Drop the response at a chunk boundary when a raytrace interrupts a
+// download. The outer feed worker retries without publishing partial data.
+pub(crate) fn response_bytes(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let input = resp.body_mut().with_config().limit(limit).reader();
+    let mut out = Vec::new();
+    crate::priority::Interruptible(input).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 pub(crate) fn get_text(url: &str, limit: u64) -> Result<String, String> {
     get_text_timeout(url, limit, Duration::from_secs(60))
 }
 
 /// Text download with its own overall timeout (directory listings should fail fast).
 pub(crate) fn get_text_timeout(url: &str, limit: u64, timeout: Duration) -> Result<String, String> {
+    if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
         let mut resp = agent(timeout)
             .get(url)
             .call()
             .map_err(|e| format!("{url}: {e}"))?;
-        resp.body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_string()
-            .map_err(|e| format!("{url}: {e}"))
+        let bytes = response_bytes(&mut resp, limit).map_err(|e| format!("{url}: {e}"))?;
+        String::from_utf8(bytes).map_err(|e| format!("{url}: {e}"))
     })
 }
 
@@ -1167,6 +1176,7 @@ pub(crate) fn get_ranges(
     if ranges.is_empty() {
         return Ok((Vec::new(), None));
     }
+    if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
         let spec: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
         let mut resp = agent(Duration::from_secs(120))
@@ -1188,12 +1198,7 @@ pub(crate) fn get_ranges(
         };
         let ctype = header("content-type").unwrap_or_default();
         let crange = header("content-range");
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|e| format!("{url}: {e}"))?;
+        let body = response_bytes(&mut resp, limit).map_err(|e| format!("{url}: {e}"))?;
         if let Some(b) = ctype.split("boundary=").nth(1) {
             let boundary = b.trim().trim_matches('"').to_owned();
             let (parts, total) = split_byteranges(&body, &boundary)?;
@@ -1268,16 +1273,13 @@ pub(crate) fn split_byteranges(
 
 /// Raw download with a size limit (compressed products are decoded by the caller).
 pub fn get_bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
         let mut resp = agent(Duration::from_secs(120))
             .get(url)
             .call()
             .map_err(|e| format!("{url}: {e}"))?;
-        resp.body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(|e| format!("{url}: {e}"))
+        response_bytes(&mut resp, limit).map_err(|e| format!("{url}: {e}"))
     })
 }
 

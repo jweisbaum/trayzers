@@ -34,7 +34,7 @@ pub(super) fn prepare(
     } else {
         download(&request, &raw, progress)?;
     }
-    progress.check()?;
+    progress.checkpoint()?;
     progress.show("Reading full density grid…");
     let density = match source {
         Source::Icon => icon(&raw, &request, progress)?,
@@ -71,7 +71,7 @@ pub(super) fn prepare(
             Density::decode(&data, request.valid, request.label)?
         }
     };
-    progress.check()?;
+    progress.checkpoint()?;
     validate(&density)?;
     let snapshot = Arc::new(Snapshot {
         source,
@@ -114,7 +114,7 @@ fn download(s: &Selection, path: &Path, p: &Progress) -> Result<()> {
         .map(|n| format!(" of {:.1} MB", n as f64 / 1e6))
         .unwrap_or_default();
     loop {
-        p.check()?;
+        p.checkpoint()?;
         let n = input.read(&mut buf).map_err(err)?;
         if n == 0 {
             break;
@@ -272,7 +272,7 @@ fn icon(path: &Path, s: &Selection, p: &Progress) -> Result<Density> {
         }
         let mut filled = 0;
         while filled < dst.len() {
-            p.check()?;
+            p.checkpoint()?;
             if pos < target {
                 let n = (target - pos).min(buf.len() as u64) as usize;
                 file.read_exact(&mut buf[..n]).map_err(err)?;
@@ -298,7 +298,7 @@ fn icon(path: &Path, s: &Selection, p: &Progress) -> Result<Density> {
         return Err("ICON time record mismatch.".into());
     }
     loop {
-        p.check()?;
+        p.checkpoint()?;
         let n = file.read(&mut buf).map_err(err)?;
         if n == 0 {
             break;

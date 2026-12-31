@@ -195,14 +195,18 @@ pub(super) fn raster_item<K>(
         _ => raster.slice_title(),
     };
     let category = raster.category().label();
-    Some(Item::layer(key, parameter, &dataset, units, hint).aliases(
+    let item = Item::layer(key, parameter, &dataset, units, hint).aliases(
         sources,
         aliases,
         &format!("{category} {alternate}"),
-    ))
+    );
+    Some(match raster {
+        Raster::Raytrace(o) => item.with_run_name(&o.name),
+        _ => item,
+    })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Choice {
     Layer(Option<Raster>),
     Algebra(Operation),
@@ -242,7 +246,7 @@ impl Picker {
             Choice::Algebra(op) => tr(op.label()).to_owned(),
         };
         let main = matches!(mode, Mode::Main);
-        let button = layer_picker::dropdown(ui, "raster_layer", caption, |ui, popup| {
+        let button = layer_picker::dropdown(ui, "raster_layer", &caption, |ui, popup| {
             // A run can finish or be replaced while this popup is open.
             if popup.opening || self.items.iter().map(|item| item.key).ne(all.iter().copied()) {
                 self.search.cursor = None;
@@ -317,7 +321,7 @@ impl Picker {
                         let Choice::Layer(Some(layer)) = choice else { unreachable!() };
                         let position = selected.iter().position(|&r| r == layer);
                         let mut checked = position.is_some();
-                        let mut row = ui.checkbox(&mut checked, text);
+                        let mut row = ui.checkbox(&mut checked, &text);
                         if row.changed() || keyboard {
                             if let Some(i) = position {
                                 selected.remove(i);
@@ -330,7 +334,7 @@ impl Picker {
                         }
                         row
                     } else {
-                        let row = ui.selectable_label(highlight, text);
+                        let row = ui.selectable_label(highlight, &text);
                         if main {
                             super::find::raster_row(&row, choice);
                         }
@@ -340,16 +344,14 @@ impl Picker {
                         }
                         row
                     };
-                    if hint.is_empty() {
-                        row
-                    } else {
-                        row.on_hover_text(tr(hint))
-                    }
+                    super::row_hint(row, &text, tr(hint))
                 },
             );
         });
         if main {
             super::find::picker_button(super::find::Picker::Raster, &button);
+        } else {
+            button.on_hover_text(&caption);
         }
         pick
     }
@@ -579,7 +581,7 @@ mod tests {
             labels.iter().find(|(l, _)| l.starts_with("SNR (3D Raytrace #7, G")).unwrap().1;
         frame(click(result, true));
         let selected = frame(click(result, false)).3.unwrap();
-        assert_eq!(selected.label(), "SNR (3D Raytrace #7, G · Spherical Snell) dB");
+        assert_eq!(selected.label(), "SNR (3D Raytrace #7, G · Spherical Snell · Short Path · 14 MHz) dB");
     }
 
     #[test]
@@ -593,7 +595,7 @@ mod tests {
             .collect::<Vec<_>>();
         let result = matches(&rows, "dataset:raytrace parameter:snr units:db spherical");
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].label, "SNR (3D Raytrace #7, G · Spherical Snell) dB");
+        assert_eq!(result[0].label, "SNR (3D Raytrace #7, G · Spherical Snell · Short Path · 14 MHz) dB");
         assert_eq!(result[0].key.label(), result[0].label);
         assert_eq!(matches(&rows, "3d raytracing #7").len(), 4);
         assert_eq!(matches(&rows, "dataset:hamiltonian units:%").len(), 1);

@@ -73,11 +73,8 @@ pub(in crate::raytraces) struct Coverage {
 impl Default for Coverage {
     fn default() -> Self {
         Self {
-            launch: Launch {
-                search: 4.,
-                ..Default::default()
-            },
-            bearings: 180,
+            launch: Launch::default(),
+            bearings: super::super::DEFAULT_BEARINGS,
             columns: 8,
             rows: 4,
             radius: 180.,
@@ -145,9 +142,14 @@ impl Default for Tests {
 // slice configuration. Copy both, preserving the original task order.
 pub(super) fn read_tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Error> {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    #[derive(Deserialize)]
     #[serde(untagged)]
     enum Stored {
         Current(Tests),
+        // No legacy fields are emitted with the shared menu editor.
+        Menu(Empty),
         Old {
             map: Launch,
             bearings: usize,
@@ -165,6 +167,7 @@ pub(super) fn read_tests<'de, D: Deserializer<'de>>(d: D) -> Result<Tests, D::Er
     }
     Ok(match Stored::deserialize(d)? {
         Stored::Current(t) => t,
+        Stored::Menu(_) => Tests::default(),
         Stored::Old {
             map,
             bearings,
@@ -311,5 +314,45 @@ impl Plan {
             }
         }
         Ok(())
+    }
+}
+
+// Preserve the historical format for archived reports. Never write the
+// old launch defaults alongside a new setup, where they could disagree.
+impl Serialize for Plan {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Legacy<'a> {
+            model: &'a str,
+            terrain: bool,
+            methods: Methods,
+            #[serde(flatten)]
+            tests: &'a Tests,
+        }
+        #[derive(Serialize)]
+        struct Stored<'a> {
+            name: &'a str,
+            stations: &'a [String; 2],
+            placements: &'a [Option<String>; 2],
+            utc: &'a Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            trace: Option<&'a map::Draft>,
+            #[serde(flatten)]
+            legacy: Option<Legacy<'a>>,
+        }
+        Stored {
+            name: &self.name,
+            stations: &self.stations,
+            placements: &self.placements,
+            utc: &self.utc,
+            trace: self.trace.as_ref(),
+            legacy: self.trace.is_none().then_some(Legacy {
+                model: &self.model,
+                terrain: self.terrain,
+                methods: self.methods,
+                tests: &self.tests,
+            }),
+        }
+        .serialize(serializer)
     }
 }

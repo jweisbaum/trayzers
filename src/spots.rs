@@ -78,8 +78,12 @@ impl Spot {
     }
 }
 
+// Only permit known band names on disk. No borrowed text from the JSON
+// document outlives deserialization.
+type BandName = &'static str;
+
 /// What to fetch and show.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub wspr: bool,
     pub rbn: bool,
@@ -89,7 +93,8 @@ pub struct Config {
     /// here to what was fetched: it is never part of a request.
     pub call: String,
     /// Only spots on this band (a name from [`BANDS`]); None for all.
-    pub band: Option<&'static str>,
+    #[serde(deserialize_with = "saved_band")]
+    pub band: Option<BandName>,
     /// Only spots with an end near a station.
     pub near: Near,
     /// Which end has to be near it.
@@ -104,12 +109,14 @@ pub struct Config {
     pub min_km: Option<f64>,
     pub max_km: Option<f64>,
     /// Where stations A and B are, for the filter; never part of a request.
+    #[serde(skip)]
     pub station_a: Option<LatLon>,
+    #[serde(skip)]
     pub station_b: Option<LatLon>,
 }
 
 /// The station an end of a path has to be near.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Near {
     Off,
     A,
@@ -118,11 +125,16 @@ pub enum Near {
 }
 
 /// The end of a path that has to be near the station.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum End {
     Either,
     Tx,
     Rx,
+}
+
+fn saved_band<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'static str>, D::Error> {
+    let band: Option<String> = serde::Deserialize::deserialize(d)?;
+    Ok(BANDS.iter().find(|b| Some(b.2) == band.as_deref()).map(|b| b.2))
 }
 
 impl Config {
@@ -560,7 +572,7 @@ fn worker(shared: Arc<Shared>, on_change: impl Fn()) {
         if cfg.wspr {
             let key = cfg.window_min;
             if wspr_for != Some(key) || wspr_at.elapsed() >= WSPR_EVERY {
-                let got = crate::job_log::run("WSPR spots", || fetch_wspr(cfg.window_min));
+                let got = crate::priority::run("WSPR spots", || fetch_wspr(cfg.window_min));
                 // The settings may have moved on while this was fetched.
                 let mut st = shared.wspr.lock().unwrap();
                 match got {
@@ -591,7 +603,7 @@ fn worker(shared: Arc<Shared>, on_change: impl Fn()) {
 
         if cfg.rbn {
             if !rbn_on || rbn_at.elapsed() >= RBN_EVERY {
-                let got = crate::job_log::run("Reverse Beacon Network spots", || rbn.poll());
+                let got = crate::priority::run("Reverse Beacon Network spots", || rbn.poll());
                 let now = chrono::Utc::now().timestamp();
                 let mut st = shared.rbn.lock().unwrap();
                 match got {
@@ -842,6 +854,7 @@ pub fn parse_psk(payload: &[u8], now: i64) -> Option<Spot> {
 /// older than the window chosen are thrown away.
 fn psk_worker(shared: Arc<Shared>, on_change: impl Fn()) {
     let wanted = || {
+        if crate::priority::active() { return None; }
         let c = shared.cfg.lock().unwrap();
         c.psk.then_some(c.window_min as i64 * 60)
     };
@@ -852,7 +865,7 @@ fn psk_worker(shared: Arc<Shared>, on_change: impl Fn()) {
             continue;
         }
         let started = Instant::now();
-        let result = crate::job_log::run("PSK Reporter stream", || {
+        let result = crate::priority::run("PSK Reporter stream", || {
             psk_session(&shared, &wanted, &on_change)
         });
         if wanted().is_none() {

@@ -39,7 +39,7 @@ const USER_AGENT: &str = concat!(
 );
 
 /// How the horizon ring's terrain is coloured.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RingColor {
     /// Elevation above sea level of the terrain forming the horizon.
     AbsoluteElevation,
@@ -54,7 +54,7 @@ pub enum RingColor {
     Accessible,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GainMode {
     AtAngle,
     AtHorizon,
@@ -440,11 +440,18 @@ impl TerrainJob {
         std::thread::Builder::new()
             .name("terrain-analysis".into())
             .spawn(move || {
-                let activity = crate::job_log::Job::start(format!(
-                    "Terrain analysis · {:.4}, {:.4} · {height_agl_m} m AGL", center.lat, center.lon
-                ));
-                let outcome = run(&job, center, height_agl_m, &on_change);
-                activity.complete(&outcome, matches!(&outcome, Err(e) if e == "cancelled"));
+                let outcome = crate::priority::retry(|| {
+                    let activity = crate::job_log::Job::start(format!(
+                        "Terrain analysis · {:.4}, {:.4} · {height_agl_m} m AGL", center.lat, center.lon
+                    ));
+                    let outcome = if job.cancel.load(Ordering::Relaxed) || crate::priority::active() {
+                        Err("cancelled".to_string())
+                    } else {
+                        run(&job, center, height_agl_m, &on_change)
+                    };
+                    activity.complete(&outcome, matches!(&outcome, Err(e) if e == "cancelled"));
+                    outcome
+                });
                 match outcome {
                     Ok(res) => {
                         *job.result.lock().unwrap() = Some(Arc::new(res));
@@ -677,7 +684,7 @@ fn run(
     let fetched: Vec<Fetched> = keys
         .par_iter()
         .map(|&key| {
-            if job.cancel.load(Ordering::Relaxed) {
+            if job.cancel.load(Ordering::Relaxed) || crate::priority::active() {
                 return (key, None);
             }
             let tile = fetch_tile(key, cache.as_deref()).ok();
@@ -692,7 +699,7 @@ fn run(
             (key, tile)
         })
         .collect();
-    if job.cancel.load(Ordering::Relaxed) {
+    if job.cancel.load(Ordering::Relaxed) || crate::priority::active() {
         return Err("cancelled".into());
     }
     let tiles_missing = missing.load(Ordering::Relaxed);
@@ -747,7 +754,7 @@ fn run(
             ray
         })
         .collect();
-    if job.cancel.load(Ordering::Relaxed) {
+    if job.cancel.load(Ordering::Relaxed) || crate::priority::active() {
         return Err("cancelled".into());
     }
 
@@ -815,6 +822,7 @@ pub(crate) fn fetch_tile(
         }
     }
     let url = format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png");
+    if crate::priority::active() { return Err("cancelled".into()); }
     crate::job_log::run(format!("Download · Terrain tile {z}/{x}/{y}"), || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
@@ -822,12 +830,7 @@ pub(crate) fn fetch_tile(
             .build()
             .into();
         let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
-        let bytes = resp
-            .body_mut()
-            .with_config()
-            .limit(8 * 1024 * 1024)
-            .read_to_vec()
-            .map_err(|e| e.to_string())?;
+        let bytes = crate::realtime::response_bytes(&mut resp, 8 * 1024 * 1024)?;
         let t = decode_terrarium(&bytes)?;
         if let Some(p) = &path {
             if let Some(parent) = p.parent() {

@@ -353,7 +353,7 @@ pub const CITIES: &[(&str, &str, f64, f64)] = &[
 ];
 
 /// How the search text is read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Place,
     LatLon,

@@ -49,7 +49,7 @@ impl HistogramLayer {
                 }
             }
         }
-        if self.inputs.is_empty() || self.level == Some(level) {
+        if self.inputs.is_empty() || self.level == Some(level) || crate::priority::active() {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -57,17 +57,11 @@ impl HistogramLayer {
         self.level = Some(level);
         let grids = self.inputs.clone();
         let ctx = ctx.clone();
-        rayon::spawn(move || {
-            let activity = crate::job_log::Job::start(format!("H3 histogram · level {level}"));
-            let data = Histogram::compute(level, &grids, field);
-            let empty = data.is_none();
-            if tx.send(data).is_err() {
-                activity.cancel();
-            } else if empty {
-                activity.fail("No valid raster samples.");
-            } else {
-                activity.succeed();
-            }
+        std::thread::spawn(move || {
+            let data = crate::priority::run(format!("H3 histogram · level {level}"), || {
+                Histogram::compute(level, &grids, field).ok_or("No valid raster samples.")
+            });
+            let _ = tx.send(data.ok());
             ctx.request_repaint();
         });
     }
@@ -154,11 +148,12 @@ impl Histogram {
         let mut reference = None;
         let mut nodes = Vec::new();
         for group in layouts {
+            if crate::priority::active() { return None; }
             let grid = group[0];
             let indices: Vec<_> = (0..grid.values().len())
                 .into_par_iter()
                 .map(|i| {
-                    if !group.iter().any(|g| g.values()[i].is_finite()) {
+                    if crate::priority::active() || !group.iter().any(|g| g.values()[i].is_finite()) {
                         return None;
                     }
                     let p = grid.point(i);
@@ -166,6 +161,7 @@ impl Histogram {
                 })
                 .collect();
             for (i, cell) in indices.iter().copied().enumerate() {
+                if i % 1024 == 0 && crate::priority::active() { return None; }
                 let Some(cell) = cell else { continue };
                 let counts = cells.entry(cell).or_insert([0; BINS]);
                 for g in &group {
@@ -338,8 +334,8 @@ impl Histogram {
         let end = self.centers.partition_point(|(p, ..)| p.lat <= lat + span);
         let mut shapes = Vec::new();
         let mut dots = Vec::new();
-        let clip = view.square();
-        let side = (clip.width().ceil() as usize).clamp(1, ctx.input(|i| i.max_texture_side));
+        let clip = view.bounds();
+        let size = view.texture_size(1., ctx.input(|i| i.max_texture_side));
         let mut image = None;
         // At world scale a fine grid can have millions of subpixel cells.
         // Limit overdraw of tiny markers only. The counts and geographic
@@ -414,13 +410,13 @@ impl Histogram {
                 // Keep all tiny markers in one texture. Only a single quad
                 // goes through egui on subsequent frames, including hover.
                 let image = image.get_or_insert_with(|| {
-                    egui::ColorImage::filled([side; 2], Color32::TRANSPARENT)
+                    egui::ColorImage::filled(size, Color32::TRANSPARENT)
                 });
-                let xy = (center - clip.min) * (side as f32 / clip.width());
+                let xy = (center - clip.min) * egui::vec2(size[0] as f32, size[1] as f32) / clip.size();
                 let x = (xy.x.round() as usize).saturating_sub(1);
                 let y = (xy.y.round() as usize).saturating_sub(1);
-                for row in y..(y + 2).min(side) {
-                    for col in x..(x + 2).min(side) {
+                for row in y..(y + 2).min(size[1]) {
+                    for col in x..(x + 2).min(size[0]) {
                         image[(col, row)] = color;
                     }
                 }
@@ -473,13 +469,13 @@ impl Histogram {
         if let Some(texture) = &drawing.texture {
             painter.image(
                 texture.id(),
-                view.square(),
+                view.bounds(),
                 Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
         }
         painter.extend(drawing.shapes.iter().cloned());
-        let Some(pos) = response.hover_pos().filter(|&p| painter.clip_rect().contains(p)) else {
+        let Some(pos) = super::map_hover(response).filter(|&p| painter.clip_rect().contains(p)) else {
             return;
         };
         let Some(p) = view.unproject(pos) else { return };
@@ -593,13 +589,14 @@ mod tests {
             center_px: Pos2::new(200., 200.),
             radius_px: 200.,
             max_c: std::f64::consts::PI,
+            viewport: None,
             rim_label_offset: 0.,
             top_az_deg: 0.,
             alt: None,
         };
         let mut frame = |view: MapView, opacity| {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                let response = ui.allocate_rect(view.square(), egui::Sense::hover());
+                let response = ui.allocate_rect(view.bounds(), egui::Sense::hover());
                 hist.draw(ui.painter(), &view, &response, opacity, "MHz");
             });
             out.textures_delta.clear();
@@ -681,12 +678,13 @@ mod tests {
                 center_px: center,
                 radius_px: 200.,
                 max_c: std::f64::consts::FRAC_PI_2,
+                viewport: None,
                 rim_label_offset: 0.,
                 top_az_deg: 0.,
                 alt,
             };
             let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
-                let response = ui.allocate_rect(view.square(), egui::Sense::hover());
+                let response = ui.allocate_rect(view.bounds(), egui::Sense::hover());
                 hist.draw(ui.painter(), &view, &response, 1., "MHz");
             });
             out.textures_delta.clear();

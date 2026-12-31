@@ -1,5 +1,6 @@
 //! One versioned, compressed document per completed run. Only numerical
 //! results and editor settings cross the boundary, never executable solvers.
+use crate::priority::{self, Interruptible};
 use super::super::{map, Method, OffGreatCircle, PathPolicy, Run};
 use chrono::{DateTime, Utc};
 use flate2::{bufread::GzDecoder, write::GzEncoder, Compression};
@@ -65,8 +66,8 @@ pub(crate) struct SavedRoute {
 
 pub(crate) mod methods {
     use super::*;
-    #[derive(Serialize, Deserialize)]
-    struct Id(#[serde(with = "SavedMethod")] Method);
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    pub(crate) struct Id(#[serde(with = "SavedMethod")] pub(crate) Method);
 
     pub fn serialize<T: Serialize, S: serde::Serializer>(
         rows: &[(Method, T)],
@@ -162,11 +163,14 @@ impl ResultData {
         }
     }
 
-    pub(super) fn write(&self, folder: &Path, stem: &str) -> Result<PathBuf, String> {
+    fn stage(&self, folder: &Path) -> Result<NamedTempFile, String> {
         self.validate()?;
+        if let Self::Map(maps, _) = self {
+            maps.validate_path_data()?;
+        }
         let mut temp = NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
         {
-            let file = temp.as_file_mut();
+            let mut file = Interruptible(temp.as_file_mut());
             let paths = match self {
                 Self::Map(maps, _) if maps.has_paths() => Some(maps),
                 _ => None,
@@ -179,12 +183,17 @@ impl ResultData {
             ));
             serde_json::to_writer(&mut writer, self).map_err(|e| e.to_string())?;
             let zip = writer.into_inner().map_err(|e| e.to_string())?;
-            let file = zip.0.finish().map_err(|e| e.to_string())?;
+            let mut file = zip.0.finish().map_err(|e| e.to_string())?;
             if let Some(maps) = paths {
-                maps.write_paths(file).map_err(|e| e.to_string())?;
+                maps.write_paths(&mut file).map_err(|e| e.to_string())?;
             }
-            file.sync_all().map_err(|e| e.to_string())?;
+            file.0.sync_all().map_err(|e| e.to_string())?;
         }
+        Ok(temp)
+    }
+
+    pub(super) fn write(&self, folder: &Path, stem: &str) -> Result<PathBuf, String> {
+        let mut temp = priority::retry(|| self.stage(folder))?;
         // Never replace an existing export, even if two instances are writing.
         for n in 1.. {
             let name = if n == 1 {
@@ -203,7 +212,11 @@ impl ResultData {
     }
 
     pub(super) fn read(path: &Path) -> Result<Self, String> {
-        let mut file = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+        priority::retry(|| Self::read_once(path))
+    }
+
+    fn read_once(path: &Path) -> Result<Self, String> {
+        let mut file = BufReader::new(Interruptible(File::open(path).map_err(|e| e.to_string())?));
         let mut magic = [0; 8];
         if file.read_exact(&mut magic).is_err() || (&magic != MAGIC && &magic != WITH_PATHS) {
             return Err("Unknown raytrace format or version.".into());
@@ -222,6 +235,10 @@ impl ResultData {
             };
             maps.read_paths(&mut file)
                 .map_err(|e| format!("Invalid trajectory section. {e}"))?;
+        }
+        match &mut data {
+            Self::Map(maps, _) => maps.validate_path_data()?,
+            Self::Slice(run) => run.restore_metrics(),
         }
         if file.read(&mut [0]).map_err(|e| e.to_string())? != 0 {
             return Err("Unexpected data after raytrace.".into());

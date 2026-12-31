@@ -132,14 +132,14 @@ fn begin_with(name: &str, change: impl FnOnce(&mut Plan)) -> Page {
     plan.name = name.into();
     c.name = format!("{name} density");
     change(&mut plan);
-    let mut page = Page {
-        draft: Some(plan),
-        ..Default::default()
-    };
+    let mut page = Page::default();
+    page.book.plans.push(plan);
     page.start(
+        0,
         &locations,
         &[c],
         &AntennaStore::open(None),
+        None,
         |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
@@ -186,6 +186,8 @@ fn cancel_button_stops_the_queue_and_keeps_partial_history() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!page.active());
+    assert!(matches!(page.view, View::Home));
+    assert!(page.priority.is_none());
     assert_eq!(page.book.history.len(), 1);
     let run = &page.book.history[0];
     assert!(run.cancelled);
@@ -196,14 +198,74 @@ fn cancel_button_stops_the_queue_and_keeps_partial_history() {
     assert!(run.steps.len() <= 1);
 }
 
+#[test]
+fn benchmark_waits_for_background_workers_and_restarts_them_after_the_last_step() {
+    // The priority gates are process-wide. Isolate the real worker test
+    // from other tests that run raytraces concurrently.
+    const CHILD: &str = "TRAYZERS_BENCHMARK_PRIORITY_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "raytraces::benchmark::tests::benchmark_waits_for_background_workers_and_restarts_them_after_the_last_step"])
+            .env(CHILD, "1")
+            .env("TRAYZERS_CONFIG_DIR", dir.path())
+            .env("TRAYZERS_CACHE_DIR", dir.path().join("cache"))
+            .status().unwrap();
+        assert!(result.success());
+        return;
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut attempt = 0;
+        crate::priority::retry(|| {
+            attempt += 1;
+            tx.send(attempt).unwrap();
+            if attempt == 1 {
+                wait.recv_timeout(Duration::from_secs(15)).unwrap();
+            }
+        });
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+    let mut page = begin_with("Exclusive", |plan| {
+        plan.methods = Method::ALL.map(|m| m == Method::K);
+    });
+    let ctx = Context::default();
+    let output = frame(&ctx, vec![], &mut page);
+    assert!(output
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, Shape::Text(t)
+        if t.galley.text() == "Pausing background jobs…")));
+    page.open = true;
+    page.toggle();
+    assert!(page.active() && page.open);
+    release.send(()).unwrap();
+
+    let start = Instant::now();
+    while page.active() {
+        assert!(rx.try_recv().is_err());
+        frame(&ctx, vec![], &mut page);
+        assert!(start.elapsed() < Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(page.book.history[0].status(), "Complete");
+    assert!(page.book.history[0].steps.len() >= 2);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+    worker.join().unwrap();
+    assert!(!crate::priority::active());
+}
+
 // Run with TRAYZERS_RAY_BACKEND=cpu cargo test benchmark_all_methods -- --ignored --nocapture
 #[test]
 #[ignore = "runs all 32 real map and slice jobs through egui"]
 fn benchmark_all_methods() {
     let mut page = begin_with("All methods test", |_| {});
     let dir = std::env::temp_dir().join(crate::antenna::store::new_id("benchmark"));
-    page.book = Book::load(Some(&dir));
-    page.book.plans.push(page.draft.clone().unwrap());
+    let mut book = Book::load(Some(&dir));
+    book.plans = std::mem::take(&mut page.book.plans);
+    page.book = book;
     let ctx = Context::default();
     let start = Instant::now();
     let mut count = 0;
@@ -282,6 +344,7 @@ fn setup_clicker<'a>(
     page: &'a mut Page,
     locations: &'a LocationStore,
     configs: &'a [IonoConfig],
+    busy: bool,
 ) -> impl FnMut(&str) -> bool + 'a {
     let antennas = AntennaStore::open(None);
     let ctx = Context::default();
@@ -297,7 +360,18 @@ fn setup_clicker<'a>(
                 ..Default::default()
             },
             |ui| {
-                launch |= page.show(ui, locations, configs, &antennas);
+                let station = locations.items().first().map(|s| (s.id.as_str(), None));
+                launch |= page
+                    .show(
+                        ui,
+                        locations,
+                        configs,
+                        &antennas,
+                        None,
+                        [station, None],
+                        busy,
+                    )
+                    .is_some();
             },
         );
         out.textures_delta.clear();
@@ -305,16 +379,20 @@ fn setup_clicker<'a>(
     };
     move |label: &str| {
         let (_, output) = editor(vec![]);
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("missing {label}"));
+        let pos = if label == "Back arrow" {
+            egui::pos2(18., 13.)
+        } else {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
         let mut launched = false;
         for pressed in [true, false] {
             launched |= editor(vec![
@@ -333,26 +411,112 @@ fn setup_clicker<'a>(
 }
 
 #[test]
+fn history_opens_the_chosen_run_and_returns_to_the_lists() {
+    let (locations, c, plan) = fixture();
+    let configs = [c];
+    let mut page = Page {
+        loaded: true,
+        ..Page::new(true)
+    };
+    page.book.plans.push(plan.clone());
+    for day in 1..=2 {
+        page.book.history.push(Record {
+            started: format!("2026-06-0{day} 12:00:00 UTC"),
+            plan: plan.clone(),
+            epoch: "2026-06-01 11:58:00 UTC".into(),
+            path: "East to West".into(),
+            source: "Test density".into(),
+            inputs: serde_json::Value::Null,
+            elapsed: 100.,
+            cancelled: true,
+            steps: vec![],
+        });
+    }
+    let click = |page: &mut Page, label| {
+        assert!(!setup_clicker(page, &locations, &configs, false)(label));
+    };
+    click(&mut page, "2026-06-01 12:00:00 UTC");
+    assert!(matches!(page.view, View::Results { index: 0, .. }));
+    click(&mut page, "Back arrow");
+    assert!(matches!(page.view, View::Home) && page.open);
+    click(&mut page, "2026-06-02 12:00:00 UTC");
+    assert!(matches!(page.view, View::Results { index: 1, .. }));
+    click(&mut page, "Copy setup");
+    let View::Editor { index: None, plan } = &page.view else {
+        panic!()
+    };
+    assert_eq!(plan.utc.as_deref(), Some("2026-06-01 11:58:00"));
+    click(&mut page, "Back arrow");
+    assert!(matches!(page.view, View::Home) && page.open);
+    assert_eq!(page.book.plans.len(), 1);
+    assert_eq!(page.book.history.len(), 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    page.book.path = Some(dir.path().join("benchmarks.json"));
+    let plots = page.book.output_dir().unwrap();
+    std::fs::create_dir(&plots).unwrap();
+    for name in ["result_a.json.gz", "result_b.json.gz"] {
+        std::fs::write(plots.join(name), "plot").unwrap();
+        page.book.history[0].steps.push(Step {
+            file: Some(name.into()),
+            ..Default::default()
+        });
+    }
+    page.book.history[1].steps.push(Step {
+        file: Some("result_b.json.gz".into()),
+        ..Default::default()
+    });
+    page.book.save().unwrap();
+    click(&mut page, "2026-06-01 12:00:00 UTC");
+    click(&mut page, "Delete result");
+    click(&mut page, "Cancel");
+    assert_eq!(page.book.history.len(), 2);
+    click(&mut page, "Delete result");
+    click(&mut page, "Confirm delete");
+    assert!(matches!(page.view, View::Home));
+    assert!(!plots.join("result_a.json.gz").exists());
+    assert!(plots.join("result_b.json.gz").exists());
+    assert_eq!(Book::load(Some(dir.path())).history.len(), 1);
+    assert_eq!(page.book.plans.len(), 1);
+    click(&mut page, "Edit");
+    click(&mut page, "Delete benchmark");
+    click(&mut page, "Confirm delete");
+    let reopened = Book::load(Some(dir.path()));
+    assert!(reopened.plans.is_empty());
+    assert_eq!(reopened.history.len(), 1);
+    assert!(plots.join("result_b.json.gz").exists());
+    // A failed write must leave the result and its plot in place.
+    page.book.path = Some(plots.join("result_b.json.gz").join("benchmarks.json"));
+    assert!(page.book.delete_result(0).is_err());
+    assert_eq!(page.book.history.len(), 1);
+    assert!(plots.join("result_b.json.gz").exists());
+}
+
+#[test]
 fn save_freezes_now_in_the_form_and_on_disk_and_respects_edits() {
     let (locations, c, mut plan) = fixture();
     let configs = [c];
     plan.utc = None;
     let dir = std::env::temp_dir().join(crate::antenna::store::new_id("benchmark-time"));
     let mut page = Page {
-        draft: Some(plan),
+        view: View::Editor {
+            index: None,
+            plan: Box::new(plan),
+        },
         book: Book::load(Some(&dir)),
         loaded: true,
         ..Default::default()
     };
     let before = Utc::now().timestamp();
-    assert!(!setup_clicker(&mut page, &locations, &configs)(
+    assert!(!setup_clicker(&mut page, &locations, &configs, false)(
         "Save benchmark"
     ));
     let saved = Book::load(Some(&dir));
     let time = saved.plans[0].resolve(&locations, &configs).unwrap().time;
     assert!((before..=Utc::now().timestamp()).contains(&time.timestamp()));
     assert_eq!(saved.plans[0].utc, Some(utc_input(time)));
-    assert_eq!(page.draft.as_ref().unwrap(), &saved.plans[0]);
+    assert!(matches!(page.view, View::Home));
+    assert_eq!(page.book.plans[0], saved.plans[0]);
 
     // Reopen the saved plan and change its time explicitly. Running it
     // again must use the edited epoch in the form, history and solver inputs.
@@ -361,16 +525,27 @@ fn save_freezes_now_in_the_form_and_on_disk_and_respects_edits() {
         loaded: true,
         ..Default::default()
     };
-    setup_clicker(&mut reopened, &locations, &configs)("Save benchmark");
-    assert_eq!(reopened.draft.as_ref().unwrap().utc, Some(utc_input(time)));
-    reopened.draft.as_mut().unwrap().utc = Some("2021-01-10 01:02:03".into());
-    assert!(setup_clicker(&mut reopened, &locations, &configs)(
-        "Run benchmark"
+    assert!(!setup_clicker(&mut reopened, &locations, &configs, false)(
+        "Edit"
+    ));
+    let View::Editor { plan, .. } = &mut reopened.view else {
+        panic!()
+    };
+    assert_eq!(plan.utc, Some(utc_input(time)));
+    plan.utc = Some("2021-01-10 01:02:03".into());
+    assert!(!setup_clicker(&mut reopened, &locations, &configs, false)(
+        "Save benchmark"
+    ));
+    assert_eq!(reopened.book.plans.len(), 1);
+    assert!(setup_clicker(&mut reopened, &locations, &configs, false)(
+        "Run"
     ));
     reopened.start(
+        0,
         &locations,
         &configs,
         &AntennaStore::open(None),
+        None,
         |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
@@ -421,43 +596,42 @@ fn older_now_plans_recover_the_latest_matching_model_time_only() {
 }
 
 #[test]
-fn run_from_library_saves_the_setup_and_rejects_busy_workers() {
+fn standalone_page_saves_a_menu_setup_and_rejects_busy_workers() {
     let (locations, c, mut plan) = fixture();
-    plan.tests.enabled = [true, false, true, true, false];
     plan.utc = None;
     let configs = [c];
     let antennas = AntennaStore::open(None);
+    plan.trace = Some(map::Draft::new(&plan.context(&locations, &configs, None)));
+    plan.stations[1].clear(); // An entire-map fan needs only A.
     let mut page = Page {
-        draft: Some(plan),
+        view: View::Editor {
+            index: None,
+            plan: Box::new(plan),
+        },
+        open: true,
         ..Default::default()
     };
-    {
-        let mut click = setup_clicker(&mut page, &locations, &configs);
-        click("Select none");
-        assert!(!click("Run benchmark"));
-        click("Select all");
-        click("F · Stationary paths");
-        click("J · Airy diffraction");
-        assert!(click("Run benchmark"));
-    }
+    assert!(!setup_clicker(&mut page, &locations, &configs, false)(
+        "Save benchmark"
+    ));
     assert_eq!(page.book.plans.len(), 1);
     assert!(page.book.plans[0].utc.is_some());
-    assert_eq!(page.draft.as_ref().unwrap(), &page.book.plans[0]);
+    assert!(matches!(page.view, View::Home));
+    assert!(!setup_clicker(&mut page, &locations, &configs, true)("Run"));
+    assert!(setup_clicker(&mut page, &locations, &configs, false)("Run"));
     let tasks = page.book.plans[0].tasks();
-    assert_eq!(tasks.len(), 42);
-    for (group, mode) in
-        tasks
-            .chunks_exact(14)
-            .zip([None, Some(RunMode::Fan), Some(RunMode::Homing)])
-    {
-        assert!(group
-            .iter()
-            .all(|t| t.kind.mode() == mode && !matches!(t.method, Method::F | Method::J)));
-    }
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].method, Method::K);
+    assert_eq!(tasks[0].kind, Kind::Single);
+    assert!(!tasks[0].long);
+    setup_clicker(&mut page, &locations, &configs, false)("Back");
+    assert!(!page.open);
     page.start(
+        0,
         &locations,
         &configs,
         &antennas,
+        None,
         |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
@@ -801,7 +975,7 @@ fn slowest_phase_excludes_wall_draw_and_overlapping_totals() {
     step.time.solver = Some(30.);
     assert_eq!(step.slowest(), ("Processing", 70.));
     step.kind = Some(Kind::Fan);
-    assert_eq!(step.slowest(), ("Slice assembly", 90.));
+    assert_eq!(step.slowest(), ("Path assembly", 90.));
 }
 
 fn click_editor<T>(
@@ -897,7 +1071,7 @@ fn manual_result(
             sweep,
             Profile::default(),
         );
-        let request = click_editor(&ctx, "Run map", |ui| {
+        let request = click_editor(&ctx, "Run raytrace", |ui| {
             state.ui(
                 ui,
                 coords[0],
@@ -1062,14 +1236,15 @@ fn compare_snapshot(
     let mut page = Page {
         book: Book::load(Some(&dir)),
         loaded: true,
-        draft: Some(plan.clone()),
         ..Default::default()
     };
     page.book.plans.push(plan.clone());
     page.start(
+        0,
         &locations,
         &configs,
         &AntennaStore::open(None),
+        None,
         |_, time| Drivers::quiet(time),
         |d| Env::embedded(d.time),
         Ground::test_land_sea(),
@@ -1175,7 +1350,7 @@ fn compare_snapshot(
         let expected = if kind.mode().is_some() {
             "Color rays by"
         } else {
-            "Map layer"
+            "Raster layer"
         };
         assert!(
             updated.iter().any(|(s, _)| s == expected),
@@ -1249,4 +1424,302 @@ fn python_selections_survive_reload_and_per_type_overrides() {
         hf_raytracers::Backend::Cpu,
     )
     .is_some());
+}
+
+#[test]
+fn new_benchmark_uses_menu_defaults_and_control_labels() {
+    let (locations, c, _) = fixture();
+    let configs = [c];
+    let antennas = AntennaStore::open(None);
+    let mut page = Page::new(true);
+    setup_clicker(&mut page, &locations, &configs, false)("New benchmark");
+    let gui = Context::default();
+    let mut labels = Vec::new();
+    for _ in 0..2 {
+        let mut out = gui.run_ui(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 2100.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(page
+                    .show(
+                        ui,
+                        &locations,
+                        &configs,
+                        &antennas,
+                        None,
+                        [Some((&locations.items()[0].id, None)), None],
+                        false
+                    )
+                    .is_none());
+            },
+        );
+        out.textures_delta.clear();
+        let group = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.rect.height() > 150. && r.rect.width() > 1000. => Some(r.rect),
+                _ => None,
+            })
+            .find(|r| r.left() > 30.)
+            .expect("wide editor column");
+        assert!((group.center().x - 600.).abs() < 12., "{group:?}");
+        labels = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+    }
+    for name in [
+        "New benchmark",
+        "Mode",
+        "Ray Fan",
+        "Azimuth Range",
+        "360 Degrees",
+        "Great-Circle Restrictions",
+        "Great-Circle or Non-GC",
+        "Frequency Mode",
+        "Single Frequency",
+        "Azimuth Increment",
+        "Target reliability",
+        "Required SNR",
+        "Remote power",
+        "Cross-track threshold",
+        "Method · 3D",
+        "Electron density",
+        "Ground conductivity source",
+        "Save benchmark",
+    ] {
+        assert!(labels.iter().any(|s| s == name), "{name}: {labels:?}");
+    }
+    assert!(!labels.iter().any(|s| matches!(
+        s.as_str(),
+        "Path Options"
+            | "Short Path"
+            | "Benchmark types"
+            | "Launch bearings"
+            | "Raster columns × ranges"
+    )));
+    let View::Editor { plan: p, .. } = &page.view else {
+        panic!()
+    };
+    assert_eq!(p.stations[0], locations.items()[0].id);
+    let ctx = p.context(&locations, &configs, None);
+    let mut menu = map::Draft::new(&ctx);
+    menu.normalize(ctx.target);
+    assert_eq!(p.trace.as_ref().unwrap(), &menu);
+    assert_eq!(menu.workload().unwrap().rays, 360 * 90);
+}
+
+#[test]
+fn menu_benchmark_runs_each_solver_and_path_and_reopens_every_carrier() {
+    compare_menu_solvers(Method::C);
+}
+
+#[test]
+#[ignore = "requires PYTRAZERS_PYTHON with pytrazers installed"]
+fn python_and_native_menu_benchmark_reopens_map_and_slice_results() {
+    let solver = super::super::python::register_fixture();
+    let method = Method::External(solver, true);
+    let (locations, c, _) = fixture();
+    let configs = [c];
+    let mut page = Page::new(true);
+    {
+        let mut click = setup_clicker(&mut page, &locations, &configs, false);
+        click("New benchmark");
+        click("K · PHaRLAP-like");
+        click("Python · Virtual");
+    }
+    let View::Editor { plan, .. } = &page.view else {
+        panic!()
+    };
+    assert_eq!(
+        plan.trace.as_ref().unwrap().settings.options.methods(),
+        &[Method::K, method]
+    );
+    compare_menu_solvers(method);
+}
+
+fn compare_menu_solvers(second: Method) {
+    use crate::raytraces::FrequencyPlan;
+    let (locations, _, legacy) = fixture();
+    let feed = crate::wamipe::capture_fixture();
+    let density = feed.profiles.unwrap().density.clone().unwrap();
+    let antennas = AntennaStore::open(None);
+    let mut plan = Plan {
+        stations: legacy.stations.clone(),
+        utc: Some(utc_input(density.valid)),
+        ..Plan::default()
+    };
+    let gui = Context::default();
+    for entire in [true, false] {
+        // Four bearings, two elevations and two frequencies keep the real
+        // worker runs small while exercising both kinds of saved plot.
+        let mut settings = legacy.map_settings(Method::K, false);
+        settings.options.source_id = None;
+        settings.options.plan = FrequencyPlan::List(vec![7_000_000, 14_000_000]);
+        settings.options.select_methods(vec![Method::K, second]);
+        let d = map::Draft::from_settings(settings, entire, None);
+        let mut stored = serde_json::to_value(&d).unwrap();
+        stored["arc"] = serde_json::json!("Both");
+        let mut d: map::Draft = serde_json::from_value(stored).unwrap();
+        d.normalize(true);
+        assert_eq!(d.workload().unwrap().passes, if entire { 4 } else { 8 });
+        plan.trace = Some(d);
+        let dir = tempfile::tempdir().unwrap();
+        let mut page = Page {
+            loaded: true,
+            book: Book::load(Some(dir.path())),
+            ..Page::new(true)
+        };
+        page.book.plans.push(plan.clone());
+        page.book.save().unwrap();
+        page.book = Book::load(Some(dir.path()));
+        assert!(page.book.problem.is_none(), "{:?}", page.book.problem);
+        assert_eq!(page.book.plans, [plan.clone()]);
+        page.start(
+            0,
+            &locations,
+            &[],
+            &antennas,
+            Some(&density),
+            |source, time| {
+                assert!(matches!(source, Input::WamIpe(_)));
+                assert_eq!(time, density.valid);
+                Drivers::quiet(time)
+            },
+            |drivers| Env::embedded(drivers.time),
+            Ground::test_land_sea(),
+            Arc::new(crate::voacap::Voacap::embedded()),
+            false,
+        );
+        assert!(page.active(), "{:?}", page.notice);
+        let start = Instant::now();
+        while page.active() {
+            frame(&gui, vec![], &mut page);
+            assert!(start.elapsed() < Duration::from_secs(90));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(page.priority.is_none());
+        assert!(matches!(page.view, View::Home));
+        let loaded = Book::load(Some(dir.path()));
+        assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+        let record = &loaded.history[0];
+        assert_eq!(record.steps.len(), if entire { 2 } else { 4 });
+        for (i, step) in record.steps.iter().enumerate() {
+            assert!(!step.failed, "{} {}", step.test, step.details);
+            let method = [Method::K, second][i % 2];
+            assert_eq!(step.method, super::super::ui::short_name(method));
+            assert_eq!(
+                step.python.is_some(),
+                matches!(method, Method::External(..))
+            );
+            assert_eq!(step.long, Some(i >= 2));
+            assert_eq!(step.frequencies, 2);
+            let plot = step.load_result(loaded.output_dir().as_deref()).unwrap();
+            let json = serde_json::to_value(&plot).unwrap();
+            if entire {
+                let rasters = json["Map"]["rasters"].as_array().unwrap();
+                for hz in [7_000_000, 14_000_000] {
+                    assert!(rasters.iter().any(|r| r["carrier_hz"] == hz));
+                }
+                assert!(rasters.iter().any(|r| r["carrier_hz"].is_null()));
+                assert_eq!(json["Map"]["radius"], 180.);
+            } else {
+                assert_eq!(json["Slice"]["additional"].as_array().unwrap().len(), 1);
+                assert_eq!(json["Slice"]["max_km"].as_f64().unwrap() > 20_000., i >= 2);
+            }
+        }
+        assert_eq!(record.status(), "Complete");
+    }
+}
+
+#[test]
+fn saved_menu_homing_range_uses_the_receiver_and_preserves_search_settings() {
+    let (locations, c, legacy) = fixture();
+    let configs = [c];
+    let mut settings = map::Settings::default();
+    settings.options = legacy.options(Method::K, RunMode::Ranges);
+    let o = &mut settings.options;
+    o.ranges.start_mhz = 7.;
+    o.ranges.stop_mhz = 8.;
+    o.ranges.step_mhz = 1.;
+    o.ranges.max_w = 86.;
+    o.miss_km = 3.;
+    o.search_min_deg = 1.;
+    o.search_max_deg = 50.;
+    o.search_step_deg = 5.;
+    o.select_methods(vec![Method::K]);
+    let mut draft = map::Draft::from_settings(settings, false, None);
+    draft.normalize(true);
+    let mut plan = Plan {
+        name: "Homing range".into(),
+        stations: legacy.stations,
+        utc: legacy.utc,
+        trace: Some(draft),
+        ..Plan::default()
+    };
+    plan = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    let ctx = plan.context(&locations, &configs, None);
+    let trace = plan.trace.as_ref().unwrap();
+    let Some(map::Submission::Directed(request, false)) = trace.submit(&ctx) else {
+        panic!()
+    };
+    let o = request.options;
+    assert_eq!(o.mode(), RunMode::Ranges);
+    assert_eq!(
+        (
+            o.miss_km,
+            o.search_min_deg,
+            o.search_max_deg,
+            o.search_step_deg
+        ),
+        (3., 1., 50., 5.)
+    );
+    assert_eq!(o.ranges.max_w, 86.);
+    let mut missing = plan.clone();
+    missing.stations[1].clear();
+    assert!(missing.resolve(&locations, &configs).is_err());
+    let mut page = Page::new(true);
+    page.book.plans.push(plan);
+    page.start(
+        0,
+        &locations,
+        &configs,
+        &AntennaStore::open(None),
+        None,
+        |_, time| Drivers::quiet(time),
+        |d| Env::embedded(d.time),
+        Ground::test_land_sea(),
+        Arc::new(crate::voacap::Voacap::embedded()),
+        false,
+    );
+    assert!(page.active(), "{:?}", page.notice);
+    let gui = Context::default();
+    let start = Instant::now();
+    while page.active() {
+        frame(&gui, vec![], &mut page);
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let step = &page.book.history[0].steps[0];
+    assert_eq!(step.frequencies, 2);
+    assert_eq!(step.kind, Some(Kind::Ranges));
+    assert!(!step.failed, "{}", step.details);
+    let output::Saved::Slice {
+        report: Some(report),
+        ..
+    } = step.load_result(None).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(report.samples.len(), 2);
 }

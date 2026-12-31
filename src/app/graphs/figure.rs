@@ -99,6 +99,8 @@ pub struct Panel {
     pub title: String,
     pub axes: [String; 3],
     pub series: Vec<Series>,
+    pub legend: Vec<(String, Color)>,
+    pub scene: Option<super::render::Scene>,
     pub heat: Option<Heat>,
     pub curved: bool,
     pub bounds: [[f64; 2]; 3],
@@ -116,6 +118,8 @@ impl Panel {
             title: title.into(),
             axes: [x.into(), y.into(), String::new()],
             series: vec![],
+            legend: vec![],
+            scene: None,
             heat: None,
             curved: false,
             bounds: [[f64::INFINITY, f64::NEG_INFINITY]; 3],
@@ -319,6 +323,17 @@ impl Figure {
         for p in &mut panels {
             if p.geo {
                 p.coastlines();
+            }
+            // Geometry and the legend depend on the final shared bounds, not the camera.
+            let mut seen = std::collections::HashSet::new();
+            for s in &p.series {
+                if matches!(s.mark, Mark::Reflection | Mark::Coast) { continue; }
+                let label = s.label.split('\n').next().unwrap_or_default();
+                let label = label.split(if p.right > 0. { " · " } else { " · hop " }).next().unwrap_or_default();
+                if seen.insert((label, s.color)) { p.legend.push((label.to_owned(), s.color)); }
+            }
+            if matches!(o.kind, Local3 | Geo3 | Ortho | Iso | Coast) {
+                p.scene = super::render::Scene::build(p);
             }
         }
         let cols = match o.kind {

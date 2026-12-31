@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 pub const EARTH_RADIUS_KM: f64 = 6371.0088;
 
 /// A point on the sphere in degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LatLon {
     pub lat: f64,
     pub lon: f64,

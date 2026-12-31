@@ -1,5 +1,6 @@
 //! Horizontal slices and vertical integrals of the same electron density
 //! profiles used in the distance/height view.
+use crate::units::WithUnit;
 use super::{raster_picker::Choice, Raster, TrayzersApp};
 use crate::i18n::tr;
 use crate::raster::FieldMode;
@@ -20,11 +21,11 @@ use std::{
     },
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) enum Source {
     WamIpe,
     Builtin(ModelType),
-    Saved(u32),
+    Saved(#[serde(with = "crate::ionomodel::saved_slot")] u32),
 }
 
 impl Source {
@@ -66,8 +67,8 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Heights {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Heights {
     low: i32,
     high: i32,
 }
@@ -98,17 +99,23 @@ impl Heights {
 
     fn ui(&mut self, ui: &mut egui::Ui, bounds: Self) {
         self.clamp(bounds);
-        ui.small(tr("Height (km)"));
+        ui.small(tr("Height"));
         ui.scope(|ui| {
-            ui.spacing_mut().slider_width = (ui.available_width() - 112.).max(70.);
+            ui.spacing_mut().slider_width = ui.available_width().max(70.);
             super::range_slider::show(
                 ui,
                 &mut self.low,
                 &mut self.high,
                 bounds.low..=bounds.high,
                 bounds.logarithmic(),
-                true,
+                false,
             );
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.low).range(bounds.low..=self.high).with_unit("km"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::DragValue::new(&mut self.high).range(self.low..=bounds.high).with_unit("km"));
+                });
+            });
         });
     }
 
@@ -277,7 +284,7 @@ impl<'a> Volume<'a> {
         let values = (0..first.values.len())
             .into_par_iter()
             .map(|k| {
-                if stop.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) || crate::priority::active() {
                     return f32::NAN;
                 }
                 combine(&weights, |i| self.levels[i].values[k] as f64 * self.factor)
@@ -325,7 +332,7 @@ impl Input {
                     grid.values = (0..grid.nlat * grid.nlon)
                         .into_par_iter()
                         .map(|i| {
-                            if stop.load(Ordering::Relaxed) {
+                            if stop.load(Ordering::Relaxed) || crate::priority::active() {
                                 return f32::NAN;
                             }
                             let point = LatLon::new(
@@ -352,8 +359,8 @@ type Key = (Source, bool);
 
 #[derive(Default)]
 pub(super) struct State {
-    ranges: HashMap<Key, Heights>,
-    derivative_heights: HashMap<Source, i32>,
+    pub(super) ranges: HashMap<Key, Heights>,
+    pub(super) derivative_heights: HashMap<Source, i32>,
     jobs: HashMap<Key, Job>,
     generation: u64,
 }
@@ -396,7 +403,7 @@ impl Job {
         let stop = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::clone(&stop);
         let (tx, rx) = mpsc::channel();
-        rayon::spawn(move || {
+        std::thread::spawn(move || {
             let name = match sample.as_ref() {
                 Input::Live(_) => "WAM-IPE",
                 Input::Model(c, _) => &c.name,
@@ -406,12 +413,12 @@ impl Job {
                 Selection::Band(h) => format!("Electron content · {}–{} km", h.low, h.high),
                 Selection::Vertical { at, .. } => format!("Density derivative · {at} km"),
             };
-            let activity = crate::job_log::Job::start(format!("{layer} · {name}"));
-            if cancelled.load(Ordering::Relaxed) {
-                return activity.cancel();
-            }
-            let result = sample.sample(heights, env.as_ref(), &cancelled);
-            activity.complete(&result, cancelled.load(Ordering::Relaxed));
+            let result = crate::priority::retry(|| {
+                let activity = crate::job_log::Job::start(format!("{layer} · {name}"));
+                let result = sample.sample(heights, env.as_ref(), &cancelled);
+                activity.complete(&result, cancelled.load(Ordering::Relaxed) || crate::priority::active());
+                result
+            });
             if tx.send(result).is_ok() {
                 ctx.request_repaint();
             }
@@ -453,7 +460,7 @@ impl TrayzersApp {
         match source {
             Source::WamIpe => Some(self.live_density()?.valid),
             Source::Builtin(_) => Some(Self::model_time()),
-            Source::Saved(_) => Some(self.config_drivers(&source.config()?).time),
+            Source::Saved(_) => Some(source.config()?.snapshot_time().unwrap_or_else(Self::model_time)),
         }
     }
 
@@ -498,12 +505,12 @@ impl TrayzersApp {
                 .or_insert((heights.low + heights.high) / 2);
             let range = bounds.unwrap_or(Heights { low: 60, high: 2000 });
             *at = (*at).clamp(range.low, range.high);
-            ui.small(tr("Height (km)"));
+            ui.small(tr("Height"));
             let response = ui.add_enabled(
                 bounds.is_some(),
                 egui::Slider::new(at, range.low..=range.high)
                     .logarithmic(range.logarithmic())
-                    .suffix(" km"),
+                    .with_unit(" km"),
             );
             response.on_hover_ui(|ui| {
                 if bounds.is_none() {
@@ -598,6 +605,11 @@ impl TrayzersApp {
                 .get(&key)
                 .is_none_or(|job| job.heights != heights || !job.input.same(&input))
             {
+                // Keep only the latest requested height while tracing.
+                if crate::priority::active() {
+                    self.raster_density.jobs.remove(&key);
+                    continue;
+                }
                 let env = match &input {
                     Input::Model(c, d) if c.snapshot_time().is_none() => Some(self.model_env(d)),
                     _ => None,

@@ -109,6 +109,7 @@ impl Summary {
 }
 
 pub(super) struct ReceiverMap {
+    pub(super) expanded: bool,
     texture: Option<TextureHandle>,
     center: Vec2,
     zoom: f32,
@@ -120,6 +121,7 @@ pub(super) struct ReceiverMap {
 impl Default for ReceiverMap {
     fn default() -> Self {
         Self {
+            expanded: false,
             texture: None,
             center: Vec2::splat(0.5),
             zoom: 1.,
@@ -204,6 +206,18 @@ impl ReceiverMap {
             self.summary = Summary::collect(rows, order, band);
             self.included = order.to_vec();
             self.band = band;
+        }
+        if self.expanded {
+            ui.horizontal_wrapped(|ui| {
+                self.controls(ui);
+                legend(ui, self.summary.totals, false);
+            });
+            let width = ui.available_width().min(2. * ui.available_height()).max(1.);
+            ui.vertical_centered(|ui| self.canvas(ui, data, width));
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.expanded = false;
+            }
+            return;
         }
         egui::CollapsingHeader::new(egui::RichText::new(tr("Results map")).strong())
             .id_salt("verify_map")
@@ -325,6 +339,10 @@ impl ReceiverMap {
                 ui.strong(&data.calls[marker.receiver]);
                 legend(ui, marker.counts, true);
             });
+        }
+        if crate::app::expand_button(ui, self.expanded, Some(rect.left_top() + Vec2::splat(6.))) {
+            self.expanded = !self.expanded;
+            ui.ctx().request_repaint();
         }
     }
 }

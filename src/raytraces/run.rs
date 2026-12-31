@@ -39,7 +39,9 @@ impl Run {
         let ctl = &progress.control;
         let options = &self.options;
         let scanning = options.mode() == RunMode::Ranges;
-        let frequencies = if scanning {
+        let frequencies = if options.plan.multiple() {
+            options.plan.samples(options)?
+        } else if scanning {
             options.ranges.frequencies()?
         } else {
             vec![options.mhz]
@@ -143,6 +145,8 @@ impl Run {
                     o.mhz = *mhz;
                     if scanning {
                         sweep.push(o, result, *noise);
+                    } else if options.plan.multiple() {
+                        sweep.retained.push((*mhz, result));
                     } else {
                         return Some(result.map(|(out, names)| (out, names, None)));
                     }
@@ -171,6 +175,12 @@ impl Run {
                 batch.submissions()
             );
         }
+        let mut carriers = Vec::new();
+        for (o, sweep) in &mut members {
+            for (mhz, result) in sweep.retained.drain(..) {
+                carriers.push((o.method, mhz, result.map(|(out, names)| (out, names, None))));
+            }
+        }
         if scanning {
             solutions.extend(members.into_iter().map(|(_, sweep)| {
                 sweep
@@ -180,10 +190,14 @@ impl Run {
         }
 
         let provenance = field.provenance();
-        for (index, (&method, solution)) in options.methods().iter().zip(solutions).enumerate() {
+        let primary = options.methods().iter().zip(solutions).map(|(&m, s)| (m, options.mhz, s));
+        for (index, (method, carrier, solution)) in primary.chain(carriers).enumerate() {
             let (mut output, antennas, report) = match solution {
                 Ok(result) => result,
                 Err(reason) => {
+                    let reason = if !scanning && options.plan.multiple() {
+                        format!("{carrier} MHz · {reason}")
+                    } else { reason };
                     self.failures.push((method, reason));
                     continue;
                 }
@@ -208,7 +222,8 @@ impl Run {
             let id = self.id;
             let (mhz, watts) = match &report {
                 Some(r) => (r.best().mhz, options.ranges.max_w),
-                None => (options.mhz, options.power_w),
+                None if scanning => (carrier, options.ranges.max_w),
+                None => (carrier, options.power_w),
             };
             let run_mode = options.for_method(method).mode();
             let mode = match run_mode {
@@ -216,7 +231,7 @@ impl Run {
                 RunMode::Homing => "Homing",
                 RunMode::Fan => "Ray fan",
             };
-            let tag = if scanning {
+            let tag = if report.is_some() {
                 " ranges"
             } else if options.ensemble
                 && !options.is_homing()
@@ -227,11 +242,11 @@ impl Run {
                 ""
             };
             let dimension = if options.volume() { " 3D" } else { "" };
-            let name = format!(
+            let name = options.named(format!(
                 "{}{tag}{dimension} · {} MHz  #{id}",
                 super::ui::short_name(method),
-                crate::layers::fmt_deg(mhz)
-            );
+                mhz
+            ));
             let hue = 0.52 + (id - 1) as f32 * 0.618_034 + index as f32 / Method::ALL.len() as f32;
             let color = egui::ecolor::Hsva::new(hue.fract(), 0.68, 1.0, 1.0).into();
             let route = options.route_summary();
@@ -262,9 +277,15 @@ impl Run {
             }
             self.layers.push(Layer {
                 utc: Some(time.timestamp()),
-                id: LayerId { run: id, method },
+                id: LayerId {
+                    projected: false,
+                    run: id,
+                    method,
+                    carrier_hz: options.plan.multiple().then(|| (mhz*1e6).round() as u32),
+                },
                 name,
                 color,
+                domain: Default::default(),
                 rays: output.rays,
                 peak_km,
                 peak_cross_km,

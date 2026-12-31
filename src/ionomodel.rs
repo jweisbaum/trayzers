@@ -354,7 +354,8 @@ pub struct Entry {
 /// `slot` stands for the config (its place in a table that only grows
 /// while the app runs), `out` for the output, by its place in
 /// [`outputs`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(from = "SavedLayer", into = "SavedLayer")]
 pub struct ModelLayer {
     pub slot: u32,
     pub out: u16,
@@ -406,6 +407,42 @@ pub fn entries() -> Vec<Entry> {
 /// "Jons model (IRI-2026)": how a config is named wherever its maps are.
 pub fn config_label(c: &IonoConfig) -> String {
     format!("{} ({})", c.name, c.model.label())
+}
+
+// Slots and output indices are local to a running process. Use stable keys
+// on disk, including when a config has moved in the Library.
+pub(crate) mod saved_slot {
+    pub fn serialize<S: serde::Serializer>(slot: &u32, s: S) -> Result<S::Ok, S::Error> {
+        let registry = super::REGISTRY.read().expect("registry");
+        let id = registry.as_ref().and_then(|r| r.slots.get(*slot as usize));
+        s.serialize_str(id.map_or("", String::as_str))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let id: String = serde::Deserialize::deserialize(d)?;
+        let registry = super::REGISTRY.read().expect("registry");
+        Ok(registry.as_ref().and_then(|r| r.slots.iter().position(|s| *s == id))
+            .map_or(u32::MAX, |i| i as u32))
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedLayer(#[serde(with = "saved_slot")] u32, String);
+
+impl From<ModelLayer> for SavedLayer {
+    fn from(layer: ModelLayer) -> Self {
+        Self(layer.slot, layer.output().map_or_else(String::new, |o| o.key.into()))
+    }
+}
+
+impl From<SavedLayer> for ModelLayer {
+    fn from(SavedLayer(slot, key): SavedLayer) -> Self {
+        let mut layer = Self { slot, out: u16::MAX };
+        if let Some(i) = layer.entry().and_then(|e| e.outputs.iter().position(|o| o.key == key)) {
+            layer.out = i as u16;
+        }
+        layer
+    }
 }
 
 impl ModelLayer {

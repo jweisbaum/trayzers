@@ -1,11 +1,14 @@
 //! Explicit, local Python bindings. Merely reading a benchmark, displaying an
 //! editor or starting Trayzers must never execute an interpreter.
-use crate::i18n::tr;
+mod continuations;
+mod grids;
+mod manager;
 mod worker;
 use super::{Control, Method, Profile};
 use hf_raytracers::{
     Backend, Error, ExternalLaunch, ExternalSolver, Geometry, Leg, Medium, Settings,
 };
+pub(crate) use manager::Manager;
 use serde::{Deserialize, Serialize};
 use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::Instant;
@@ -19,6 +22,10 @@ pub(super) struct Spec {
     geometries: Vec<String>,
     modes: Vec<String>,
     backends: Vec<String>,
+    #[serde(default)]
+    shared_fields: Vec<String>,
+    #[serde(default)]
+    multi: bool,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
@@ -33,6 +40,40 @@ pub(super) struct Registration {
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Performance {
+    pub batches: usize,
+    pub legs: usize,
+    pub reused: usize,
+    pub elapsed_ms: f64,
+    pub compute_ms: f64,
+    pub codec_ms: f64,
+    pub local_ms: f64,
+    pub remote_ms: f64,
+    pub host_ms: f64,
+    pub requests: usize,
+    pub remote_points: usize,
+    pub local_points: usize,
+}
+
+impl Performance {
+    pub fn add(&mut self, m: &Self) {
+        self.batches += m.batches;
+        self.legs += m.legs;
+        self.reused += m.reused;
+        self.elapsed_ms += m.elapsed_ms;
+        self.compute_ms += m.compute_ms;
+        self.codec_ms += m.codec_ms;
+        self.local_ms += m.local_ms;
+        self.remote_ms += m.remote_ms;
+        self.host_ms += m.host_ms;
+        self.requests += m.requests;
+        self.remote_points += m.remote_points;
+        self.local_points += m.local_points;
+    }
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
 pub(super) struct Report {
     pub key: u64,
     pub split: bool,
@@ -41,6 +82,12 @@ pub(super) struct Report {
     pub sdk: String,
     pub spec: Spec,
     pub policy: String,
+    #[serde(default)]
+    pub performance: Performance,
+    #[serde(default)]
+    pub grids: Vec<String>,
+    #[serde(default)]
+    pub protocol: u32,
     pub setup_ms: f64,
     pub compute_ms: f64,
     pub calls: usize,
@@ -48,8 +95,18 @@ pub(super) struct Report {
 }
 impl Report {
     pub fn summary(&self) -> String {
-        format!("{} {} · Python {} · pytrazers {} · {}\nWorker setup {:.3} s · Python trace {:.3} s · {} batches · {} legs\nRevision {}",
-            self.spec.id,self.spec.version,self.python,self.sdk,self.policy,self.setup_ms/1000.,self.compute_ms/1000.,self.calls,self.legs,self.revision)
+        let mut info = format!("{} {} · Python {} · pytrazers {} · {}\nWorker setup {:.3} s · Python trace {:.3} s · {} batches · {} legs\nRevision {}",
+            self.spec.id,self.spec.version,self.python,self.sdk,self.policy,self.setup_ms/1000.,self.compute_ms/1000.,self.calls,self.legs,self.revision);
+        let p = &self.performance;
+        if self.protocol >= 2 || p.requests > 0 || p.codec_ms > 0. {
+            let math = (p.compute_ms - p.remote_ms - p.local_ms).max(0.);
+            let transport = (p.elapsed_ms - p.compute_ms - p.codec_ms).max(0.)
+                + (p.remote_ms - p.host_ms).max(0.);
+            info.push_str(&format!("\nProtocol {} · local grids {} · {} reused hops\nSolver {:.1} ms · local lookup {:.1} ms · host sampling {:.1} ms · worker encoding/decoding {:.1} ms · other communication ≈ {:.1} ms\n{} local samples · {} host samples in {} requests",
+                self.protocol,if self.grids.is_empty() {"none".into()} else {self.grids.join(", ")},p.reused,math,p.local_ms,p.host_ms,p.codec_ms,transport,
+                p.local_points,p.remote_points,p.requests));
+        }
+        info
     }
 }
 
@@ -67,13 +124,39 @@ impl Registration {
         Method::External(self.key, self.spec.modes.iter().any(|x| x == "O"))
     }
     fn validate(&self) -> Result<(), String> {
-        if !std::path::Path::new(&self.python).is_absolute()
-            || (!self.source.starts_with("entry:")
-                && !std::path::Path::new(&self.source).is_absolute())
-        {
-            return Err(
-                "Choose an absolute interpreter path and a solver file or entry:name.".into(),
-            );
+        fn check_file(value: &str, field: &str) -> Result<(), String> {
+            if value.trim().is_empty() {
+                return Err(format!("{field} is empty. Select a file with Browse."));
+            }
+            let path = std::path::Path::new(value);
+            if !path.is_absolute() {
+                return Err(format!(
+                    "{field} must be an absolute path. Received '{value}'."
+                ));
+            }
+            let meta = path
+                .metadata()
+                .map_err(|e| format!("Cannot access {field} '{value}'. {e}"))?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "{field} '{value}' is not a file. Choose the file inside the folder."
+                ));
+            }
+            Ok(())
+        }
+        check_file(&self.python, "Python path")?;
+        if let Some(entry) = self.source.strip_prefix("entry:") {
+            if entry.trim().is_empty() || entry.chars().any(char::is_whitespace) {
+                return Err("Enter the installed raytracer name after 'entry:' without spaces, for example entry:snell.".into());
+            }
+        } else {
+            if self.source.trim().is_empty() {
+                return Err("Choose a Python solver file or enter an installed entry point such as entry:snell.".into());
+            }
+            check_file(&self.source, "Solver file")?;
+            if self.factory.trim().is_empty() {
+                return Err(format!("Class Name is empty. Enter the class or factory defined in '{}', for example Solver.", self.source));
+            }
         }
         Ok(())
     }
@@ -96,30 +179,56 @@ pub(super) fn problem(
     if options.ensemble {
         return None;
     }
-    let Method::External(key, _) = options.method else {
+    method_problem(options.method, geometry, backend)
+}
+
+pub(super) fn method_problem(
+    method: Method,
+    geometry: Geometry,
+    backend: Backend,
+) -> Option<&'static str> {
+    let Method::External(key, _) = method else {
         return None;
     };
     let rows = REGISTRY.read().unwrap();
     let Some(r) = rows.iter().find(|r| r.key == key && r.enabled) else {
-        return Some("Python solver missing or disabled. Check Settings → Python raytracers.");
+        return Some("Python solver missing or disabled. Check Library → Python Raytracers.");
     };
+    if method != r.method() {
+        return Some(
+            "Python solver modes changed. Deselect the old entry and select the current solver.",
+        );
+    }
     let spec = &r.spec;
-    let (required,message)=match geometry{
-        Geometry::Section=>("section","This Python solver does not support 2D sections."),
-        Geometry::Sweep=>("sweep","This Python solver does not support 2.5D maps."),
-        Geometry::Volume=>("volume","This Python solver needs a planar route. Choose a 2.5D map or a great-circle-only slice."),
+    let (required, message) = match geometry {
+        Geometry::Section => (
+            "section",
+            "This Python solver does not support 2D sections.",
+        ),
+        Geometry::Sweep => ("sweep", "This Python solver does not support 2.5D raytracing."),
+        Geometry::Volume => (
+            "volume",
+            "This Python solver does not support 3D paths. Choose Great-circle only.",
+        ),
     };
     if !spec.geometries.iter().any(|g| g == required) {
         return Some(message);
     }
-    match backend {
-        Backend::Gpu if !spec.backends.iter().any(|b| b == "gpu") => {
-            Some("This Python solver does not support Force GPU.")
+    r.backend_problem(backend)
+}
+
+impl Registration {
+    pub(super) fn backend_problem(&self, backend: Backend) -> Option<&'static str> {
+        let spec = &self.spec;
+        match backend {
+            Backend::Gpu if !spec.backends.iter().any(|b| b == "gpu") => {
+                Some("This Python solver does not support Force GPU.")
+            }
+            Backend::Cpu if !spec.backends.iter().any(|b| b == "cpu") => {
+                Some("This Python solver does not support Force CPU.")
+            }
+            _ => None,
         }
-        Backend::Cpu if !spec.backends.iter().any(|b| b == "cpu") => {
-            Some("This Python solver does not support Force CPU.")
-        }
-        _ => None,
     }
 }
 pub(super) fn verification_geometry(method: Method) -> Geometry {
@@ -147,178 +256,32 @@ pub(super) fn name(key: u64) -> String {
         .unwrap_or_else(|| format!("Missing Python solver {key:x}"))
 }
 
-#[derive(Default)]
-struct Editor {
-    open: bool,
-    draft: Registration,
-    pending: Option<std::thread::JoinHandle<Result<(Registration, String), String>>>,
-    notice: String,
-}
 fn persist(rows: Vec<Registration>) -> Result<(), String> {
-    crate::compute::save_setting("pytrazers", serde_json::json!(rows))?;
+    crate::compute::save_setting("pytrazers", serde_json::json!(rows)).map_err(|e| {
+        let path = crate::locations::config_dir()
+            .unwrap_or_default()
+            .join("settings.json");
+        format!(
+            "Could not save Python raytracers to {}. {e}",
+            path.display()
+        )
+    })?;
     *REGISTRY.write().unwrap() = rows;
     Ok(())
 }
 
-pub(crate) fn controls(ui: &mut egui::Ui) {
-    static EDITOR: LazyLock<Mutex<Editor>> = LazyLock::new(Default::default);
-    let mut state = EDITOR.lock().unwrap();
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong(tr("Python raytracers"));
-        if ui.button(tr("Manage…")).clicked() {
-            state.open = true;
-        }
-        ui.label(crate::i18n::msg("{0} enabled", &[&registered().len()]));
-    });
-    if !state.open && state.pending.is_none() {
-        return;
-    }
-    let mut open = state.open;
-    if state.pending.as_ref().is_some_and(|h| h.is_finished()) {
-        let result = state
-            .pending
-            .take()
-            .unwrap()
-            .join()
-            .unwrap_or_else(|_| Err("Probe failed.".into()));
-        state.notice = match result.and_then(|(r, summary)| {
-            let mut rows = REGISTRY.read().unwrap().clone();
-            rows.retain(|old| old.key != r.key);
-            rows.push(r);
-            persist(rows)?;
-            Ok(summary)
-        }) {
-            Ok(summary) => {
-                state.draft = Registration::default();
-                summary
-            }
-            Err(e) => e,
-        };
-    }
-    if state.pending.is_some() {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(100));
-    }
-    egui::Window::new(tr("Python raytracers"))
-        .open(&mut open)
-        .default_width(650.)
-        .vscroll(true)
-        .show(ui.ctx(), |ui| {
-            let busy = state.pending.is_some();
-            ui.add_enabled_ui(!busy, |ui| state.edit(ui));
-            if busy {
-                ui.spinner();
-            }
-            ui.label(tr(&state.notice));
-        });
-    state.open = open;
-}
-
-impl Editor {
-    fn edit(&mut self, ui: &mut egui::Ui) {
-        let mut rows = REGISTRY.read().unwrap().clone();
-        let mut remove = None;
-        let mut save = false;
-        for r in &mut rows {
-            ui.push_id(r.key, |ui| {
-                ui.horizontal(|ui| {
-                    save |= ui.checkbox(&mut r.enabled, &r.label).changed();
-                    if ui.button(tr("Edit")).clicked() {
-                        self.draft = r.clone();
-                    }
-                    if ui.button(tr("Remove")).clicked() {
-                        remove = Some(r.key);
-                    }
-                });
-                ui.small(format!(
-                    "{} {} · {} · {}",
-                    r.spec.id,
-                    r.spec.version,
-                    r.spec.geometries.join(", "),
-                    r.spec.backends.join(", ")
-                ));
-            });
-        }
-        if save || remove.is_some() {
-            rows.retain(|r| Some(r.key) != remove);
-            if let Err(e) = persist(rows) {
-                self.notice = e;
-            } else if remove == Some(self.draft.key) {
-                self.draft = Registration::default();
-            }
-        }
-        ui.separator();
-        ui.strong(if self.draft.key == 0 {
-            tr("Add a solver")
-        } else {
-            tr("Edit solver")
-        });
-        ui.label(tr("Choose a Python environment with pytrazers installed. A trusted solver runs with your user permissions."));
-        let d = &mut self.draft;
-        if d.factory.is_empty() && d.source.is_empty() {
-            d.factory = "Solver".into();
-        }
-        egui::Grid::new("python_binding")
-            .num_columns(3)
-            .show(ui, |ui| {
-                let python_hint = "/usr/local/bin/python3 or /opt/anaconda3/envs/rays/bin/python or /Users/me/.venv/bin/python";
-                for (label, value, hint) in [
-                    ("Python path", &mut d.python, python_hint),
-                    ("Solver file or entry:name", &mut d.source, ""),
-                ] {
-                    ui.label(tr(label));
-                    ui.add(
-                        egui::TextEdit::singleline(value)
-                            .hint_text(egui::RichText::new(hint).small())
-                            .min_size(egui::vec2(405., 0.)),
-                    );
-                    if ui.button(tr("Browse…")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().pick_file() {
-                            *value = p.display().to_string();
-                        }
-                    }
-                    ui.end_row();
-                }
-                ui.label(tr("Class Name"));
-                ui.add_enabled(
-                    !d.source.starts_with("entry:"),
-                    egui::TextEdit::singleline(&mut d.factory),
-                );
-                ui.end_row();
-                ui.label(tr("Label (optional)"));
-                ui.text_edit_singleline(&mut d.label);
-                ui.end_row();
-            });
-        ui.horizontal(|ui| {
-            if ui.button(tr("Trust, check and save")).clicked() {
-                let draft = self.draft.clone();
-                self.notice = "Checking interpreter and solver…".into();
-                self.pending = Some(std::thread::spawn(move || {
-                    crate::job_log::run("Python raytracer check", || draft.probe())
-                }));
-                ui.ctx().request_repaint();
-            }
-            if ui.button(tr("New")).clicked() {
-                self.draft = Registration::default();
-                self.notice.clear();
-            }
-        });
-    }
-}
-
 impl Registration {
-    fn probe(mut self) -> Result<(Self, String), String> {
-        let (_child, hello) = Worker::open(&self, &Control::default())?;
+    fn probe(mut self, ctl: &Control) -> Result<(Self, String), String> {
+        let (_child, hello) = Worker::open(&self, ctl)?;
         if self.key == 0 {
             self.key = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|e| e.to_string())?
                 .as_nanos() as u64;
+            self.enabled = true;
         } else if hello.spec.id != self.spec.id {
-            return Err("Solver ID changed. Add this as a new registration.".into());
+            return Err(format!("Expected solver ID '{}' but '{}' reported '{}'. Add a new raytracer to use a different solver.", self.spec.id, self.source, hello.spec.id));
         }
-        self.enabled = true;
         self.spec = hello.spec;
         if self.label.trim().is_empty() {
             self.label = self.spec.name.clone();
@@ -333,6 +296,7 @@ impl Registration {
 
 pub(super) struct Session {
     worker: Mutex<Worker>,
+    pub(super) local_fields: Vec<String>,
     error: Mutex<Option<String>>,
     profile: Profile,
     devices: std::sync::atomic::AtomicU8,
@@ -357,11 +321,11 @@ impl Session {
         let r = registered()
             .into_iter()
             .find(|r| r.key == key)
-            .ok_or("Python solver missing or disabled. Check Settings → Python raytracers.")?;
+            .ok_or("Python solver missing or disabled. Check Library → Python Raytracers.")?;
         let start = Instant::now();
         let (mut worker, mut report) = Worker::open(&r, ctl)?;
         if report.spec.id != r.spec.id || report.split != split {
-            return Err("Python solver identity or modes changed. Recheck it in Settings.".into());
+            return Err("Python solver identity or modes changed. Recheck it in Library → Python Raytracers.".into());
         }
         let geometry = match geometry {
             Geometry::Volume => "volume",
@@ -383,12 +347,14 @@ impl Session {
             ));
         }
         worker.prepare(air, ctl, geometry, policy, epoch, max_hops)?;
+        report.grids = worker.grids.clone();
         report.policy = policy.into();
         report.setup_ms = start.elapsed().as_secs_f64() * 1000.;
         let spec = report.spec.clone();
         profile.python_start(report);
         Ok(Some(Self {
             devices: Default::default(),
+            local_fields: worker.grids.clone(),
             worker: Mutex::new(worker),
             error: Mutex::default(),
             profile: profile.clone(),
@@ -422,24 +388,26 @@ impl ExternalSolver for Session {
             return Err(Error::Invalid("Python worker stopped"));
         }
         let mut legs = Vec::with_capacity(shots.len());
-        for part in shots.chunks(w.rows()) {
-            let result = w.trace(env, s, part, ctl).and_then(|(batch, backend, ms)| {
-                if !self.spec.backends.contains(&backend)
-                    || (self.policy != "auto" && self.policy != backend)
-                {
-                    return Err(format!(
-                        "Unexpected Python backend {backend} under {} policy.",
-                        self.policy
-                    ));
-                }
-                self.devices.fetch_or(
-                    if backend == "gpu" { 2 } else { 1 },
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-                self.profile.python_batch(backend == "gpu", ms, batch.len());
-                legs.extend(batch);
-                Ok(())
-            });
+        for part in shots.chunks(w.rows(s)) {
+            let result = w
+                .trace(env, s, part, ctl)
+                .and_then(|(batch, backend, timing)| {
+                    if !self.spec.backends.contains(&backend)
+                        || (self.policy != "auto" && self.policy != backend)
+                    {
+                        return Err(format!(
+                            "Unexpected Python backend {backend} under {} policy.",
+                            self.policy
+                        ));
+                    }
+                    self.devices.fetch_or(
+                        if backend == "gpu" { 2 } else { 1 },
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                    self.profile.python_batch(backend == "gpu", &timing);
+                    legs.extend(batch);
+                    Ok(())
+                });
             if let Err(e) = result {
                 *self.error.lock().unwrap() = Some(e);
                 w.stop();
@@ -455,7 +423,7 @@ impl ExternalSolver for Session {
 }
 
 #[cfg(test)]
-pub(super) fn register_fixture() -> u64 {
+pub(crate) fn register_fixture() -> u64 {
     let mut r = Registration {
         key: 12345678,
         python: std::env::var("PYTRAZERS_PYTHON").expect("set PYTRAZERS_PYTHON"),
@@ -470,6 +438,8 @@ pub(super) fn register_fixture() -> u64 {
     };
     r.spec = Worker::open(&r, &Control::default()).unwrap().1.spec;
     let key = r.key;
-    REGISTRY.write().unwrap().push(r);
+    let mut rows = REGISTRY.write().unwrap();
+    rows.retain(|row| row.key != key);
+    rows.push(r);
     key
 }

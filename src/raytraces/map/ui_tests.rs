@@ -75,7 +75,7 @@ fn selects_each_new_tracer_from_the_dropdown() {
     ] {
         press(current);
         press(label);
-        let options = press("Run map").unwrap().settings.options;
+        let options = press("Run raytrace").unwrap().settings.options;
         assert_eq!(options.methods(), &[expected]);
         current = label;
     }
@@ -87,7 +87,7 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     let mut state = State::default();
     let mut press = |label: &str| click(&ctx, &mut state, label);
     press("New raytrace raster");
-    let fan = press("Run map").unwrap().settings;
+    let fan = press("Run raytrace").unwrap().settings;
     assert_eq!(fan.options.methods(), &[Method::K]);
     assert_eq!(fan.sweep, Sweep::Off);
     assert!(!fan.best_frequency() && !fan.refine && !fan.adaptive_launches);
@@ -101,11 +101,11 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     assert_eq!(fan.options.max_hops, 6);
     assert_eq!(fan.options.step_deg, 1.);
     let grid = fan.grid(10.).unwrap();
-    assert_eq!(grid.bearings, 180);
+    assert_eq!(grid.bearings, 360);
     assert_eq!(grid.elevations, (1..=90).map(f64::from).collect::<Vec<_>>());
-    assert_eq!(grid.launches().unwrap().len(), 16_200);
+    assert_eq!(grid.launches().unwrap().len(), 32_400);
     press("HF bands");
-    let hf = press("Run map").unwrap().settings;
+    let hf = press("Run raytrace").unwrap().settings;
     assert_eq!(hf.sweep, Sweep::HfBands);
     assert_eq!(hf.frequencies().unwrap().len(), 11);
     press("Either");
@@ -113,7 +113,7 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     press("Long path");
     press("Custom");
     press("Use best frequency per cell");
-    let custom = press("Run map").unwrap().settings;
+    let custom = press("Run raytrace").unwrap().settings;
     assert_eq!(custom.geometry, Geometry::Volume);
     assert_eq!(custom.options.max_hops, 6);
     assert_eq!(
@@ -126,7 +126,7 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     assert_eq!(custom.frequencies().unwrap().len(), 28);
     assert_eq!((custom.columns, custom.ranges), (48, 48));
     press("Off");
-    let single = press("Run map").unwrap().settings;
+    let single = press("Run raytrace").unwrap().settings;
     assert!(!single.best_frequency());
     assert_eq!(single.frequencies().unwrap(), [single.options.mhz]);
     assert_eq!(single.pass_count(1), 1);
@@ -135,7 +135,7 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     press("K · PHaRLAP-like");
     press("Ensemble");
     press("HF bands");
-    let ranges = press("Run map").unwrap().settings;
+    let ranges = press("Run raytrace").unwrap().settings;
     assert_eq!(ranges.off_gc.policy, PathPolicy::Automatic);
     assert!(ranges.best_frequency());
     assert_eq!(ranges.frequencies().unwrap().len(), 10);
@@ -143,12 +143,12 @@ fn map_editor_captures_geometry_path_policy_and_frequency_sweep() {
     assert_eq!(ranges.options.methods().len(), Method::ALL.len());
     press("2.5D");
     assert_eq!(
-        press("Run map").unwrap().settings.off_gc.policy,
+        press("Run raytrace").unwrap().settings.off_gc.policy,
         PathPolicy::GreatCircleOnly
     );
     press("3D");
     assert_eq!(
-        press("Run map").unwrap().settings.off_gc.policy,
+        press("Run raytrace").unwrap().settings.off_gc.policy,
         PathPolicy::Automatic
     );
 }
@@ -162,7 +162,7 @@ fn map_editor_uses_endpoint_controls_only_where_needed() {
     press("K · PHaRLAP-like");
     press("F · Stationary paths");
     for name in ["F · Stationary paths", "J · Airy diffraction"] {
-        let s = press("Run map").unwrap().settings;
+        let s = press("Run raytrace").unwrap().settings;
         assert!(s.options.requires_endpoint());
         assert_eq!((s.columns, s.ranges), (8, 4));
         assert!(s.grid(10.).unwrap().elevations.is_empty());
@@ -176,7 +176,7 @@ fn map_editor_uses_endpoint_controls_only_where_needed() {
     press("Advanced options");
     press("Adaptive launch sampling");
     press("Refine coverage gaps");
-    let s = press("Run map").unwrap().settings;
+    let s = press("Run raytrace").unwrap().settings;
     assert_eq!(s.options.methods(), &[Method::C]);
     assert!(s.refine && s.adaptive_launches);
     assert_eq!((s.columns, s.ranges), (48, 48));
@@ -185,6 +185,7 @@ fn map_editor_uses_endpoint_controls_only_where_needed() {
 fn maps() -> Maps {
     let rasters = || {
         Vec::from([Metric::Reliability, Metric::Snr].map(|metric| Raster {
+            carrier_hz: None,
             metric,
             values: vec![1.; 8],
             categories: vec![],
@@ -192,6 +193,10 @@ fn maps() -> Maps {
         }))
     };
     Maps {
+        elapsed: None,
+        valid: None,
+        method_ids: Vec::new(),
+        path_samples: None,
         paths: vec![],
         id: 7,
         center: A,
@@ -225,10 +230,12 @@ impl State {
 #[test]
 fn transfer_preserves_missing_cells_and_rejects_malformed_map_grids() {
     let mut run = maps();
+    run.elapsed = Some(std::time::Duration::from_millis(1534));
     run.methods[0].1[0].values[1] = f32::NAN;
     let bytes = serde_json::to_vec(&run).unwrap();
     let mut decoded: Maps = serde_json::from_slice(&bytes).unwrap();
     decoded.validate_result().unwrap();
+    assert_eq!(run.elapsed, decoded.elapsed);
     assert!(decoded.methods[0].1[0].values[1].is_nan());
     decoded.methods[0].1[0].values.pop();
     assert!(decoded.validate_result().is_err());
@@ -237,11 +244,57 @@ fn transfer_preserves_missing_cells_and_rejects_malformed_map_grids() {
 }
 
 #[test]
-fn map_outputs_follow_transmitter_and_station_and_can_be_edited() {
+fn long_run_names_leave_room_for_actions_and_indent_details() {
+    let ctx = Context::default();
+    crate::app::configure_style(&ctx);
+    let mut state = State::test_ensemble(A);
+    let name = "Wide Atlantic propagation survey";
+    state.runs[0].settings.options.name = name.into();
+    click(&ctx, &mut state, "Details");
+    let mut out = ctx.run_ui(RawInput::default(), |ui| {
+        ui.set_width(300.);
+        state.ui(ui, A, 10., &[], None, true);
+    });
+    out.textures_delta.clear();
+    let row = |prefix: &str| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with(prefix) => {
+                    assert_eq!(t.galley.rows.len(), 1, "{prefix}");
+                    Some((t.visual_bounding_rect(), t.galley.elided))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {prefix}"))
+    };
+    let (title, clipped) = row(name);
+    assert!(clipped);
+    let details = row("Details").0;
+    let delete = row("×").0;
+    assert!(title.right() <= details.left() && details.right() < delete.left());
+    assert!((title.center().y - details.center().y).abs() < 4.);
+    assert!((title.center().y - delete.center().y).abs() < 4.);
+    for field in [
+        "Duration",
+        "Station A",
+        "Raytracer",
+        "Great-Circle Restrictions",
+    ] {
+        assert!(row(field).0.left() > title.left(), "{field}");
+    }
+}
+
+#[test]
+fn map_outputs_follow_transmitter_and_station_and_have_read_only_details() {
     let ctx = Context::default();
     let mut state = State::test_ensemble(A);
     let outputs = state.outputs(A, true).collect::<Vec<_>>();
     assert_eq!(outputs.len(), 4);
+    assert_eq!(outputs[0].parameter(), "Reliability");
+    assert_eq!(state.current_output(A, true), None);
+    assert!(!state.showing(A, true));
+    state.select(Some(outputs[0]));
     assert_eq!(state.current_output(A, true), Some(outputs[0]));
     assert!(state.outputs(A, false).next().is_none());
     assert!(state.outputs(LatLon::new(1., 179.), true).next().is_none());
@@ -269,13 +322,12 @@ fn map_outputs_follow_transmitter_and_station_and_can_be_edited() {
     assert!(state.showing(A, true));
     assert_eq!(state.current, Some((7, 1, 1)));
     assert_eq!(state.selected().unwrap().1.metric, Metric::Snr);
-    press(&mut state, "Edit");
-    press(&mut state, "Long path");
-    let req = press(&mut state, "Run again").unwrap();
-    assert_eq!(req.replace, Some(7));
-    assert!(req.settings.long_path && req.settings.options.ensemble);
-    assert_eq!((req.settings.columns, req.settings.ranges), (4, 2));
-    press(&mut state, "Cancel");
+    assert!(!output.shapes.iter().any(|s| {
+        matches!(&s.shape, Shape::Text(t) if matches!(t.galley.text(), "Edit" | "Test run") || t.galley.text().contains("Duration"))
+    }));
+    press(&mut state, "Details");
+    assert!(state.editor.is_none());
+    assert_eq!(state.current, Some((7, 1, 1)));
     assert!(!state.runs[0].settings.long_path);
     press(&mut state, "×");
     assert!(state.runs.is_empty() && !state.showing(A, true));
@@ -305,6 +357,7 @@ fn catalogue_marks_empty_layers_and_reports_fixed_carrier_coverage() {
     let mut values = vec![f32::NAN; 8];
     values[2..5].fill(14.);
     layers.push(Raster {
+        carrier_hz: None,
         metric: Metric::Frequency,
         values,
         categories: vec![],
@@ -320,6 +373,7 @@ fn catalogue_marks_empty_layers_and_reports_fixed_carrier_coverage() {
     assert_eq!(state.selected().unwrap().1.metric, Metric::Snr);
     state.select(Some(outputs[2]));
     assert_eq!(state.current, Some((7, 0, 2)));
+    click(&ctx, &mut state, "Details");
     let mut output = ctx.run_ui(RawInput::default(), |ui| {
         ui.set_width(300.);
         state.ui(ui, A, 10., &[], None, true);
@@ -328,6 +382,9 @@ fn catalogue_marks_empty_layers_and_reports_fixed_carrier_coverage() {
     assert!(output.shapes.iter().any(|s| {
         matches!(&s.shape, Shape::Text(t) if t.galley.text() == "3 of 8 cells · 14 MHz")
     }));
+    for label in ["Duration · Not recorded", "Max hops · 2", "Rasters · 5", "Test run"] {
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == label)), "{label}");
+    }
     for shape in &output.shapes {
         if let Shape::Text(t) = &shape.shape {
             assert!(!t.galley.text().contains("Run notes"));
@@ -339,19 +396,43 @@ fn catalogue_marks_empty_layers_and_reports_fixed_carrier_coverage() {
 #[test]
 fn reruns_replace_old_outputs_and_keep_other_runs_available() {
     let mut state = State::test_ensemble(A);
+    let layer = state.outputs(A, true).next().unwrap();
+    state.select(Some(layer));
+    state.set_appearance(0.5, None, Default::default());
+    let opacity = state.opacity;
     let mut another = maps();
     another.id = 8;
     state.install(another, chrono::DateTime::UNIX_EPOCH);
     assert_eq!(state.outputs(A, true).count(), 8);
+    assert_eq!(state.current_output(A, true), Some(layer));
+    assert_eq!(state.opacity, opacity);
     let mut updated = maps();
     updated.methods.truncate(1);
     updated.methods[0].1.truncate(1);
     updated.methods[0].1[0].values.fill(9.);
     state.install(updated, chrono::DateTime::UNIX_EPOCH);
     assert_eq!(state.outputs(A, true).count(), 5);
-    let layer = state.current_output(A, true).unwrap();
+    assert_eq!(state.current_output(A, true), Some(layer));
     assert_eq!(state.bounds(layer).unwrap().high, 9.);
     state.remove(8);
     assert_eq!(state.outputs(A, true).count(), 1);
     assert_eq!(state.current_output(A, true), Some(layer));
+}
+
+#[test]
+fn rerun_keeps_the_chosen_metric_or_clears_it_when_missing() {
+    let mut state = State::test_ensemble(A);
+    let snr = state.outputs(A, true).nth(1).unwrap();
+    state.select(Some(snr));
+    let mut reordered = maps();
+    reordered.methods[0].1.swap(0, 1);
+    state.install(reordered, chrono::DateTime::UNIX_EPOCH);
+    assert_eq!(state.current_output(A, true), Some(snr));
+    assert_eq!(state.selected().unwrap().1.metric, Metric::Snr);
+
+    let mut without_snr = maps();
+    without_snr.methods[0].1.truncate(1);
+    state.install(without_snr, chrono::DateTime::UNIX_EPOCH);
+    assert_eq!(state.current_output(A, true), None);
+    assert!(!state.showing(A, true));
 }

@@ -1,4 +1,4 @@
-//! Library benchmarks drive the interactive map and slice editors in an isolated
+//! Benchmarks use the same editor and requests as the menu in an isolated
 //! workspace. Each method gets a fresh worker and the same frozen inputs.
 mod config;
 mod form;
@@ -11,12 +11,13 @@ mod session;
 mod tests;
 
 use super::{
-    map, ranges, Drivers, Env, Ground, IonoConfig, Method, Options, PathPolicy, RunMode, Section,
-    SoilSource,
+    map, ranges, Drivers, Env, Ground, Input, IonoConfig, Method, Options, PathPolicy, RunMode,
+    Section, SoilSource,
 };
 use crate::antenna::store::AntennaStore;
 use crate::geo::{self, LatLon, EARTH_RADIUS_KM};
 use crate::locations::{LocationStore, SavedLocation};
+use crate::wamipe::Density;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use egui::Ui;
 pub(super) use history::Step;
@@ -71,26 +72,35 @@ impl Default for Launch {
             hops: 6,
             start: 1.,
             end: 90.,
-            interval: 1.,
-            search: 1.,
+            interval: super::DEFAULT_ANGLE_STEP_DEG,
+            search: super::DEFAULT_ANGLE_STEP_DEG,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub(in crate::raytraces) struct Plan {
     name: String,
+    #[serde(default)]
+    trace: Option<map::Draft>,
+    // Only read when reopening plans from the old five-test editor.
+    #[serde(default)]
     pub(super) model: String,
     stations: [String; 2],
     placements: [Option<String>; 2],
     /// None means use the current time when saving a new draft.
     utc: Option<String>,
+    #[serde(default = "terrain_default")]
     pub(super) terrain: bool,
     /// In Method::ALL order. Older plans and reports always ran every method.
     #[serde(default = "all_methods")]
     methods: [bool; Method::ALL.len()],
     #[serde(flatten, deserialize_with = "config::read_tests")]
     tests: Tests,
+}
+
+fn terrain_default() -> bool {
+    true
 }
 
 fn all_methods() -> [bool; Method::ALL.len()] {
@@ -101,6 +111,7 @@ impl Default for Plan {
     fn default() -> Self {
         Self {
             name: "New benchmark".into(),
+            trace: None,
             model: String::new(),
             stations: Default::default(),
             placements: Default::default(),
@@ -113,7 +124,7 @@ impl Default for Plan {
 }
 
 struct Selection<'a> {
-    config: &'a IonoConfig,
+    config: Option<&'a IonoConfig>,
     sites: [&'a SavedLocation; 2],
     time: DateTime<Utc>,
 }
@@ -122,6 +133,7 @@ struct Selection<'a> {
 struct Task {
     method: Method,
     kind: Kind,
+    long: bool,
 }
 
 fn utc_input(time: DateTime<Utc>) -> String {
@@ -130,11 +142,39 @@ fn utc_input(time: DateTime<Utc>) -> String {
 
 impl Plan {
     fn tasks(&self) -> Vec<Task> {
+        if let Some(trace) = &self.trace {
+            let o = &trace.settings.options;
+            let kind = if trace.map() {
+                if o.plan.multiple() {
+                    Kind::Sweep
+                } else {
+                    Kind::Single
+                }
+            } else {
+                match o.mode() {
+                    RunMode::Fan => Kind::Fan,
+                    RunMode::Homing => Kind::Homing,
+                    RunMode::Ranges => Kind::Ranges,
+                }
+            };
+            return trace
+                .paths()
+                .iter()
+                .flat_map(|&long| {
+                    o.methods()
+                        .iter()
+                        .map(move |&method| Task { method, kind, long })
+                })
+                .collect();
+        }
         self.tests
             .enabled()
             .flat_map(|kind| {
-                self.methods_for(kind)
-                    .map(move |method| Task { method, kind })
+                self.methods_for(kind).map(move |method| Task {
+                    method,
+                    kind,
+                    long: kind.mode().is_some_and(|m| self.tests.slice(m).long),
+                })
             })
             .collect()
     }
@@ -177,19 +217,65 @@ impl Plan {
         o
     }
 
+    fn context<'a>(
+        &self,
+        locations: &LocationStore,
+        configs: &'a [IonoConfig],
+        wam: Option<&'a Arc<Density>>,
+    ) -> map::SetupContext<'a> {
+        let [a, b] = self.stations.each_ref().map(|id| locations.find_id(id));
+        let center = a.map_or(LatLon::new(0., 0.), |i| locations.items()[i].center);
+        let other = b.map_or(center, |i| locations.items()[i].center);
+        let section = self.section([center, other], Kind::Single);
+        map::SetupContext {
+            section,
+            target: a.is_some() && b.is_some() && section.max_km > 0.0001,
+            tx_is_a: true,
+            configs,
+            wam,
+            terrain: a.is_some_and(|i| locations.items()[i].terrain_file.is_some()),
+        }
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        match &self.trace {
+            Some(t) => t.settings.options.source_id.as_deref(),
+            None => Some(&self.model),
+        }
+    }
+
+    #[cfg(test)]
     fn resolve<'a>(
         &self,
         locations: &'a LocationStore,
         configs: &'a [IonoConfig],
     ) -> Result<Selection<'a>, String> {
+        self.resolve_with(locations, configs, None)
+    }
+
+    fn resolve_with<'a>(
+        &self,
+        locations: &'a LocationStore,
+        configs: &'a [IonoConfig],
+        wam: Option<&Arc<Density>>,
+    ) -> Result<Selection<'a>, String> {
         if self.name.trim().is_empty() {
             return Err("Name the benchmark.".into());
         }
-        self.validate_tests()?;
-        let config = configs
-            .iter()
-            .find(|c| c.id == self.model && super::medium::supports(c))
-            .ok_or("Choose a saved model with an available electron density profile.")?;
+        if let Some(trace) = &self.trace {
+            trace.validate(&self.context(locations, configs, wam))?;
+        } else {
+            self.validate_tests()?;
+        }
+        let config = self
+            .model_id()
+            .map(|id| {
+                configs
+                    .iter()
+                    .find(|c| c.id == id && super::medium::supports(c))
+                    .ok_or("Choose a saved model with an available electron density profile.")
+            })
+            .transpose()?;
         let get = |i: usize, label: &str| {
             let loc = locations
                 .items()
@@ -204,12 +290,18 @@ impl Plan {
             }
             Ok(loc)
         };
-        let sites = [get(0, "A")?, get(1, "B")?];
+        let a = get(0, "A")?;
+        let map = self.trace.as_ref().is_some_and(map::Draft::map);
+        // The map worker only consumes station A. Keep a fixed-size pair for
+        // the shared resource builder, without requiring a second location.
+        let sites = [a, if map { a } else { get(1, "B")? }];
         let d = geo::angular_distance(sites[0].center, sites[1].center);
-        if !d.is_finite() || d.min(std::f64::consts::PI - d) * EARTH_RADIUS_KM < 0.0001 {
+        if !map && (!d.is_finite() || d.min(std::f64::consts::PI - d) * EARTH_RADIUS_KM < 0.0001) {
             return Err("Choose distinct stations with a unique bearing.".into());
         }
-        let time = if let Some(epoch) = config.snapshot_time() {
+        let time = if config.is_none() {
+            wam.ok_or("WAM-IPE density is unavailable.")?.valid
+        } else if let Some(epoch) = config.and_then(IonoConfig::snapshot_time) {
             epoch
         } else if let Some(utc) = &self.utc {
             NaiveDateTime::parse_from_str(utc.trim(), "%Y-%m-%d %H:%M:%S")
@@ -227,73 +319,100 @@ impl Plan {
     }
 }
 
+pub type StationDefaults<'a> = [Option<(&'a str, Option<&'a str>)>; 2];
+
+#[derive(Default)]
+enum View {
+    #[default]
+    Home,
+    Editor {
+        index: Option<usize>,
+        plan: Box<Plan>,
+    },
+    Results {
+        index: usize,
+        viewer: output::Viewer,
+    },
+}
+
+const BUSY: &str = "Finish or cancel the current raytrace before starting a benchmark.";
+
 #[derive(Default)]
 pub struct Page {
+    pub open: bool,
     book: Book,
     loaded: bool,
-    selected: Option<usize>,
-    draft: Option<Plan>,
-    viewing: Option<usize>,
-    editing: Kind,
-    viewer: output::Viewer,
+    view: View,
+    confirm_delete: bool,
     notice: Option<String>,
     session: Option<Box<Session>>,
     activity: Option<crate::job_log::Job>,
+    priority: Option<crate::priority::Trace>,
 }
 
 impl Page {
+    pub fn new(open: bool) -> Self {
+        Self {
+            open,
+            ..Default::default()
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if !self.active() {
+            self.open = !self.open;
+            self.confirm_delete = false;
+            self.view = View::Home;
+            self.notice = None;
+        }
+    }
+
     pub fn active(&self) -> bool {
         self.session.is_some()
     }
 
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        locations: &LocationStore,
-        configs: &[IonoConfig],
-        antennas: &AntennaStore,
-    ) -> bool {
-        if !self.loaded {
-            self.loaded = true;
-            self.book = Book::load(locations.dir());
-        }
-        self.form(ui, locations, configs, antennas)
-    }
-
     pub fn start(
         &mut self,
+        index: usize,
         locations: &LocationStore,
         configs: &[IonoConfig],
         antennas: &AntennaStore,
-        drivers: impl FnOnce(&IonoConfig, DateTime<Utc>) -> Drivers,
+        wam: Option<&Arc<Density>>,
+        drivers: impl FnOnce(&Input, DateTime<Utc>) -> Drivers,
         environment: impl FnOnce(&Drivers) -> Env,
         ground: Ground,
         voa: Arc<crate::voacap::Voacap>,
         busy: bool,
     ) {
-        if busy || self.active() {
-            self.notice =
-                Some("Finish or cancel the current raytrace before starting a benchmark.".into());
+        if self.active() {
             return;
         }
-        let Some(plan) = self.draft.clone() else {
+        if busy {
+            self.notice = Some(BUSY.into());
+            return;
+        }
+        let Some(plan) = self.book.plans.get(index).cloned() else {
             return;
         };
+        // Hold through setup, every worker, archiving and cancellation.
+        let priority = crate::priority::trace();
         let activity = crate::job_log::Job::start(format!("Raytrace benchmark · {}", plan.name));
         match Session::new(
             plan,
             locations,
             configs,
             antennas,
+            wam,
             drivers,
             environment,
             ground,
             voa,
         ) {
             Ok(s) => {
-                self.viewing = None;
+                self.view = View::Home;
                 self.notice = None;
                 self.activity = Some(activity);
+                self.priority = Some(priority);
                 self.session = Some(Box::new(s));
             }
             Err(err) => {
@@ -312,11 +431,11 @@ impl Page {
             }
             if finished {
                 let s = self.session.take().unwrap();
-                self.viewer = Default::default();
-                self.viewing = Some(self.book.history.len());
                 let cancelled = s.record.cancelled;
-                let failure = s.record.steps.iter().find(|step| step.failed)
-                    .map(|step| format!("{} · {} · {}", step.method, step.result, step.details));
+                let failure =
+                    s.record.steps.iter().find(|step| step.failed).map(|step| {
+                        format!("{} · {} · {}", step.method, step.result, step.details)
+                    });
                 self.book.history.push(s.record);
                 self.notice = self.book.save().err();
                 if let Some(activity) = self.activity.take() {
@@ -328,6 +447,8 @@ impl Page {
                         activity.succeed();
                     }
                 }
+                self.priority = None;
+                ui.ctx().request_repaint();
             } else if s.record.steps.len() != before {
                 // Include completed steps on disk between methods. An interrupted
                 // run can be inspected after restart, without duplicate rows.

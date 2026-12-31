@@ -109,8 +109,8 @@ impl Basemap {
 /// Recomputed only when the centre, zoom or pixel size changes. Pixels outside
 /// the disc hold NaN.
 pub struct PixelGrid {
-    pub size: usize,
-    /// Interleaved (lat, lon) in degrees, `size * size` entries.
+    pub size: [usize; 2],
+    /// Interleaved (lat, lon) in degrees, row major.
     pub coords: Vec<[f32; 2]>,
     pub max_c: f64,
 }
@@ -140,23 +140,24 @@ impl PixelGrid {
             })
             .collect();
         Self {
-            size,
+            size: [size; 2],
             coords,
             max_c,
         }
     }
 
     /// The pixels of the split view's second map: `alt` is laid out for an
-    /// image `size` pixels square. Pixels off the globe, or past the top and
+    /// image of the given width and height. Pixels off the globe, or past the top and
     /// bottom of the Mercator world, hold NaN.
-    pub fn compute_alt(alt: crate::layers::Alt, size: usize) -> Self {
+    pub fn compute_alt(alt: crate::layers::Alt, size: [usize; 2]) -> Self {
         use crate::layers::Alt;
-        let half = size as f64 / 2.0;
-        let coords: Vec<[f32; 2]> = (0..size * size)
+        let [width, height] = size;
+        let [cx, cy] = size.map(|n| n as f64 / 2.0);
+        let coords: Vec<[f32; 2]> = (0..width * height)
             .into_par_iter()
             .map(|idx| {
-                let (i, j) = (idx % size, idx / size);
-                match alt.inverse(i as f64 + 0.5 - half, j as f64 + 0.5 - half) {
+                let (i, j) = (idx % width, idx / width);
+                match alt.inverse(i as f64 + 0.5 - cx, j as f64 + 0.5 - cy) {
                     Some(p) => [p.lat as f32, p.lon as f32],
                     None => [f32::NAN, f32::NAN],
                 }
@@ -170,18 +171,18 @@ impl PixelGrid {
         Self {
             size,
             coords,
-            max_c: (deg_per_px * half).to_radians(),
+            max_c: (deg_per_px * cx).to_radians(),
         }
     }
 
     /// Degrees of longitude per pixel at the map centre (used to pick an OSM zoom).
     pub fn degrees_per_pixel(&self) -> f64 {
-        (2.0 * self.max_c).to_degrees() / self.size as f64
+        (2.0 * self.max_c).to_degrees() / self.size[0] as f64
     }
 }
 
 /// Limits in the original grid units, before any colour scaling.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ValueRange {
     pub low: f32,
     pub high: f32,
@@ -267,7 +268,7 @@ pub struct ComposeOptions<'a> {
 
 /// Produce premultiplied RGBA8 for the grid.
 pub fn compose(grid: &PixelGrid, opts: &ComposeOptions) -> Vec<u8> {
-    let n = grid.size * grid.size;
+    let n = grid.coords.len();
     let mut out = vec![0u8; n * 4];
     let sun = opts.subsolar.map(|s| {
         let d = s.lat.to_radians();
@@ -275,11 +276,11 @@ pub fn compose(grid: &PixelGrid, opts: &ComposeOptions) -> Vec<u8> {
     });
     let tile_cache = opts.tiles.map(|(store, z)| (store.snapshot(z), z));
 
-    out.par_chunks_mut(4 * grid.size)
+    out.par_chunks_mut(4 * grid.size[0])
         .enumerate()
         .for_each(|(j, row)| {
-            for i in 0..grid.size {
-                let [lat, lon] = grid.coords[j * grid.size + i];
+            for i in 0..grid.size[0] {
+                let [lat, lon] = grid.coords[j * grid.size[0] + i];
                 if lat.is_nan() {
                     continue;
                 }
@@ -435,6 +436,26 @@ mod tests {
         assert!(m.is_land(-25.0, 135.0), "central Australia is land");
         assert!(!m.is_land(0.0, -150.0), "mid-Pacific is sea");
         assert!(!m.is_land(55.0, -30.0), "North Atlantic is sea");
+    }
+
+    #[test]
+    fn rectangular_maps_sample_pixel_centres_on_both_axes() {
+        use crate::layers::Alt;
+        for [width, height] in [[301, 91], [91, 301]] {
+            for alt in [
+                Alt::Mercator { lon0: 179., y0: 0., world_px: 301. },
+                Alt::Globe { center: LatLon::new(22., 75.), radius_px: 170. },
+            ] {
+                let grid = PixelGrid::compute_alt(alt, [width, height]);
+                assert_eq!(grid.coords.len(), width * height);
+                for i in [0, width - 1, width * height / 2, width * height - 1] {
+                    let [lat, lon] = grid.coords[i];
+                    let ((x, y), _) = alt.forward(LatLon::new(lat as f64, lon as f64));
+                    assert!((x + (width / 2) as f64 - (i % width) as f64).abs() < 0.001);
+                    assert!((y + (height / 2) as f64 - (i / width) as f64).abs() < 0.001);
+                }
+            }
+        }
     }
 
     #[test]

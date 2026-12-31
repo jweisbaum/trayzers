@@ -9,6 +9,9 @@ mod engine;
 mod failure;
 mod metrics;
 mod outputs;
+mod setup;
+pub(super) use setup::{Draft, FULL_MAP_RADIUS_DEG};
+pub(crate) use setup::{Panel, Submission, Context as SetupContext};
 pub(crate) mod paths;
 pub(crate) mod slices;
 pub use outputs::Output;
@@ -37,13 +40,15 @@ enum Sweep {
     Custom,
 }
 
+const HF_BANDS_MHZ: [f64; 10] = [1.9, 3.7, 5.35, 7.1, 10.125, 14.1, 18.1, 21.2, 24.94, 28.5];
+
 fn same_hz(a: f64, b: f64) -> bool {
     (a * 1e6).round() == (b * 1e6).round()
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct Settings {
-    options: Options,
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Settings {
+    pub(super) options: Options,
     #[serde(with = "super::transfer::SavedGeometry")]
     geometry: Geometry,
     #[serde(with = "super::transfer::SavedRoute")]
@@ -52,9 +57,13 @@ struct Settings {
     launch_bearings: usize,
     adaptive_launches: bool,
     refine: bool,
+    #[serde(default)]
     auto_grid: bool,
+    #[serde(default)]
     columns: usize,
+    #[serde(default)]
     ranges: usize,
+    #[serde(default)]
     spacing_deg: usize,
     reverse_w: f64,
     sweep: Sweep,
@@ -68,8 +77,6 @@ impl Default for Settings {
                 max_hops: 6,
                 min_deg: 1.,
                 max_deg: 90.,
-                step_deg: 1.,
-                search_step_deg: 4.,
                 max_seeds: 24,
                 miss_km: 2.,
                 ..Options::default()
@@ -77,14 +84,14 @@ impl Default for Settings {
             geometry: Geometry::Volume,
             off_gc: OffGreatCircle {
                 policy: PathPolicy::Automatic,
-                az_step_deg: 10.,
+                az_step_deg: super::DEFAULT_ANGLE_STEP_DEG,
                 initial_span_deg: 10.,
                 max_span_deg: 40.,
                 max_extra: 32,
                 ..Default::default()
             },
             long_path: false,
-            launch_bearings: 180,
+            launch_bearings: super::DEFAULT_BEARINGS,
             adaptive_launches: false,
             refine: false,
             auto_grid: true,
@@ -100,8 +107,11 @@ impl Default for Settings {
 
 impl Settings {
     fn sampling(&self, grid: &Grid) -> hf_raytracers::Adaptive {
+        self.sampling_for(grid.bearings * grid.elevations.len())
+    }
+
+    fn sampling_for(&self, base: usize) -> hf_raytracers::Adaptive {
         let mut sampling = hf_raytracers::Adaptive::default();
-        let base = grid.bearings * grid.elevations.len();
         sampling.max_extra = if self.adaptive_launches {
             sampling
                 .max_extra
@@ -115,7 +125,7 @@ impl Settings {
         sampling
     }
 
-    fn grid(&self, radius_deg: f64) -> Result<Grid, String> {
+    fn elevations(&self) -> Result<Vec<f64>, String> {
         let o = &self.options;
         if self.geometry == Geometry::Sweep && self.off_gc.policy == PathPolicy::OffGreatCircleOnly
         {
@@ -147,6 +157,31 @@ impl Settings {
             elevations.push(o.max_deg);
             elevations
         };
+        Ok(elevations)
+    }
+
+    fn work(&self, o: &Options) -> Option<super::estimate::Work> {
+        let launches = self.launch_bearings * self.elevations().ok()?.len();
+        Some(super::estimate::Work::new(
+            o,
+            self.frequencies().ok()?.len(),
+            launches,
+            Some(self.sampling_for(launches).max_extra),
+            self.refine,
+            self.spacing_deg,
+        ))
+    }
+
+    fn size_for_launches(&mut self) {
+        self.auto_grid = true;
+        self.columns = self.launch_bearings;
+        if let Ok(elevations) = self.elevations() {
+            self.ranges = elevations.len();
+        }
+    }
+
+    fn grid(&self, radius_deg: f64) -> Result<Grid, String> {
+        let elevations = self.elevations()?;
         // Each grid point is the centre of a geographic cell. Path length
         // (long/short) never changes which side of the map owns that cell.
         let grid = Grid {
@@ -157,7 +192,7 @@ impl Settings {
             radius_km: radius_deg.to_radians() * EARTH_RADIUS_KM,
         };
         if self.columns < 4 || self.ranges == 0 || grid.radius_km < 1. || radius_deg > 180. {
-            return Err("Choose a map radius of at least 1 km and a valid grid.".into());
+            return Err("Choose a radius of at least 1 km and a valid grid.".into());
         }
         Ok(grid)
     }
@@ -177,6 +212,9 @@ impl Settings {
     fn sweep_label(&self) -> String {
         use crate::layers::fmt_deg;
         let r = &self.options.ranges;
+        if let super::FrequencyPlan::List(list) = &self.options.plan {
+            return crate::i18n::msg("{0} frequencies", &[&list.len()]);
+        }
         match self.sweep {
             Sweep::Off => "Single frequency".into(),
             Sweep::HfBands => "HF bands · 160–10 m".into(),
@@ -192,7 +230,7 @@ impl Settings {
     // In a custom sweep an extra fixed carrier must not extend the MUF,
     // split a window or influence failure rates outside the requested samples.
     fn is_sample(&self, mhz: f64) -> bool {
-        self.sweep != Sweep::Custom
+        self.options.plan.multiple() || self.sweep != Sweep::Custom
             || self
                 .options
                 .ranges
@@ -210,7 +248,8 @@ impl Settings {
         }
         let mut freqs = match self.sweep {
             Sweep::Off => Vec::new(),
-            Sweep::HfBands => vec![1.9, 3.7, 5.35, 7.1, 10.125, 14.1, 18.1, 21.2, 24.94, 28.5],
+            Sweep::HfBands => HF_BANDS_MHZ.to_vec(),
+            Sweep::Custom if o.plan.multiple() => o.plan.samples(o)?,
             Sweep::Custom => o.ranges.sweep()?.collect(),
         };
         if !self.best_frequency() {
@@ -263,6 +302,8 @@ enum Metric {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Raster {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carrier_hz: Option<u32>,
     metric: Metric,
     #[serde(deserialize_with = "benchmark::values")]
     values: Vec<f32>,
@@ -272,20 +313,47 @@ struct Raster {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Maps {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    elapsed: Option<std::time::Duration>,
     #[serde(skip)]
     paths: Vec<paths::Archive>,
     #[serde(skip)]
     id: u64,
+    // Map time belongs to the run, even when there are no raster entries.
+    #[serde(skip)]
+    valid: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    method_ids: Vec<super::transfer::methods::Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_samples: Option<Arc<Vec<Vec<Option<super::transfer::Samples>>>>>,
     #[serde(with = "super::transfer::center")]
     center: LatLon,
     radius_deg: f64,
+    #[serde(serialize_with = "serialize_map_settings")]
     settings: Settings,
     caption: String,
-    #[serde(with = "super::transfer::methods")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "super::transfer::methods")]
     methods: Vec<(Method, Vec<Raster>)>,
     warnings: Vec<String>,
 }
 
+// Only the small settings object is adapted. Keep large raster grids and
+// binary trajectories streaming directly through the transfer writer.
+fn serialize_map_settings<S: serde::Serializer>(s: &Settings, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    if s.columns != 0 {
+        return s.serialize(serializer);
+    }
+    let mut settings = serde_json::to_value(s).map_err(serde::ser::Error::custom)?;
+    if let Some(obj) = settings.as_object_mut() {
+        for key in ["columns", "ranges", "spacing_deg", "auto_grid"] {
+            obj.remove(key);
+        }
+    }
+    settings.serialize(serializer)
+}
+
+#[derive(Clone)]
 pub struct Request {
     pub input: Input,
     settings: Settings,
@@ -294,7 +362,7 @@ pub struct Request {
     replace: Option<u64>,
 }
 
-/// Shared station A inputs for map editor runs and library benchmarks.
+/// Shared station A inputs for map editor runs and benchmarks.
 pub(crate) fn station_antennas(
     center: LatLon,
     selected: Option<&crate::locations::Placement>,
@@ -318,6 +386,7 @@ pub(crate) fn station_antennas(
     patterns
 }
 
+#[derive(Clone)]
 pub struct Resources {
     pub drivers: Drivers,
     pub env: Env,
@@ -331,6 +400,8 @@ pub struct Resources {
 #[derive(Default)]
 struct Progress {
     profile: Profile,
+    index: usize,
+    jobs: usize,
     done: usize,
     total: usize,
     task: String,
@@ -341,7 +412,7 @@ struct Job {
     ctl: Control,
     started: Instant,
     progress: Arc<Mutex<Progress>>,
-    worker: std::thread::JoinHandle<Result<Maps, String>>,
+    worker: std::thread::JoinHandle<Vec<Result<Maps, String>>>,
 }
 
 #[derive(Default)]
@@ -375,14 +446,22 @@ impl State {
     }
 
     pub fn start(&mut self, request: Request, resources: Resources) {
+        self.start_paths(request, resources, false);
+    }
+
+    pub fn start_paths(&mut self, request: Request, resources: Resources, both: bool) {
         if self.job.is_some() {
             return;
         }
         let valid = resources.drivers.time;
         let id = request.replace.unwrap_or(self.next_id + 1);
+        let jobs = request.settings.options.jobs();
+        let ids = super::run_ids(id, self.next_id, jobs.len(), both);
+        let last_id = self.next_id.max(*ids.last().unwrap());
         let ctl = Control::default();
         let progress = Arc::new(Mutex::new(Progress {
             profile: self.profile.for_run(),
+            jobs: ids.len(),
             ..Default::default()
         }));
         let control = ctl.clone();
@@ -391,18 +470,47 @@ impl State {
         let s = &request.settings;
         let geometry = if s.geometry == Geometry::Volume { "3D" } else { "2.5D" };
         let frequency = if s.scanned() { s.sweep_label() } else { format!("{} MHz", s.options.mhz) };
-        let label = s.options.job_label(&request.input, frequency);
-        let activity = crate::job_log::Job::start(format!("{geometry} raytrace #{id} · map · {label}"));
+        let priority = crate::priority::trace();
         match std::thread::Builder::new()
             .name("raytrace-map".into())
             .spawn(move || {
-                let result = request.compute(id, resources, &control, &status);
-                activity.complete(&result, control.cancelled());
-                result
+                let _priority = priority;
+                let mut results = Vec::new();
+                let mut ids = ids.into_iter();
+                let mut shared = super::medium::SharedField::default();
+                for long in [request.settings.long_path, true].into_iter().take(if both { 2 } else { 1 }) {
+                    let arc = if long { "long" } else { "short" };
+                    for o in &jobs {
+                        if control.cancelled() { return results; }
+                        let id = ids.next().unwrap();
+                        let label = o.job_label(&request.input, frequency.clone());
+                        let activity = crate::job_log::Job::start(format!(
+                            "{geometry} raytrace #{id} · 360° · {arc} path · {label}"
+                        ));
+                        status.lock().unwrap().index = results.len();
+                        let mut task = request.clone();
+                        task.settings.options = o.clone();
+                        task.settings.long_path = long;
+                        let work = task.settings.work(o);
+                        let started = Instant::now();
+                        let mut result = task.compute_shared(id, resources.clone(), &control, &status, &mut shared);
+                        let elapsed = started.elapsed();
+                        if let Ok(run) = &mut result {
+                            run.elapsed = Some(elapsed);
+                        }
+                        let cancelled = control.cancelled();
+                        activity.complete(&result, cancelled);
+                        if result.is_ok() && !cancelled {
+                            if let Some(work) = work { work.record(elapsed, shared.preparation); }
+                        }
+                        results.push(result.map_err(|e| super::job_error(e, o, arc, both, jobs.len())));
+                    }
+                }
+                results
             })
         {
             Ok(worker) => {
-                self.next_id = self.next_id.max(id);
+                self.next_id = last_id;
                 self.job = Some(Job {
                     valid,
                     ctl,
@@ -427,14 +535,20 @@ impl State {
         let result = job
             .worker
             .join()
-            .unwrap_or_else(|_| Err("Map generation stopped unexpectedly.".into()));
+            .unwrap_or_else(|_| vec![Err("Raytrace stopped unexpectedly.".into())]);
         if job.ctl.cancelled() {
             return;
         }
-        match result {
-            Ok(maps) => self.install(maps, job.valid),
-            Err(e) => self.error = Some(e),
+        for run in result.into_iter().rev() {
+            match run {
+                Ok(maps) => self.install(maps, job.valid),
+                Err(e) => super::append_error(&mut self.error, e),
+            }
         }
+    }
+
+    pub(crate) fn settings(&self, run: u64) -> &Options {
+        &self.runs.iter().find(|r| r.id == run).expect("catalogue run").settings.options
     }
 
     fn selected(&self) -> Option<(&Maps, &Raster)> {
@@ -492,8 +606,8 @@ impl State {
         center: LatLon,
         tx_is_a: bool,
     ) {
-        if let (Some(display), Some((_, raster))) = (&self.texture, self.visible(center, tx_is_a)) {
-            display.legend(painter, area, style, raster);
+        if let (Some(display), Some((run, raster))) = (&self.texture, self.visible(center, tx_is_a)) {
+            display.legend(painter, area, style, raster, &run.settings.options.name);
         }
     }
 
@@ -517,7 +631,11 @@ impl State {
                 super::ui::short_name(*method),
                 maps.caption
             ));
-            for other in rasters.iter().filter(|r| {
+            if let Some(hz) = raster.carrier_hz {
+                ui.small(format!("{} MHz", f64::from(hz)/1e6));
+            }
+            let related = || rasters.iter().filter(|r| r.carrier_hz == raster.carrier_hz);
+            for other in related().filter(|r| {
                 r.metric != raster.metric
                     && ((raster.metric == Metric::ArcPreference
                         && r.metric == Metric::LongAdvantage)
@@ -542,9 +660,7 @@ impl State {
             }
             if raster.metric == Metric::ArcPreference && raster.values[idx].is_finite() {
                 let has = |metric| {
-                    rasters
-                        .iter()
-                        .any(|r| r.metric == metric && r.values[idx].is_finite())
+                    related().any(|r| r.metric == metric && r.values[idx].is_finite())
                 };
                 if !has(Metric::LongAdvantage) {
                     let long = maps.settings.long_path == has(Metric::Frequency);
@@ -555,7 +671,7 @@ impl State {
                     });
                 }
             }
-            if let Some(reason) = rasters.iter().find_map(|r| failure::Reason::at(r, idx)) {
+            if let Some(reason) = related().find_map(|r| failure::Reason::at(r, idx)) {
                 ui.add(egui::Label::new(tr(reason.hint())).wrap());
             }
         });

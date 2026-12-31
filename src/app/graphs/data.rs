@@ -238,6 +238,7 @@ pub fn ray_schema(
     let mut oblique = false;
     for (mode, metrics_for_leg, has_peak) in samples {
         let ray = Ray {
+            ionosphere: None,
             points: vec![],
             mode,
             label: String::new(),
@@ -295,7 +296,7 @@ pub fn catalogue(app: &TrayzersApp, previous: &[Offer]) -> Vec<Offer> {
         let when = l.utc.map(stamp).unwrap_or_default();
         let key = format!(
             "trace/{}/{route}/{mhz}/{:?}/{}",
-            l.id.method_name(),
+            l.id.method_name(app.raytraces.settings(l.id)),
             l.utc,
             l.details
         );
@@ -450,6 +451,7 @@ pub fn catalogue(app: &TrayzersApp, previous: &[Offer]) -> Vec<Offer> {
     out
 }
 
+#[derive(Clone)]
 pub enum Work {
     Geographic(Meta, crate::raytraces::map::paths::MapPaths),
     Ready(Arc<Sample>),
@@ -494,7 +496,7 @@ impl Offer {
                     from_b: l.from_b,
                     time: l.utc,
                     mhz,
-                    solver: id.method_name(),
+                    solver: id.method_name(app.raytraces.settings(*id)),
                     rays: l
                         .rays
                         .iter()

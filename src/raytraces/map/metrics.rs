@@ -192,6 +192,7 @@ fn arc_margin(
 }
 
 pub(super) struct Accum {
+    pub carriers: Vec<Raster>,
     pixels: Vec<Pixel>,
     ground: Vec<f32>,
     sky: Vec<f32>,
@@ -209,6 +210,7 @@ pub(super) struct Accum {
 impl Accum {
     pub fn new(n: usize) -> Self {
         Self {
+            carriers: Vec::new(),
             pixels: (0..n).map(|_| Pixel::default()).collect(),
             ground: vec![0.; n],
             sky: vec![0.; n],
@@ -231,8 +233,10 @@ impl Accum {
         frame: Frame,
         noises: &[f64],
         home_noise: f64,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Self>, String> {
         let mhz = radio.mhz();
+        // Reuse this pass's scored cells before reducing them into the sweep.
+        let mut carrier = cfg.options.plan.multiple().then(|| Self::new(self.pixels.len()));
         self.incomplete |= frame.incomplete;
         self.extra_launches += frame.extra_launches;
         self.gpu_fan += frame.gpu_fan;
@@ -254,6 +258,18 @@ impl Accum {
             |i, cell, scores| {
                 let p = &mut self.pixels[i];
                 let reading = scores.primary;
+                if let Some(one) = &mut carrier {
+                    one.ground[i] = frame.ground[i];
+                    one.sky[i] = frame.sky[i];
+                    let pixel = &mut one.pixels[i];
+                    pixel.mhz = reading.map(|_| mhz);
+                    pixel.arc_margin = arc_margin(&cell, cfg.long_path, &service, mhz, noises[i]);
+                    pixel.reverse = scores.reverse;
+                    pixel.mprob = scores.multipath;
+                    pixel.reading = reading;
+                    pixel.miss = reading.is_none().then(|| cell.no_path_reason());
+                    pixel.cell = cell.clone();
+                }
                 if sample {
                     p.sample(mhz, reading, cell.blocked, in_band, goal);
                 }
@@ -292,7 +308,7 @@ impl Accum {
                 p.cell = cell;
             },
         )?;
-        Ok(())
+        Ok(carrier)
     }
 
     pub fn finish(self, cfg: &Settings, terrain: bool, names: &[String]) -> Vec<Raster> {
@@ -309,6 +325,7 @@ impl Accum {
                 .map(|p| f(p).map_or(f32::NAN, |value| value as f32))
                 .collect();
             Raster {
+                carrier_hz: None,
                 metric,
                 values,
                 note: note.into(),
@@ -333,6 +350,7 @@ impl Accum {
                 })
                 .collect();
             Raster {
+                carrier_hz: None,
                 metric,
                 values,
                 note: note.into(),
@@ -424,6 +442,7 @@ impl Accum {
                 "the operating frequency"
             };
             layers.push(Raster {
+                carrier_hz: None,
                 metric,
                 values: counts
                     .into_iter()
@@ -516,6 +535,7 @@ impl Accum {
         ));
         if cfg.geometry == Geometry::Volume && cfg.off_gc.policy == PathPolicy::Automatic {
             layers.push(Raster {
+                carrier_hz: None,
                 metric: Route,
                 values: self.pixels.iter().map(|p| match p.cell.best.as_ref().map(|path| path.class) {
                     Some(PathClass::GreatCircle) => 0.,
@@ -567,6 +587,7 @@ impl Accum {
                 }));
             }
         }
+        layers.extend(self.carriers);
         layers
     }
 }

@@ -15,8 +15,10 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 pub mod density;
 mod orbit;
+mod rays;
 mod surface;
 pub use orbit::half_width as cross_track_extent;
+pub(crate) type RayCaches = std::collections::HashMap<crate::raytraces::LayerId, rays::RayCache>;
 pub use surface::Surface;
 
 /// Number of samples along the path.
@@ -27,7 +29,7 @@ pub fn coincident(a: LatLon, b: LatLon) -> bool {
     angular_distance(a, b) * EARTH_RADIUS_KM < 1e-6
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeightRange {
     Auto,
     Km2,
@@ -202,7 +204,7 @@ fn fof2_height_curve(
             .collect(),
         unit: "MHz",
         stroke: Stroke::new(2.0, Color32::WHITE),
-        label: label.to_owned(),
+        label: Some(label.to_owned()),
         dashed: false,
     }
 }
@@ -237,7 +239,8 @@ pub struct Curve {
     pub values: Vec<f32>,
     pub unit: &'static str,
     pub stroke: Stroke,
-    pub label: String,
+    /// Unlabelled curves draw only their stroke, without a caption or hover text.
+    pub label: Option<String>,
     pub dashed: bool,
 }
 
@@ -461,7 +464,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
                 values: chi.iter().map(|&v| v as f32).collect(),
                 unit: "° solar zenith",
                 stroke: Stroke::new(1.2, Color32::WHITE),
-                label: format!("{name} (bright = sunlit)"),
+                label: Some(format!("{name} (bright = sunlit)")),
                 dashed: false,
             });
         }
@@ -745,7 +748,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
                     .collect(),
                 unit: "MHz",
                 stroke: Stroke::new(3.0, Color32::WHITE),
-                label: "fH at 100 km (0.7 blue to 1.8 MHz red)".into(),
+                label: Some("fH at 100 km (0.7 blue to 1.8 MHz red)".into()),
                 dashed: false,
             });
         }
@@ -809,7 +812,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
             _ => "MHz",
         },
         stroke: Stroke::new(width, Color32::WHITE),
-        label: label.to_owned(),
+        label: Some(label.to_owned()),
         dashed: false,
     };
     let fixed = |km: f64| move |_: &LatLon| Some(km);
@@ -1001,9 +1004,8 @@ pub fn build(inp: &SliceInputs) -> SliceData {
 
     // ---- Terrain rays
     if let Some(t) = terrain_here {
-        let i = TerrainResult::az_index(inp.az_deg);
         let h_a = t.height_agl_m / 1000.0;
-        let ray = |angle_deg: f64, color: Color32, label: String, dashed: bool| {
+        let ray = |angle_deg: f64, color: Color32, label: Option<String>, dashed: bool| {
             let tan = angle_deg.to_radians().tan();
             let pts: Vec<(f64, Option<f64>)> = sample_km
                 .iter()
@@ -1024,15 +1026,11 @@ pub fn build(inp: &SliceInputs) -> SliceData {
                 dashed,
             }
         };
-        let horizon = t.horizon_angle_deg[i] as f64;
         if inp.terrain_a {
             curves.push(ray(
-                horizon,
+                t.horizon_angle_deg[TerrainResult::az_index(inp.az_deg)] as f64,
                 Color32::from_rgb(255, 180, 60),
-                format!(
-                    "A: terrain horizon {horizon:+.2}° at {:.1} km (lowest take-off / receive angle)",
-                    t.horizon_dist_km[i]
-                ),
+                None,
                 false,
             ));
         }
@@ -1040,7 +1038,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
             curves.push(ray(
                 inp.takeoff_min_deg as f64,
                 Color32::from_rgb(40, 210, 90),
-                format!("take-off {:.1}°", inp.takeoff_min_deg),
+                Some(format!("take-off {:.1}°", inp.takeoff_min_deg)),
                 true,
             ));
         }
@@ -1068,10 +1066,7 @@ pub fn build(inp: &SliceInputs) -> SliceData {
             values: Vec::new(),
             unit: "",
             stroke: Stroke::new(1.2, Color32::from_rgb(120, 200, 255)),
-            label: format!(
-                "B: terrain horizon {angle:+.2}° at {:.1} km (lowest take-off / receive angle)",
-                tb.horizon_dist_km[j]
-            ),
+            label: None,
             dashed: false,
         });
     }
@@ -1139,10 +1134,10 @@ fn hop_path(
             1.0,
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha),
         ),
-        label: format!(
+        label: Some(format!(
             "{hops} hop{} via {layer_km:.0} km, take-off {takeoff:.1}°",
             if hops > 1 { "s" } else { "" }
-        ),
+        )),
         dashed: alpha < 100,
     }
 }
@@ -1442,6 +1437,18 @@ impl TracePoint {
     }
 }
 
+fn clipped(p: RayPoint, other: RayPoint, top: f64) -> RayPoint {
+    if p.height_km <= top {
+        return p;
+    }
+    let t = (top - p.height_km) / (other.height_km - p.height_km);
+    RayPoint {
+        distance_km: p.distance_km + t * (other.distance_km - p.distance_km),
+        height_km: top,
+        cross_km: p.cross_km + t * (other.cross_km - p.cross_km),
+    }
+}
+
 /// Distances have already been clipped to the section. Interpolate crossings
 /// of the height limit so a fixed range shows both sides of a high arc, with
 /// no horizontal line connecting them. Cull offscreen segments before dashing.
@@ -1454,14 +1461,11 @@ fn ray_runs(
     let rect = view.rect.expand(4.);
     let top = view.h_max_km;
     let project = |p: RayPoint, other: RayPoint| {
-        let t = if p.height_km > top {
-            (top - p.height_km) / (other.height_km - p.height_km)
-        } else {
-            0.
-        };
-        let distance_km = p.distance_km + t * (other.distance_km - p.distance_km);
-        let height_km = p.height_km.min(top);
-        let cross_km = p.cross_km + t * (other.cross_km - p.cross_km);
+        let RayPoint {
+            distance_km,
+            height_km,
+            cross_km,
+        } = clipped(p, other, top);
         // Offsets in the tooltip are TX-relative. World coordinates are
         // always relative to A → B, including when B transmitted.
         let z = if from_b { -cross_km } else { cross_km };
@@ -1503,21 +1507,18 @@ fn ray_runs(
     flush(&mut run);
 }
 
-fn draw_trace_layer(
+fn draw_trace_layer<'a>(
     painter: &Painter,
     view: &SliceView,
     (name, layer_color, from_b): (&str, Color32, bool),
-    rays: &[crate::raytraces::Ray],
+    rays: impl IntoIterator<Item = &'a crate::raytraces::Ray>,
     scale: &RayScale,
     hover: &mut Hover,
     show_tracks: bool,
 ) -> Option<(f32, TracePoint)> {
     let shadow = Stroke::new(3.0, Color32::from_black_alpha(125));
     let mut lines = Vec::new();
-    // A whole fan shares the launch point. Report only the closest path per
-    // layer so the tooltip stays useful there and at ground reflections.
-    let mut nearest = 5.;
-    let mut hit = None;
+    let mut pick = TracePicker::new();
     for ray in rays {
         let color = scale.color(layer_color, &ray.metrics);
         let stroke = Stroke::new(1.5, color);
@@ -1525,15 +1526,7 @@ fn draw_trace_layer(
             view.ground_track(painter, &ray.points, from_b, color);
         }
         ray_runs(view, &ray.points, from_b, |run| {
-            if let Some(pos) = hover.pos {
-                for w in run.windows(2) {
-                    if let Some(t) = hover.segment(w[0].pos, w[1].pos, nearest) {
-                        let p = w[0].lerp(w[1], t);
-                        nearest = pos.distance(p.pos);
-                        hit = Some((p, ray, color));
-                    }
-                }
-            }
+            pick.check(hover, ray, &run);
             let run: Vec<_> = run.into_iter().map(|p| p.pos).collect();
             if ray.mode == hf_raytracers::Mode::X {
                 Shape::dashed_line_many(&run, stroke, 8., 4., &mut lines);
@@ -1545,7 +1538,53 @@ fn draw_trace_layer(
         });
     }
     painter.extend(lines);
-    if let Some((p, ray, color)) = hit {
+    pick.paint(
+        painter,
+        view,
+        (name, layer_color, from_b),
+        scale,
+        hover,
+        show_tracks,
+    )
+}
+
+// A whole fan shares the launch point. Report only the closest path per
+// layer so the tooltip stays useful there and at ground reflections.
+struct TracePicker<'a> {
+    nearest: f32,
+    hit: Option<(TracePoint, &'a crate::raytraces::Ray)>,
+}
+
+impl<'a> TracePicker<'a> {
+    fn new() -> Self {
+        Self {
+            nearest: 5.,
+            hit: None,
+        }
+    }
+
+    fn check(&mut self, hover: &Hover, ray: &'a crate::raytraces::Ray, run: &[TracePoint]) {
+        let Some(pos) = hover.pos else { return };
+        for pair in run.windows(2) {
+            if let Some(t) = hover.segment(pair[0].pos, pair[1].pos, self.nearest) {
+                let p = pair[0].lerp(pair[1], t);
+                self.nearest = pos.distance(p.pos);
+                self.hit = Some((p, ray));
+            }
+        }
+    }
+
+    fn paint(
+        self,
+        painter: &Painter,
+        view: &SliceView,
+        (name, layer_color, from_b): (&str, Color32, bool),
+        scale: &RayScale,
+        hover: &mut Hover,
+        show_tracks: bool,
+    ) -> Option<(f32, TracePoint)> {
+        let (p, ray) = self.hit?;
+        let color = scale.color(layer_color, &ray.metrics);
         if view.camera.is_some() {
             if !show_tracks {
                 view.ground_track(painter, &ray.points, from_b, color);
@@ -1577,16 +1616,15 @@ fn draw_trace_layer(
         hover
             .details
             .push(format!("{name}{local} · {}{extra}", ray.label));
-        return Some((nearest, p));
+        Some((self.nearest, p))
     }
-    None
 }
 
 fn trace_legend(
     painter: &Painter,
     rect: Rect,
     traces: &[&crate::raytraces::Layer],
-    scale: &RayScale,
+    scales: &[RayScale],
     labels: &mut Labeler,
     font: &FontId,
 ) {
@@ -1594,10 +1632,10 @@ fn trace_legend(
         return;
     }
     // Use the top margin and leave room for the close button on the right.
-    let mut pos = rect.left_top() + Vec2::new(10., 4.);
+    let mut pos = rect.left_top() + Vec2::new(40., 4.);
     let area = Rect::from_min_max(pos, rect.right_bottom() - Vec2::new(32., 0.));
-    pos.x += scale.legend(painter, area, font);
-    for (i, layer) in traces.iter().enumerate() {
+    for (i, (layer, scale)) in traces.iter().zip(scales).enumerate() {
+        pos.x += scale.legend(painter, Rect::from_min_max(pos, area.max), font);
         if pos.x + 28. > area.right() {
             break;
         }
@@ -1726,7 +1764,7 @@ fn draw_profile(
 
     // Curves.
     for c in &data.curves {
-        if let Some(pos) = hover.pos {
+        if let (Some(pos), Some(label)) = (hover.pos, &c.label) {
             // Choose the closest segment, even on a steep terrain ray.
             let mut nearest = 5.0 + 0.5 * c.stroke.width;
             let mut hit = None;
@@ -1756,9 +1794,7 @@ fn draw_profile(
                         }
                     })
                     .unwrap_or_default();
-                hover
-                    .details
-                    .push(format!("{}{value} · {h:.1} km", c.label));
+                hover.details.push(format!("{label}{value} · {h:.1} km"));
             }
         }
         let mut run: Vec<Pos2> = Vec::new();
@@ -1797,13 +1833,14 @@ fn draw_profile(
             }
         }
         flush(&mut run, &mut run_cols);
+        let Some(label) = &c.label else { continue };
         if let Some((d, Some(h))) = c.pts.iter().find(|(_, h)| h.is_some()) {
             let p = view.to_screen(*d + data.max_km * 0.02, *h);
             labels.place(
                 painter,
                 p + Vec2::new(4.0, -2.0),
                 Align2::LEFT_BOTTOM,
-                &c.label,
+                label,
                 small,
                 c.stroke.color.gamma_multiply(1.6).to_opaque(),
             );
@@ -1883,7 +1920,7 @@ fn draw_axes_and_markers(
             p - up * 8.0 + Vec2::new(0.0, 2.0),
             Align2::CENTER_TOP,
             format!("{}", d.round() as i64),
-            FontId::proportional(10.0),
+            FontId::proportional(crate::MIN_FONT_PT),
             Color32::from_gray(190),
         );
         d += d_step;
@@ -1905,7 +1942,7 @@ fn draw_axes_and_markers(
             p + Vec2::new(-9.0, 0.0),
             Align2::RIGHT_CENTER,
             txt,
-            FontId::proportional(10.0),
+            FontId::proportional(crate::MIN_FONT_PT),
             Color32::from_gray(190),
         );
         h += h_step;
@@ -1941,7 +1978,7 @@ impl MapIndicator {
         shapes: impl IntoIterator<Item = Shape>,
     ) {
         let pointer = pointer.filter(|&p| {
-            self.slice.is_some() && map.square().contains(p) && map.unproject(p).is_some()
+            self.slice.is_some() && map.bounds().contains(p) && map.unproject(p).is_some()
         });
         let hover = Hover::new(pointer);
         let mut nearest = f32::INFINITY;
@@ -2023,6 +2060,7 @@ pub fn draw(
     density: Option<&density::Layer>,
     surface: Option<&Surface>,
     transform: SliceTransform,
+    ray_cache: Option<&RayCaches>,
 ) -> Option<f64> {
     if !data.max_km.is_finite() || data.max_km <= 0.0 {
         return None;
@@ -2101,29 +2139,27 @@ pub fn draw(
         );
     }
 
-    let scale = color_by.scale(
-        traces
-            .iter()
-            .flat_map(|l| l.rays.iter().map(|r| &r.metrics)),
-    );
-    // Keep dense fans legible. Their ground tracks appear on hover.
-    let show_tracks =
-        view.camera.is_some() && traces.iter().map(|l| l.rays.len()).sum::<usize>() <= 8;
+    let cache_for = |l: &crate::raytraces::Layer| ray_cache.and_then(|cs| cs.get(&l.id));
+    let default_filter = rays::RayFilter::default();
+    let filter_for = |l: &crate::raytraces::Layer| cache_for(l).map_or(&default_filter, |c| &c.filter);
+    let scales: Vec<_> = traces.iter().map(|l| {
+        let by = cache_for(l).map_or(color_by, |c| c.color_by);
+        by.scale(filter_for(l).rays(l, view.max_km).map(|r| &r.metrics))
+    }).collect();
+    let show_tracks = view.camera.is_some() && traces.iter()
+        .flat_map(|l| filter_for(l).rays(l, view.max_km)).take(9).count() <= 8;
     let plane_details = hover.details.len();
-    let picked = traces
-        .iter()
-        .filter_map(|layer| {
+    let picked = traces.iter().zip(&scales).filter_map(|(layer, scale)| {
+        let one = std::slice::from_ref(layer);
+        if let Some(batch) = cache_for(layer).and_then(|c| c.draw(painter, &view, one, scale)) {
+            batch.pick(painter, &view, one, scale, hover)
+        } else {
             draw_trace_layer(
-                painter,
-                &view,
-                (&layer.name, layer.color, layer.from_b),
-                &layer.rays,
-                &scale,
-                hover,
-                show_tracks,
+                painter, &view, (&layer.name, layer.color, layer.from_b),
+                filter_for(layer).rays(layer, view.max_km), scale, hover, show_tracks,
             )
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }).min_by(|a, b| a.0.total_cmp(&b.0));
 
     if profile {
         draw_axes_and_markers(painter, &view, data, small, &mut labels, hover);
@@ -2169,7 +2205,7 @@ pub fn draw(
         painter,
         legend_area,
         traces,
-        &scale,
+        &scales,
         &mut labels,
         &style.label_font,
     );
@@ -2195,6 +2231,7 @@ mod tests {
             proj: AzEq::new(center),
             max_c: std::f64::consts::PI,
             top_az_deg: 0.,
+            viewport: None,
             rim_label_offset: 0.,
             alt: None,
         };
@@ -2230,6 +2267,7 @@ mod tests {
                         None,
                         None,
                         SliceTransform::default(),
+                        None,
                     );
                     marker.guide(painter, map, Some(pos), shapes.iter().cloned());
                     marker.paint(&data, &style);
@@ -2382,6 +2420,7 @@ mod tests {
     fn rotated_ray_hover_follows_the_visible_segment_without_letter_markers() {
         use crate::raytraces::Ray;
         let rays = [Ray {
+            ionosphere: None,
             label: "path".into(),
             mode: hf_raytracers::Mode::X,
             metrics: Default::default(),
@@ -2445,6 +2484,7 @@ mod tests {
         use hf_raytracers::Mode;
 
         let rays = [("X", Mode::X, 202.), ("O", Mode::O, 200.)].map(|(label, mode, h)| Ray {
+            ionosphere: None,
             label: label.to_owned(),
             mode,
             metrics: RayMetrics {

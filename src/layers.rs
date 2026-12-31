@@ -12,14 +12,15 @@ pub struct MapView {
     pub radius_px: f32,
     /// Angular radius of the disc, radians.
     pub max_c: f64,
+    /// The full viewport for rectangular maps. Discs use their bounding box.
+    pub viewport: Option<egui::Rect>,
     /// Distance outside the rim at which azimuth labels sit.
     pub rim_label_offset: f32,
     /// True azimuth drawn at the top of the disc, degrees (0 is north up).
     pub top_az_deg: f64,
     /// Set for the second map of the split view: a Mercator map or a globe
     /// instead of the azimuthal disc. `proj` then still holds station A,
-    /// `center_px` is the middle of the square the map fills and `radius_px`
-    /// half its side.
+    /// `center_px` is the viewport centre and `radius_px` half its longest side.
     pub alt: Option<Alt>,
 }
 
@@ -31,7 +32,7 @@ pub const MERCATOR_MAX_LAT: f64 = 85.051_128_78;
 pub enum Alt {
     /// Web-Mercator. `lon0` (degrees) and `y0` (Mercator ordinate, radians:
     /// ±π at the top and bottom of the world) sit at the middle of the
-    /// square; the world is `world_px` wide.
+    /// viewport; the world is `world_px` wide.
     Mercator { lon0: f64, y0: f64, world_px: f64 },
     /// Orthographic globe with `center` facing the viewer, north up.
     Globe { center: LatLon, radius_px: f64 },
@@ -53,7 +54,7 @@ impl Alt {
         }
     }
 
-    /// Offset from the middle of the square (x right, y down) and a
+    /// Offset from the middle of the viewport (x right, y down) and a
     /// visibility measure: the angular distance from the globe's centre
     /// (visible up to π/2), zero on the Mercator map.
     pub fn forward(self, p: LatLon) -> ((f64, f64), f64) {
@@ -77,7 +78,7 @@ impl Alt {
         }
     }
 
-    /// The place at an offset from the middle of the square.
+    /// The place at an offset from the middle of the viewport.
     pub fn inverse(self, dx: f64, dy: f64) -> Option<LatLon> {
         match self {
             Alt::Mercator { lon0, y0, world_px } => {
@@ -105,6 +106,13 @@ impl Alt {
             }
         }
     }
+}
+
+/// Uniformly downsample both axes when the longer edge hits the texture limit.
+pub(crate) fn texture_size(rect: egui::Rect, dpi: f32, limit: usize) -> [usize; 2] {
+    let size = rect.size();
+    let scale = dpi.min(limit as f32 / size.max_elem());
+    [size.x, size.y].map(|n| ((n * scale).round() as usize).clamp(1, limit))
 }
 
 impl MapView {
@@ -136,9 +144,14 @@ impl MapView {
         }
     }
 
-    /// The square the second map fills.
-    pub fn square(&self) -> egui::Rect {
-        egui::Rect::from_center_size(self.center_px, Vec2::splat(self.radius_px * 2.0))
+    pub fn bounds(&self) -> egui::Rect {
+        self.viewport.unwrap_or_else(|| {
+            egui::Rect::from_center_size(self.center_px, Vec2::splat(self.radius_px * 2.0))
+        })
+    }
+
+    pub fn texture_size(&self, dpi: f32, limit: usize) -> [usize; 2] {
+        texture_size(self.bounds(), dpi, limit)
     }
 
     /// Screen position and angular distance from the centre. The position is
@@ -279,8 +292,8 @@ impl Default for Style {
             hop_f: Color32::from_rgba_unmultiplied(255, 140, 255, 30),
             long_path: Color32::from_rgba_unmultiplied(255, 210, 160, 220),
             label: Color32::WHITE,
-            label_font: FontId::proportional(12.0),
-            small_font: FontId::proportional(10.5),
+            label_font: FontId::proportional(crate::MIN_FONT_PT),
+            small_font: FontId::proportional(crate::MIN_FONT_PT),
         }
     }
 }
@@ -310,11 +323,59 @@ pub fn label(
 #[derive(Default)]
 pub struct Labeler {
     placed: Vec<egui::Rect>,
+    stations: Vec<egui::Rect>,
 }
 
 impl Labeler {
+    pub fn reserve_stations(&mut self, view: &MapView, a: LatLon, b: Option<LatLon>) {
+        for point in [Some(a), b].into_iter().flatten() {
+            if let Some(at) = view.to_screen(point) {
+                self.stations.push(egui::Rect::from_center_size(at, Vec2::splat(14.)));
+            }
+        }
+    }
+
+
     pub fn overlaps(&self, rect: egui::Rect) -> bool {
-        self.placed.iter().any(|r| r.intersects(rect))
+        self.placed.iter().chain(&self.stations).any(|r| r.intersects(rect))
+    }
+
+    /// Station and path labels are always shown. Try both sides of their
+    /// markers and wrap long names before letting them leave the pane.
+    pub fn near(&mut self, painter: &Painter, at: Pos2, text: &str, font: &FontId, color: Color32) {
+        let bounds = painter.clip_rect().shrink(5.);
+        if bounds.width() < 1. || !bounds.expand(5.).contains(at) { return; }
+        let galley = painter.layout(text.to_owned(), font.clone(), color, bounds.width().min(460.));
+        let size = galley.size();
+        let mut best = None;
+        for offset in [
+            Vec2::new(9., 10.),
+            Vec2::new(9., -size.y - 10.),
+            Vec2::new(-size.x - 9., 10.),
+            Vec2::new(-size.x - 9., -size.y - 10.),
+            Vec2::new(-size.x / 2., size.y + 16.),
+            Vec2::new(-size.x / 2., -2. * size.y - 16.),
+            Vec2::new(-size.x / 2., 2. * size.y + 22.),
+            Vec2::new(-size.x / 2., -3. * size.y - 22.),
+        ] {
+            let point = (at + offset).min(bounds.max - size).max(bounds.min);
+            let rect = egui::Rect::from_min_size(point, size).expand(2.);
+            let overlap: f32 = self.placed.iter().map(|r| r.intersect(rect))
+                .filter(|r| r.is_positive()).map(|r| r.area()).sum();
+            // Station markers and their captions take priority over grid ticks.
+            let collisions = self.stations.iter().filter(|r| r.intersects(rect)).count();
+            let score = (collisions, overlap);
+            if best.is_none_or(|(old, _)| score < old) {
+                best = Some((score, point));
+                if score == (0, 0.) { break; }
+            }
+        }
+        let (_, point) = best.unwrap();
+        self.stations.push(egui::Rect::from_min_size(point, size).expand(2.));
+        for d in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            painter.galley_with_override_text_color(point + d, galley.clone(), Color32::from_black_alpha(180));
+        }
+        painter.galley(point, galley, color);
     }
 
     pub fn place(
@@ -328,7 +389,7 @@ impl Labeler {
     ) -> bool {
         let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
         let rect = anchor.anchor_size(pos, galley.size()).expand(2.0);
-        if self.overlaps(rect) {
+        if !painter.clip_rect().contains_rect(rect) || self.overlaps(rect) {
             return false;
         }
         self.placed.push(rect);
@@ -447,7 +508,7 @@ impl PathBuilder<'_> {
     /// The segment a→b on the Mercator map or the globe.
     fn segment_alt(&mut self, alt: Alt, a: Vtx, b: Vtx) {
         // Nothing of it in the picture.
-        let sq = self.view.square();
+        let sq = self.view.bounds();
         if (a.pos.x < sq.left() && b.pos.x < sq.left())
             || (a.pos.x > sq.right() && b.pos.x > sq.right())
             || (a.pos.y < sq.top() && b.pos.y < sq.top())
@@ -523,7 +584,7 @@ pub fn fill_quad_alt(
         return;
     }
     let mut q = corners.map(|c| c.0);
-    let sq = view.square();
+    let sq = view.bounds();
     let mut shifts = [0.0f32; 3];
     let mut n_shifts = 1;
     if let Some(Alt::Mercator { world_px, .. }) = view.alt {
@@ -2182,6 +2243,7 @@ mod perf_tests {
                 center_px: Pos2::new(1000.0, 1000.0),
                 radius_px: 900.0,
                 max_c: radius_deg.to_radians(),
+                viewport: None,
                 rim_label_offset: 11.0,
                 top_az_deg: 0.0,
                 alt: None,

@@ -7,7 +7,7 @@ use hf_raytracers::{Geo, Medium, Station};
 
 fn check(ctl: &Control) -> Result<(), String> {
     if ctl.cancelled() {
-        Err("Map cancelled.".into())
+        Err("Raytrace cancelled.".into())
     } else {
         Ok(())
     }
@@ -70,12 +70,24 @@ fn stations(
 }
 
 impl Request {
+    #[cfg(test)]
     pub(super) fn compute(
         self,
         id: u64,
         resources: Resources,
         ctl: &Control,
         progress: &Mutex<Progress>,
+    ) -> Result<Maps, String> {
+        self.compute_shared(id, resources, ctl, progress, &mut Default::default())
+    }
+
+    pub(super) fn compute_shared(
+        self,
+        id: u64,
+        resources: Resources,
+        ctl: &Control,
+        progress: &Mutex<Progress>,
+        shared: &mut medium::SharedField,
     ) -> Result<Maps, String> {
         let profile = progress.lock().unwrap().profile.clone();
         let _worker = profile.worker();
@@ -91,13 +103,13 @@ impl Request {
         let mut done = 0;
         let update = |done, task| {
             let mut status = progress.lock().unwrap();
-            status.done = done;
-            status.total = total;
+            status.done = status.index * total + done;
+            status.total = status.jobs.max(1) * total;
             status.task = task;
         };
         update(done, "Preparing geographic electron density…".into());
         let r = &resources;
-        let mut field = medium::prepare_map(
+        let mut field = shared.get(|| medium::prepare_map(
             &self.input,
             &r.drivers,
             &r.env,
@@ -105,7 +117,7 @@ impl Request {
             o.soil,
             settings.spacing_deg,
             ctl,
-        )?;
+        ))?;
         if !o.ensemble {
             field.python = super::super::python::Session::start(
                 o.method,
@@ -271,7 +283,17 @@ impl Request {
                                 cell.antenna = cell.antenna.and_then(|i| indices.get(i).copied());
                             }
                             let radio = Radio::for_run(&field, *mhz, ctl, &profile)?;
-                            accum.add(settings, &radio, frame, noises, *home_noise)?;
+                            if let Some(one) = accum.add(settings, &radio, frame, noises, *home_noise)? {
+                                let mut single = settings.clone();
+                                single.sweep = Sweep::Off;
+                                single.options.mhz = *mhz;
+                                single.options.plan = crate::raytraces::FrequencyPlan::Single;
+                                let mut layers = one.finish(&single, has_terrain, &names);
+                                for raster in &mut layers {
+                                    raster.carrier_hz = Some((*mhz * 1e6).round() as u32);
+                                }
+                                accum.carriers.extend(layers);
+                            }
                         }
                         Err(e) => {
                             accum.failed = Some(e);
@@ -361,7 +383,7 @@ impl Request {
             match settings.off_gc.policy {
                 PathPolicy::GreatCircleOnly => "3D · great-circle",
                 PathPolicy::OffGreatCircleOnly => "3D · non-great-circle",
-                PathPolicy::Automatic => "3D · Either",
+                PathPolicy::Automatic => "3D · Great-Circle or Non-GC",
             }
         } else {
             "2.5D"
@@ -384,6 +406,10 @@ impl Request {
         // Failed ensemble members have no corresponding exported method.
         paths.retain(|a| outputs.iter().any(|(m, _)| *m == a.method));
         Ok(Maps {
+            elapsed: None,
+            valid: None,
+            method_ids: Vec::new(),
+            path_samples: None,
             paths,
             id,
             center: self.center,

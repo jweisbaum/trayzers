@@ -1,6 +1,7 @@
 //! Resolve the same source grids for individual overlays and raster algebra.
 //! One cache serves both map projections. Zoom and pan only reproject the result.
 use super::find::Reveal;
+use crate::units::WithUnit;
 use super::{
     raster_algebra::Operation,
     raster_histogram::HistogramLayer,
@@ -102,7 +103,7 @@ impl Layer {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 enum ContourDensity {
     Sparse,
     #[default]
@@ -136,10 +137,10 @@ impl ContourDensity {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Contour density")).reveal("Contour density");
+        ui.horizontal(|ui| {
+            super::control_label(ui, tr("Contour density")).reveal("Contour density");
             egui::ComboBox::from_id_salt("contour_density")
-                .width(ui.available_size_before_wrap().x.max(130.))
+                .width(ui.available_width()).truncate()
                 .selected_text(self.label())
                 .show_ui(ui, |ui| {
                     for density in [
@@ -162,8 +163,8 @@ impl ContourDensity {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Appearance {
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Appearance {
     contour_density: ContourDensity,
     mode: FieldMode,
     auto_scale: bool,
@@ -180,8 +181,8 @@ impl Appearance {
 
     fn ui(&mut self, ui: &mut egui::Ui, bounds: Option<ValueRange>, unit: Option<&str>) {
         ui.scope(|ui| self.gradient.picker(ui)).response.reveal("Gradient");
-        ui.add(
-            egui::Slider::new(&mut self.transparency, 0..=100).suffix("%").text(tr("Transparency")),
+        crate::units::slider(
+            ui, egui::Slider::new(&mut self.transparency, 0..=100), "%", tr("Transparency"),
         ).reveal("Transparency");
         let Some(unit) = unit else {
             super::find::unavailable(ui, "Threshold", "");
@@ -235,7 +236,8 @@ impl Appearance {
                                 } else {
                                     v.to_string()
                                 }
-                            }),
+                            })
+                            .with_unit(if unit == "unitless" { "" } else { unit }),
                     );
                 };
                 ui.horizontal(|ui| {
@@ -254,7 +256,7 @@ pub(super) struct Cache {
     key: Key,
     pub revision: u64,
     overlays: Vec<Layer>,
-    appearance: HashMap<Choice, Appearance>,
+    pub(super) appearance: HashMap<Choice, Appearance>,
     pub missing: Vec<Raster>,
     pub histogram: HistogramLayer,
     histogram_unit: &'static str,
@@ -313,10 +315,10 @@ impl Cache {
         let style = self.appearance.entry(choice).or_default();
         let before = *style;
         ui.push_id(("field", choice), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Display")).reveal("Display");
+            ui.horizontal(|ui| {
+                super::control_label(ui, tr("Display")).reveal("Display");
                 egui::ComboBox::from_id_salt("mode")
-                    .width(ui.available_size_before_wrap().x.max(156.))
+                    .width(ui.available_width()).truncate()
                     .selected_text(tr(style.mode.label()))
                     .show_ui(ui, |ui| {
                         for mode in [Value, Contours, Vector, Magnitude, Vertical] {
@@ -340,12 +342,13 @@ impl Cache {
                 *index = (*index).min(categories.len() - 1);
                 egui::ComboBox::from_id_salt("category")
                     .width(ui.available_width())
+                    .truncate()
                     .selected_text(&categories[*index])
                     .show_ui(ui, |ui| {
                         for (i, name) in categories.iter().enumerate() {
                             ui.selectable_value(index, i, name);
                         }
-                    });
+                    }).response.on_hover_text(&categories[*index]);
             } else {
                 style.category = None;
             }
@@ -496,6 +499,20 @@ impl Cache {
             && self.key.sources.iter().map(|s| s.0).eq(inputs.iter().copied())
     }
 
+    pub(super) fn visible_sources(&self) -> Vec<Raster> {
+        if let Some(op) = self.key.operation {
+            let style = self.appearance(Choice::Algebra(op));
+            if style.transparency == 100 || (self.overlays.is_empty() && self.histogram.data.is_none()) {
+                return Vec::new();
+            }
+            return self.key.sources.iter().map(|s| s.0).collect();
+        }
+        self.overlays.iter().filter_map(|layer| match layer.choice {
+            Choice::Layer(r) if self.appearance(layer.choice).transparency < 100 => r,
+            _ => None,
+        }).collect()
+    }
+
     fn visible(&self, slot: usize) -> impl DoubleEndedIterator<Item = (&Layer, Overlay<'_>)> {
         self.overlays.iter().filter_map(move |layer| {
             let style = self.appearance(layer.choice);
@@ -527,7 +544,7 @@ impl Cache {
         egui::Tooltip::for_widget(response).at_pointer().show(|ui| {
             for (layer, value) in samples {
                 let mode = self.mode(layer.choice);
-                ui.small(layer.readout.title());
+                ui.add(egui::Label::new(egui::RichText::new(layer.readout.title()).small()).truncate());
                 if mode != FieldMode::Value {
                     ui.small(tr(mode.label()));
                 }
@@ -943,7 +960,7 @@ mod tests {
         );
         cache.appearance.insert(choice, Appearance { auto_scale: true, ..Default::default() });
         let view = |lat| PixelGrid {
-            size: 2,
+            size: [2; 2],
             max_c: 1.,
             coords: vec![[lat, 0.], [lat, 180.], [lat, 90.], [f32::NAN; 2]],
         };
@@ -998,6 +1015,7 @@ mod tests {
         frame(&mut cache, click(item, true));
         frame(&mut cache, click(item, false));
         assert!(cache.revision > revision);
+        assert_eq!(cache.visible_sources(), [Raster::Fof2]);
         assert_eq!(cache.overlays()[0].gradient, Gradient::Viridis);
         assert_eq!(cache.gradient(Choice::Layer(Some(Raster::Tec))), Gradient::Native);
         // Let egui retire the popup covering the mock map before moving onto it.
@@ -1010,6 +1028,7 @@ mod tests {
         assert!(moved.contains_key("6 MHz"));
         assert!(!moved.contains_key("8 MHz"));
         cache.appearance.get_mut(&layer).unwrap().transparency = 100;
+        assert!(cache.visible_sources().is_empty());
         assert!(!frame(&mut cache, vec![]).contains_key("6 MHz"));
     }
 
@@ -1160,6 +1179,7 @@ mod tests {
         assert_eq!(cache.histogram.inputs[1].values(), &[10.; 4]);
         cache.replace(key(), vec![x.clone(), None], &Default::default());
         assert_eq!(cache.missing, [Raster::WamipeFof2]);
+        assert!(cache.visible_sources().is_empty());
         assert!(cache.histogram.inputs.is_empty());
         cache.replace(
             Key { sources: vec![(Raster::Fof2, 10)], ..Default::default() },
@@ -1184,11 +1204,12 @@ mod tests {
         assert_eq!(cache.overlays.len(), 1);
         assert_eq!(cache.overlays[0].readout.unit, "MHz");
         assert!(cache.matches(Operation::Difference, &[Raster::Fof2, Raster::WamipeFof2]));
+        assert_eq!(cache.visible_sources(), [Raster::Fof2,Raster::WamipeFof2]);
         assert!(!cache.matches(Operation::Difference, &[Raster::WamipeFof2, Raster::Fof2]));
         let scale = cache.scale().unwrap();
         assert_eq!((scale.low, scale.high), (-2., 2.));
         let grid = PixelGrid {
-            size: 2,
+            size: [2; 2],
             max_c: 1.,
             coords: vec![[-45., 0.], [-45., 180.], [45., 0.], [45., 180.]],
         };
@@ -1226,6 +1247,7 @@ mod tests {
         }
         assert_eq!(faded[8..], plain[8..]);
         cache.appearance.get_mut(&choice).unwrap().transparency = 100;
+        assert!(cache.visible_sources().is_empty());
         assert_eq!(render(&cache), plain);
         cache.appearance.remove(&choice);
         cache.replace(key(), vec![x, None], &Default::default());

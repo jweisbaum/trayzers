@@ -4,7 +4,7 @@ use egui::{Color32, Mesh, Painter, Rect, Ui};
 
 macro_rules! gradients {
     ($($name:ident: [$($color:literal),+]),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         pub enum Gradient {
             #[default]
             Native,
@@ -123,10 +123,10 @@ impl Gradient {
     }
 
     pub fn picker(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Gradient"));
+        ui.horizontal(|ui| {
+            crate::app::control_label(ui, tr("Gradient"));
             let menu = egui::ComboBox::from_id_salt("gradient")
-                .width(ui.available_size_before_wrap().x.max(150.))
+                .width(ui.available_width()).truncate()
                 .height(310.);
             let menu = if *self == Self::Native {
                 menu.selected_text(self.name())
@@ -138,7 +138,7 @@ impl Gradient {
                 for &g in Self::PRESETS {
                     ui.selectable_value(self, g, (g.preview(), g.name()));
                 }
-            });
+            }).response.on_hover_text(self.name());
         });
     }
 }

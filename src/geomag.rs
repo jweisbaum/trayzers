@@ -31,7 +31,7 @@ const SWPC: &str = "https://services.swpc.noaa.gov";
 const GEOSPACE_LIST: &str = "/products/animations/geospace/global.json";
 
 /// The magnetic raster layers.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MagLayer {
     GeospaceDb,
     Efield1d,

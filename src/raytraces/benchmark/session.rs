@@ -1,13 +1,13 @@
-use crate::i18n::tr;
 use super::super::{Editor, Endpoint, ReceiverNoise, State};
 use super::history::{duration, phase_time};
 use super::*;
+use crate::i18n::tr;
 use crate::terrain::TerrainResult;
 use serde_json::json;
 use std::time::Instant;
 
 struct Inputs {
-    config: IonoConfig,
+    input: Input,
     drivers: Drivers,
     env: Env,
     ground: Ground,
@@ -25,6 +25,7 @@ enum Panel {
 
 struct Active {
     panel: Panel,
+    draft: Option<map::Draft>,
     profile: Profile,
     step: Step,
     seen: bool,
@@ -34,7 +35,7 @@ struct Active {
 pub(super) struct Session {
     backend: hf_raytracers::Backend,
     pub record: Record,
-    start: Instant,
+    start: Option<Instant>,
     inputs: Inputs,
     tasks: Vec<Task>,
     current: Option<Active>,
@@ -46,19 +47,39 @@ impl Session {
         locations: &LocationStore,
         configs: &[IonoConfig],
         antennas: &AntennaStore,
-        drivers: impl FnOnce(&IonoConfig, DateTime<Utc>) -> Drivers,
+        wam: Option<&Arc<Density>>,
+        drivers: impl FnOnce(&Input, DateTime<Utc>) -> Drivers,
         environment: impl FnOnce(&Drivers) -> Env,
         ground: Ground,
         voa: Arc<crate::voacap::Voacap>,
     ) -> Result<Self, String> {
-        let start = Instant::now();
         let started = Utc::now();
         let Selection {
             config,
             sites,
             time,
-        } = plan.resolve(locations, configs)?;
-        let drivers = config.ray_drivers(drivers(config, time));
+        } = plan.resolve_with(locations, configs, wam)?;
+        let (input, model, source) = match config {
+            Some(c) => (
+                Input::Config(c.clone()),
+                c.to_json(),
+                crate::ionomodel::config_label(c),
+            ),
+            None => {
+                let density = wam.ok_or("WAM-IPE density is unavailable.")?;
+                (
+                    Input::WamIpe(density.clone()),
+                    json!({"model": "WAM-IPE", "valid": density.valid.to_rfc3339()}),
+                    format!("WAM-IPE · {}", density.label),
+                )
+            }
+        };
+        let drivers = drivers(&input, time);
+        let map_only = plan.trace.as_ref().is_some_and(map::Draft::map);
+        let use_terrain = plan
+            .trace
+            .as_ref()
+            .map_or(plan.terrain, |t| t.settings.options.terrain);
         let coords = sites.map(|l| l.center);
         let section = plan.section(coords, Kind::Single);
         let placements = [0, 1].map(|i| {
@@ -75,7 +96,7 @@ impl Session {
         let heights =
             [0, 1].map(|i| placements[i].map_or(sites[i].antenna_height_m, |p| p.height_agl_m));
         let terrain = [0, 1].map(|i| {
-            if !plan.terrain {
+            if !use_terrain || (map_only && i == 1) {
                 return None;
             }
             let t = locations.load_terrain(locations.find_id(&sites[i].id)?)?;
@@ -110,22 +131,29 @@ impl Session {
         let policy = crate::compute::current();
         let backend = policy.rays();
         let inputs = json!({
-            "stations":station_data,"model":config.to_json(),
+            "stations":&station_data[..if map_only {1} else {2}],"model":model,
             "utc":time.to_rfc3339(),"r12":drivers.r12,"ig12":drivers.ig12,"kp":drivers.kp,
             "f107":drivers.f107,"f107_27":drivers.f107_27,"dsti":drivers.dsti,"f107_81":drivers.f107_81,"f107_365":drivers.f107_365,"ap_3h":drivers.ap_3h,
             "compute_backend":policy.label(),"backend":format!("{backend:?}"),"threads":rayon::current_num_threads(),
-            "map":"3D · Short path · Average land / sea",
         });
         let tasks = plan.tasks();
         let record = Record {
             plan,
             started: utc(started),
             epoch: utc(time),
-            path: format!(
-                "{} to {} · {:.0} km",
-                sites[0].name, sites[1].name, section.max_km
-            ),
-            source: crate::ionomodel::config_label(config),
+            path: if map_only {
+                format!(
+                    "{} · {}",
+                    sites[0].name,
+                    tr(crate::raytraces::FULL_AZIMUTH_LABEL)
+                )
+            } else {
+                format!(
+                    "{} to {} · {:.0} km",
+                    sites[0].name, sites[1].name, section.max_km
+                )
+            },
+            source,
             inputs,
             elapsed: 0.,
             cancelled: false,
@@ -134,11 +162,11 @@ impl Session {
         Ok(Self {
             backend,
             record,
-            start,
+            start: None,
             tasks,
             current: None,
             inputs: Inputs {
-                config: config.clone(),
+                input,
                 env: environment(&drivers),
                 drivers,
                 ground,
@@ -156,13 +184,10 @@ impl Session {
         let total = self.tasks.len();
         let plan = &self.record.plan;
         let task = self.tasks[index];
-        let active = self
-            .current
-            .get_or_insert_with(|| Active::new(plan, task, self.backend));
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(&plan.name);
-            ui.separator();
-            ui.strong(duration(ms(self.start)));
+        if self.start.is_none() && crate::priority::background_idle() {
+            self.start = Some(Instant::now());
+        }
+        crate::app::action_row(ui, |ui| {
             if ui
                 .add_enabled(
                     !self.record.cancelled,
@@ -171,9 +196,29 @@ impl Session {
                 .clicked()
             {
                 self.record.cancelled = true;
-                active.cancel();
+                if let Some(active) = self.current.as_ref() {
+                    active.cancel();
+                }
             }
+            ui.strong(duration(self.start.map_or(0., ms)));
+            ui.separator();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&plan.name).heading()).truncate());
+            });
         });
+        if self.record.cancelled && self.current.is_none() {
+            return true;
+        }
+        let Some(start) = self.start else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr("Pausing background jobs…"));
+            });
+            return false;
+        };
+        let active = self
+            .current
+            .get_or_insert_with(|| Active::new(plan, task, self.backend));
         ui.label(format!(
             "{}   ·   {}   ·   {}",
             self.record.path, self.record.source, self.record.epoch
@@ -215,18 +260,20 @@ impl Session {
             active.live_ui(ui, plan, task);
         }
         ui.separator();
-        // Only the toolbar above accepts input. Render a normal editor frame
-        // before requesting its Run action, then leave polling to that panel.
+        // The task owns its arc, including when Both was selected.
+        let mut section = plan.section(self.inputs.coords, Kind::Single);
+        if task.kind.mode().is_some() && task.long {
+            section = section.opposite();
+        }
+        let radius = if plan.trace.is_some() {
+            map::FULL_MAP_RADIUS_DEG
+        } else {
+            plan.tests.map(task.kind == Kind::Sweep).radius
+        };
         let done = ui
             .push_id(("benchmark_job", index), |ui| {
                 ui.disable();
-                active.frame(
-                    ui,
-                    &self.inputs,
-                    plan.section(self.inputs.coords, task.kind),
-                    plan.tests.map(task.kind == Kind::Sweep).radius,
-                    self.record.cancelled,
-                )
+                active.frame(ui, &self.inputs, section, radius, self.record.cancelled)
             })
             .inner;
         if done {
@@ -234,7 +281,7 @@ impl Session {
             if active.launched.is_some() {
                 self.record.steps.push(active.step);
             }
-            self.record.elapsed = ms(self.start);
+            self.record.elapsed = ms(start);
             ui.ctx().request_repaint();
             return self.record.cancelled || self.record.steps.len() == total;
         }
@@ -254,24 +301,34 @@ impl Active {
         let profile = Profile::benchmark(backend);
         let method = task.method;
         let kind = task.kind;
-        let frequencies = plan
-            .tests
-            .frequencies(kind)
-            .map_or(1, |r| r.sweep().map_or(0, |s| s.count()));
+        let draft = plan.trace.as_ref().map(|d| d.for_job(method, task.long));
+        let frequencies = if let Some(d) = &draft {
+            let o = &d.settings.options;
+            o.plan.samples(o).map_or(0, |v| v.len())
+        } else {
+            plan.tests
+                .frequencies(kind)
+                .map_or(1, |r| r.sweep().map_or(0, |s| s.count()))
+        };
         let panel = if let Some(mode) = kind.mode() {
             let mut state = State::default();
-            state.editor = Some(Editor {
-                options: plan.options(method, mode),
-                ..Default::default()
-            });
+            if draft.is_none() {
+                state.editor = Some(Editor {
+                    options: plan.options(method, mode),
+                    ..Default::default()
+                });
+            }
             state.profile = profile.clone();
             Panel::Slice(state)
+        } else if draft.is_some() {
+            Panel::Map(map::State::profiled(profile.clone()))
         } else {
             Panel::Map(plan.map_panel(method, kind == Kind::Sweep, profile.clone()))
         };
         let step = Step {
             kind: Some(kind),
-            test: kind.label().into(),
+            long: draft.as_ref().map(|_| task.long),
+            test: task.label(plan),
             method: if matches!(method, Method::External(..)) {
                 super::super::ui::method_name(method)
             } else {
@@ -282,6 +339,7 @@ impl Active {
         };
         Self {
             panel,
+            draft,
             profile,
             step,
             seen: false,
@@ -325,26 +383,45 @@ impl Active {
             self.step.cancelled = true;
             self.step.result = "Cancelled".into();
         } else if self.launched.is_none() || running {
-            let submit = self.seen && self.launched.is_none();
+            // Submit the exact menu settings. A disabled controls pass would
+            // re-edit them after narrowing an ensemble to one solver.
+            if running && self.draft.is_some() {
+                return false;
+            }
+            let submit = (self.draft.is_some() || self.seen) && self.launched.is_none();
             if submit {
                 self.launched = Some(Instant::now());
             }
-            let configs = std::slice::from_ref(&data.config);
+            let (configs, wam) = match &data.input {
+                Input::Config(c) => (std::slice::from_ref(c), None),
+                Input::WamIpe(d) => (&[][..], Some(d)),
+            };
+            let context = map::SetupContext {
+                section,
+                configs,
+                wam,
+                target: section.max_km > 0.0001,
+                tx_is_a: true,
+                terrain: data.terrain[0].is_some(),
+            };
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.set_max_width(400.);
+                let request = self.draft.as_ref().and_then(|draft| draft.submit(&context));
                 match &mut self.panel {
                     Panel::Map(state) => {
-                        if submit {
-                            state.submit();
-                        }
-                        if let Some(request) = state.ui(
-                            ui,
-                            section.center,
-                            radius,
-                            configs,
-                            None,
-                            data.terrain[0].is_some(),
-                        ) {
+                        let request = if self.draft.is_some() {
+                            if let Some(map::Submission::Map(request, false)) = request {
+                                Some(request)
+                            } else {
+                                None
+                            }
+                        } else {
+                            if submit {
+                                state.submit();
+                            }
+                            state.ui(ui, section.center, radius, configs, None, context.terrain)
+                        };
+                        if let Some(request) = request {
                             state.start(
                                 request,
                                 map::Resources {
@@ -359,10 +436,17 @@ impl Active {
                         }
                     }
                     Panel::Slice(state) => {
-                        state.queued_submit = submit;
-                        if let Some(request) =
+                        let request = if self.draft.is_some() {
+                            if let Some(map::Submission::Directed(request, false)) = request {
+                                Some(request)
+                            } else {
+                                None
+                            }
+                        } else {
+                            state.queued_submit = submit;
                             state.editor_ui(ui, section, true, true, configs, None)
-                        {
+                        };
+                        if let Some(request) = request {
                             let sites = request.sites(
                                 [data.terrain[0].as_deref(), data.terrain[1].as_deref()],
                                 data.endpoints.clone(),
@@ -410,48 +494,8 @@ impl Active {
     }
 
     fn live_ui(&self, ui: &mut Ui, plan: &Plan, task: Task) {
-        let (name, launch) = if let Some(mode) = task.kind.mode() {
-            let slice = plan.tests.slice(mode);
-            (
-                format!(
-                    "{} · {} path · {} km tolerance",
-                    plan.options(task.method, mode).route_summary(),
-                    if slice.long { "Long" } else { "Short" },
-                    slice.miss_km
-                ),
-                &slice.launch,
-            )
-        } else {
-            let map = plan.tests.map(task.kind == Kind::Sweep);
-            (
-                format!(
-                    "3D · {} · {} km threshold · Short path · Average land / sea",
-                    map.route.label(),
-                    map.threshold_km
-                ),
-                &map.launch,
-            )
-        };
-        let range = plan.tests.frequencies(task.kind);
-        let power = if task.kind == Kind::Ranges {
-            plan.tests.ranges.max_w
-        } else {
-            launch.watts
-        };
-        let carrier = range.map_or_else(
-            || format!("{} MHz", launch.mhz),
-            |r| {
-                format!(
-                    "{}–{} MHz · {} frequencies",
-                    r.start_mhz, r.stop_mhz, self.step.frequencies
-                )
-            },
-        );
         ui.separator();
-        ui.label(format!(
-            "{name}   ·   {carrier}   ·   {power} W   ·   {} hops",
-            launch.hops
-        ));
+        ui.label(plan.summary(task.kind));
         let time = self.profile.timing();
         ui.horizontal_wrapped(|ui| {
             for (name, value) in [
@@ -482,6 +526,7 @@ impl Active {
                     center_px: area.center(),
                     radius_px: area.width().min(area.height()) * 0.46,
                     max_c: radius.to_radians(),
+                    viewport: None,
                     rim_label_offset: 0.,
                     top_az_deg: 0.,
                     alt: None,
@@ -506,6 +551,7 @@ impl Active {
                     None,
                     None,
                     Default::default(),
+                    None,
                 );
             }
         }
@@ -519,15 +565,30 @@ fn slice_result(state: &State, step: &mut Step) {
         step.details = state
             .error
             .clone()
-            .unwrap_or_else(|| "Slice editor could not submit these inputs.".into());
+            .unwrap_or_else(|| "Raytrace editor could not submit these inputs.".into());
         return;
     };
-    let points: usize = layer.rays.iter().map(|r| r.points.len()).sum();
-    step.result = format!("{} rays · {:.1} km peak", layer.rays.len(), layer.peak_km);
-    step.details = format!(
-        "{} · {points} plotted points\n{}",
-        step.result, layer.details
-    );
+    let run = &state.runs[0];
+    if run.layers.len() > 1 {
+        let rays: usize = run.layers.iter().map(|l| l.rays.len()).sum();
+        step.result = format!("{rays} rays · {} frequencies", run.layers.len());
+        step.details = run
+            .layers
+            .iter()
+            .map(|l| format!("{} · {} rays", l.name, l.rays.len()))
+            .collect::<Vec<_>>()
+            .join("\n");
+    } else {
+        let points: usize = layer.rays.iter().map(|r| r.points.len()).sum();
+        step.result = format!("{} rays · {:.1} km peak", layer.rays.len(), layer.peak_km);
+        step.details = format!(
+            "{} · {points} plotted points\n{}",
+            step.result, layer.details
+        );
+    }
+    for (_, reason) in &run.failures {
+        step.details.push_str(&format!("\n{reason}"));
+    }
     if let Some(report) = &layer.report {
         let valid = report.samples.iter().filter(|s| s.link.is_ok()).count();
         step.details.push_str(&format!(

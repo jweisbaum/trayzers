@@ -8,7 +8,7 @@ use crate::{
 use egui::{Color32, Painter, Stroke};
 use rayon::prelude::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FieldMode {
     #[default]
     Value,
@@ -167,7 +167,7 @@ impl Vectors {
     }
 
     pub fn draw(&self, painter: &Painter, view: &MapView, overlay: &Overlay, scale: ValueRange) {
-        let clip = view.square().intersect(painter.clip_rect());
+        let clip = view.bounds().intersect(painter.clip_rect());
         let step = 31.;
         let count = (view.radius_px / step).ceil() as i32;
         let delta = (0.25 / view.px_per_degree()).to_radians();
@@ -241,7 +241,7 @@ pub(super) fn contours(pixels: &PixelGrid, overlay: &Overlay, out: &mut [u8]) {
     }
     // Exclude the scale endpoints, which are extrema rather than crossings.
     let intervals = usize::from(overlay.contour_levels) + 1;
-    let side = pixels.size;
+    let [width, height] = pixels.size;
     let z: Vec<_> = pixels
         .coords
         .par_iter()
@@ -255,10 +255,10 @@ pub(super) fn contours(pixels: &PixelGrid, overlay: &Overlay, out: &mut [u8]) {
         })
         .collect();
     let mut lines = vec![[0u8; 2]; z.len()];
-    for y in 0..side - 1 {
-        for x in 0..side - 1 {
-            let k = y * side + x;
-            let cell = [z[k], z[k + 1], z[k + side + 1], z[k + side]];
+    for y in 0..height - 1 {
+        for x in 0..width - 1 {
+            let k = y * width + x;
+            let cell = [z[k], z[k + 1], z[k + width + 1], z[k + width]];
             if cell.iter().any(|v| !v.is_finite()) {
                 continue;
             }
@@ -269,9 +269,9 @@ pub(super) fn contours(pixels: &PixelGrid, overlay: &Overlay, out: &mut [u8]) {
                 let mut segment = |a: egui::Vec2, b: egui::Vec2| {
                     let ab = b - a;
                     let length = ab.length_sq().max(1e-12);
-                    for j in y.saturating_sub(1)..=(y + 2).min(side - 1) {
-                        for i in x.saturating_sub(1)..=(x + 2).min(side - 1) {
-                            let at = j * side + i;
+                    for j in y.saturating_sub(1)..=(y + 2).min(height - 1) {
+                        for i in x.saturating_sub(1)..=(x + 2).min(width - 1) {
+                            let at = j * width + i;
                             if !z[at].is_finite() {
                                 continue;
                             }
@@ -403,6 +403,7 @@ mod tests {
                 center_px: egui::pos2(110., 110.),
                 radius_px: 100.,
                 max_c: std::f64::consts::PI,
+                viewport: None,
                 rim_label_offset: 0.,
                 top_az_deg: 90.,
                 alt,
@@ -447,7 +448,7 @@ mod tests {
         let grid = regular(vec![0., 3., 7., 50.]);
         let mut layer = overlay(&grid);
         let pixels = PixelGrid {
-            size: 2,
+            size: [2; 2],
             max_c: 1.,
             coords: vec![[0., 0.], [0., 90.], [0., 180.], [f32::NAN; 2]],
         };
@@ -472,7 +473,7 @@ mod tests {
         // Leave enough space between the highest-density lines to count them.
         let size = 781;
         let pixels = PixelGrid {
-            size,
+            size: [size; 2],
             max_c: 1.,
             coords: (0..size * size)
                 .map(|i| [0., (i % size) as f32 * 90. / (size - 1) as f32])
@@ -501,7 +502,7 @@ mod tests {
         layer.scale = Some(ValueRange { low: 0., high: 12. });
         layer.threshold = Some(ValueRange { low: 0., high: 7. });
         let pixels = PixelGrid {
-            size: 121,
+            size: [121; 2],
             max_c: 1.,
             coords: (0..121 * 121).map(|i| [0., (i % 121) as f32 * 0.75]).collect(),
         };
