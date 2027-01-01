@@ -47,8 +47,30 @@ impl TimePanel {
         }
     }
 
+    fn has_clock(&self, has_b: bool) -> bool {
+        self.show_utc
+            || self.columns[0].flags.contains(&true)
+            || (has_b && self.columns[1].flags.contains(&true))
+    }
+
+    pub(super) fn visible(&self, has_b: bool) -> bool {
+        self.enabled && self.has_clock(has_b)
+    }
+
+    pub(super) fn set_visible(&mut self, visible: bool, has_b: bool) {
+        self.enabled = visible;
+        // An empty panel takes up no space. Give an explicit Show command
+        // something to display without replacing either station's clocks.
+        if visible && !self.has_clock(has_b) {
+            self.show_utc = true;
+        }
+    }
+
     pub(super) fn switches(&mut self, ui: &mut Ui, has_b: bool) {
-        find::check(ui, &mut self.enabled, "Show time panel");
+        let mut visible = self.visible(has_b);
+        if find::check(ui, &mut visible, "Show time panel").changed() {
+            self.set_visible(visible, has_b);
+        }
         find::check(ui, &mut self.show_utc, "UTC");
         egui::Grid::new("time_switches")
             .num_columns(3)
@@ -82,7 +104,7 @@ impl TimePanel {
         points: [Option<LatLon>; 2],
         frame: &DipoleFrame,
     ) {
-        if !self.enabled { return; }
+        if !self.visible(points[1].is_some()) { return; }
         for (column, point) in self.columns.iter_mut().zip(points) {
             column.update(now, point, frame);
         }
@@ -415,6 +437,24 @@ mod tests {
         assert!(shown.height > 0. && shown.height < 100.);
         assert!(restored.swapped && restored.show_utc);
         assert_eq!(restored.columns[1].rows.len(), Kind::ALL.len());
+    }
+
+    #[test]
+    fn showing_an_empty_panel_uses_utc_and_preserves_station_clocks() {
+        let ctx = Context::default();
+        let mut panel = TimePanel::new(false);
+        panel.columns[0].flags.fill(false);
+        assert!(!panel.visible(false));
+        panel.set_visible(true, false);
+        assert!(panel.show_utc);
+        assert_eq!(draw(&ctx, &mut panel, None, vec![]).labels.len(), 1);
+        assert!(panel.columns[1].flags[Kind::Civil.index()]);
+        panel.set_visible(false, true);
+        assert_eq!(draw(&ctx, &mut panel, Some(B), vec![]).height, 0.);
+        panel.show_utc = false;
+        panel.set_visible(true, true);
+        assert!(!panel.show_utc);
+        assert!(draw(&ctx, &mut panel, Some(B), vec![]).height > 0.);
     }
 
     #[test]

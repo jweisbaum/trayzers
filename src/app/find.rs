@@ -178,6 +178,7 @@ const CONTROLS: &[(&str, &[&str])] = &[
         &[
             "Language",
             "Station A at startup",
+            "Shortcuts",
             "Compute Backend",
             "Download cache",
             "Cache size limit",
@@ -237,6 +238,7 @@ fn controls() -> Vec<Item<Target>> {
                 name,
                 match name {
                     "Station A at startup" => "default station saved location launch",
+                    "Shortcuts" => "keyboard shortcuts hotkeys key bindings",
                     "Station A" => "centre center transmitter",
                     "Station B" => "far end receiver",
                     "Compute Backend" => "gpu cpu",

@@ -59,7 +59,7 @@ impl TrayzersApp {
             }
         };
         let mut rasters = Vec::new();
-        if matches!(self.expanded, None | Some(Expanded::Map(_))) {
+        if matches!(self.expanded, None | Some(Expanded::Map(_))) || self.view_windows.has_map() {
             rasters = self.map_rasters.visible_sources();
             if !self.map_rasters.ray_field() {
                 if let Some(k) = self.ray_maps.visible_output(self.center, self.tx_is_a) {
@@ -91,9 +91,8 @@ impl TrayzersApp {
                 }
             }
         }
-        if self.slice_open
-            && self.slice_target.is_some()
-            && matches!(self.expanded, None | Some(Expanded::Slice))
+        if self.pane_enabled(Expanded::Slice)
+            && (matches!(self.expanded, None | Some(Expanded::Slice)) || self.view_windows.contains(Expanded::Slice))
         {
             let (az_deg, max_km) = self.slice_path();
             let section = Section {

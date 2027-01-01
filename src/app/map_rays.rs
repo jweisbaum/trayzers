@@ -498,6 +498,22 @@ impl Overlay {
         self.invalidate();
     }
 
+    pub(super) fn toggle_rays(&mut self) {
+        let show = !self.active.iter().any(|a| a.style.rays);
+        for layer in &mut self.active {
+            layer.style.rays = show;
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn toggle_returns(&mut self) {
+        let show = !self.active.iter().any(|a| a.style.landings);
+        for layer in &mut self.active {
+            layer.style.landings = show;
+        }
+        self.invalidate();
+    }
+
     fn add(&mut self, key: Key) {
         const PALETTE: [Color32; 6] = [
             Color32::from_rgb(255, 204, 74),

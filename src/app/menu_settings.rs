@@ -73,6 +73,7 @@ impl TrayzersApp {
             ($($field:ident),*) => { $(menu[stringify!($field)] = json!(self.$field);)* };
         }
         save!(
+            shortcuts,
             panel_open,
             right_panel_open,
             layers,
@@ -110,9 +111,9 @@ impl TrayzersApp {
         menu
     }
 
-    pub(super) fn save_menu(&mut self, exiting: bool) {
+    pub(super) fn save_menu(&mut self, force: bool) {
         if self.screenshot.is_some()
-            || (!exiting
+            || (!force
                 && self
                     .menu_save
                     .checked
@@ -123,8 +124,12 @@ impl TrayzersApp {
         self.menu_save.checked = Some(Instant::now());
         let menu = self.menu_snapshot();
         if menu != self.menu_save.saved {
+            if force && self.settings_open {
+                self.settings_error = None;
+            }
             match crate::compute::save_setting("menu", menu.clone()) {
                 Ok(()) => self.menu_save.saved = menu,
+                Err(error) if force && self.settings_open => self.settings_error = Some(error),
                 Err(error) => log::warn!("{error}"),
             }
         }
@@ -142,6 +147,7 @@ impl TrayzersApp {
             })* };
         }
         load!(
+            shortcuts,
             ring_color,
             takeoff_min_deg,
             view_order,

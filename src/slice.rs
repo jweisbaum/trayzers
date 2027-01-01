@@ -1965,11 +1965,17 @@ fn draw_axes_and_markers(
 /// frame, once we know whether the pointer hit a visible guide stroke.
 #[derive(Default)]
 pub struct MapIndicator {
+    separate_slice: bool,
     slice: Option<(Painter, SliceView)>,
     hit: Option<LatLon>,
 }
 
 impl MapIndicator {
+    /// A detached slice is drawn after the maps, in its own viewport.
+    pub fn new(separate_slice: bool) -> Self {
+        Self { separate_slice, ..Self::default() }
+    }
+
     pub fn guide(
         &mut self,
         painter: &Painter,
@@ -1978,7 +1984,7 @@ impl MapIndicator {
         shapes: impl IntoIterator<Item = Shape>,
     ) {
         let pointer = pointer.filter(|&p| {
-            self.slice.is_some() && map.bounds().contains(p) && map.unproject(p).is_some()
+            (self.slice.is_some() || self.separate_slice) && map.bounds().contains(p) && map.unproject(p).is_some()
         });
         let hover = Hover::new(pointer);
         let mut nearest = f32::INFINITY;

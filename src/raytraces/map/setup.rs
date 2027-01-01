@@ -39,6 +39,7 @@ pub(crate) struct Panel {
     draft: Option<Draft>,
     submitted: bool,
     previous: Option<Draft>,
+    new_requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -641,6 +642,10 @@ impl Draft {
 }
 
 impl Panel {
+    pub(crate) fn request_new(&mut self) {
+        self.new_requested = true;
+    }
+
     pub(crate) fn preferences(&self) -> serde_json::Value {
         // Store the active editor (if any) and the settings for the next job.
         // Never restore a pending submission, spot link, or replacement ID.
@@ -661,6 +666,10 @@ impl Panel {
         ctx: Context<'_>,
     ) -> Option<Submission> {
         let busy = slices.running() || maps.running();
+        let requested = std::mem::take(&mut self.new_requested);
+        if requested {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         ui.add_enabled_ui(!busy && self.draft.is_none(), |ui| {
             slices.report_ui(ui, ctx.section, ctx.target && !ctx.tx_is_a);
         });
@@ -742,10 +751,11 @@ impl Panel {
                         }
                         self.submitted = request.is_some();
                     }
-                } else if ui.button(tr("New raytrace")).clicked() {
+                } else if requested || ui.button(tr("New raytrace")).clicked() {
                     slices.error = None;
                     maps.error = None;
                     self.draft = Some(self.previous.clone().unwrap_or_else(|| Draft::new(&ctx)));
+                    ui.ctx().request_repaint();
                 }
             });
             if let Some(message) = slices.error.as_ref().or(maps.error.as_ref()) {

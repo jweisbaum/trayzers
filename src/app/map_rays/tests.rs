@@ -5,6 +5,32 @@ use hf_raytracers::Geometry;
 use layer_picker::{input::click, matches};
 
 #[test]
+fn shortcuts_toggle_lines_and_returns_independently_across_enabled_layers() {
+    let maps = map::State::test_geographic_paths();
+    let mut rays = Overlay::default();
+    rays.show_imported(maps.graph_paths().map(|p| p.id()).collect());
+    assert_eq!(rays.active.len(), 2);
+    for layer in &mut rays.active {
+        let tracks = Input::get(layer.key, &Default::default(), &maps).unwrap().tracks().unwrap();
+        layer.load(tracks);
+    }
+    rays.active[0].style.filter.hop_limit = Some(1);
+    rays.active[1].style.ground_by = ColorBy::Hop;
+    rays.preferences.heat = true;
+    rays.toggle_rays();
+    assert_eq!(rays.visible_keys().count(), 0);
+    rays.toggle_returns();
+    assert!(rays.active.iter().all(|a| !a.style.rays && a.style.landings));
+    rays.toggle_rays();
+    assert!(rays.active.iter().all(|a| a.rays_visible() && a.style.landings));
+    rays.toggle_returns();
+    assert!(rays.active.iter().all(|a| a.rays_visible() && !a.style.landings));
+    assert_eq!(rays.active[0].style.filter.hop_limit, Some(1));
+    assert_eq!(rays.active[1].style.ground_by, ColorBy::Hop);
+    assert!(rays.preferences.heat);
+}
+
+#[test]
 fn globe_toggle_tracks_filtered_lines_and_sits_above_the_view_tab() {
     let ctx = Context::default();
     let mut rays = Overlay::default();
@@ -593,7 +619,8 @@ fn ray_fields_compose_and_filters_retain_the_selected_runs() {
 
 #[test]
 fn expand_and_restore_take_precedence_over_a_draggable_map() {
-    use super::super::{expand_pane, Expanded, ViewKind};
+    use super::super::{view_windows::ViewWindows, Expanded, ViewKind};
+    let mut windows = ViewWindows::default();
     let ctx = Context::default();
     let mut selected = None;
     let mut frame = |events| {
@@ -609,7 +636,7 @@ fn expand_and_restore_take_precedence_over_a_draggable_map() {
                     egui::Sense::click_and_drag(),
                 );
                 assert!(!background.clicked());
-                expand_pane(
+                windows.expand_pane(
                     ui,
                     &mut selected,
                     Expanded::Map(ViewKind::Interactive),

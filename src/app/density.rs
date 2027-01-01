@@ -224,7 +224,7 @@ impl TrayzersApp {
                 }
             },
         };
-        if !self.slice_density.enabled || !self.slice_open || self.coincident_stations() {
+        if !self.slice_density.enabled || !self.pane_enabled(super::Expanded::Slice) || self.coincident_stations() {
             self.slice_density.current = None;
             return;
         }

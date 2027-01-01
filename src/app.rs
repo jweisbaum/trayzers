@@ -13,6 +13,8 @@ mod slice_picker;
 mod validity;
 mod time_panel;
 mod menu_settings;
+mod shortcuts;
+mod view_windows;
 mod raster_picker;
 mod raster_algebra;
 mod raster_density;
@@ -669,7 +671,7 @@ struct AdHoc {
 }
 
 /// The views of the main window, which sit side by side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 enum ViewKind {
     Location,
     Azimuth,
@@ -716,16 +718,6 @@ impl ViewKind {
             ViewKind::Azimuth => "Azimuth",
             ViewKind::Interactive => "Interactive",
         }
-    }
-}
-
-/// Key of the terrain downloaded for station `slot` when it is a point
-/// that is not saved.
-fn point_key(slot: usize) -> &'static str {
-    if slot == 0 {
-        "point:a"
-    } else {
-        "point:b"
     }
 }
 
@@ -1035,6 +1027,7 @@ pub struct TrayzersApp {
     panel_open: bool,
     right_panel_open: bool,
     expanded: Option<Expanded>,
+    view_windows: view_windows::ViewWindows,
     layers: Layers,
     raster_picker: raster_picker::Picker,
     algebra: raster_algebra::Algebra,
@@ -1142,6 +1135,7 @@ pub struct TrayzersApp {
     /// Size limit of the download cache, MB.
     cache_limit_mb: f64,
     settings_error: Option<String>,
+    shortcuts: shortcuts::Shortcuts,
     cache_checked: Option<std::time::Instant>,
     /// Station A was set (a saved location, typed coordinates, a right
     /// click or a search), not just left at the map's starting centre.
@@ -1155,6 +1149,8 @@ pub struct TrayzersApp {
     /// terrain, SoilGrids, noise.
     adhoc_want: [[bool; 3]; 2],
     adhoc: [AdHoc; 2],
+    /// Download keys follow the point across a swap, including jobs in flight.
+    adhoc_keys: [&'static str; 2],
     adhoc_soil: crate::soil::SoilFetch,
     adhoc_noise: crate::noise::NoiseFetch,
     /// Elevation downloads for the 3-D views.
@@ -1310,6 +1306,7 @@ impl TrayzersApp {
                 .unwrap_or(MAX_RADIUS_DEG)
                 .clamp(MIN_RADIUS_DEG, MAX_RADIUS_DEG),
             expanded: None,
+            view_windows: Default::default(),
             panel_open: startup.panel_open.unwrap_or(true),
             right_panel_open: startup.panel_open.unwrap_or(true),
             layers: startup.layers.unwrap_or_default(),
@@ -1448,12 +1445,14 @@ impl TrayzersApp {
             cache_limit_mb,
             default_station_a,
             settings_error: None,
+            shortcuts: Default::default(),
             cache_checked: None,
             center_set: startup.center.is_some(),
             unsaved_height_m: startup.terrain_height_m.unwrap_or(10.0),
             station_entry: Default::default(),
             adhoc_want: [[true; 3]; 2],
             adhoc: Default::default(),
+            adhoc_keys: ["point:a", "point:b"],
             adhoc_soil: crate::soil::SoilFetch::default(),
             adhoc_noise: crate::noise::NoiseFetch::default(),
             dem_fetch: crate::dem::DemFetch::default(),
@@ -1926,13 +1925,13 @@ impl TrayzersApp {
                     at: p,
                     ..AdHoc::default()
                 };
-                let key = point_key(slot);
+                let key = self.adhoc_keys[slot];
                 self.terrain_staged.remove(key);
                 self.terrain_points.retain(|(q, _, _)| q != key);
                 self.terrain_failed.remove(&format!("draft:{key}"));
             }
         }
-        let slot_of = |id: &str| (0..2).find(|s| point_key(*s) == id);
+        let slot_of = |id: &str| self.adhoc_keys.iter().position(|&key| key == id);
         for (id, result) in self.adhoc_soil.take_finished() {
             let Some(slot) = slot_of(&id) else { continue };
             match result {
@@ -2013,16 +2012,35 @@ impl TrayzersApp {
         labels.near(painter, pos, &format!("B · {role} · {name}"), &self.style.small_font, color);
     }
 
-    /// Exchange stations A and B. Roles travel with the locations, so the
-    /// transmitter stays the same place.
+    fn station_pair(&self) -> Option<[LatLon; 2]> {
+        Some([self.center_set.then_some(self.center)?, self.slice_target?])
+    }
+
+    /// Swap the actual endpoints. A saved location and its exact antenna
+    /// selection, or the downloads for an unsaved point, follow the site.
     fn swap_stations(&mut self) {
-        let [a, b] = self.stations.clone();
-        let (Some(a), Some(b)) = (a, b) else {
-            return;
-        };
+        let Some([a, b]) = self.station_pair() else { return };
+        self.refresh_b_terrain();
+        self.terrain_base = self.station_b_terrain();
+        self.terrain_result = None;
+        self.slice_b_terrain = None;
+        self.terrain_gen += 1;
+
+        self.stations.swap(0, 1);
+        self.station_query.swap(0, 1);
+        self.adhoc.swap(0, 1);
+        self.adhoc_keys.swap(0, 1);
+        self.adhoc_want.swap(0, 1);
         self.tx_is_a = !self.tx_is_a;
-        self.use_station(0, b.location, b.placement);
-        self.use_station(1, a.location, a.placement);
+        self.center = b;
+        self.slice_target = Some(a);
+        self.slice_az_deg = bearing(b, a);
+        self.locator_input = geo::maidenhead::encode(b, 6);
+        self.location_current = self.station_name(0);
+        self.location_notice = None;
+        self.terrain_height_m = self.station_a_height();
+        self.raytraces.set_link(None);
+        self.refresh_b_terrain();
     }
 
     /// Make an arbitrary point station B without saving it as a location.
@@ -2404,6 +2422,10 @@ impl TrayzersApp {
         }
         ui.separator();
         ui.scope(|ui| crate::compute::controls(ui, &mut self.settings_error)).response.reveal("Compute Backend");
+        ui.separator();
+        if ui.scope(|ui| self.shortcuts.ui(ui)).inner {
+            self.save_menu(true);
+        }
         if let Some(error) = &self.settings_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -2931,7 +2953,7 @@ impl TrayzersApp {
             } else if let Some(p) = self.station_point(slot) {
                 // Set, but not a saved location.
                 ui.small(crate::i18n::msg("{0}  {1}°, {2}°  ·  not saved", &[&geo::maidenhead::encode(p, 6), &layers::fmt_deg(round6(p.lat)), &layers::fmt_deg(round6(p.lon))]));
-                let key = point_key(slot);
+                let key = self.adhoc_keys[slot];
                 let want = &mut self.adhoc_want[slot];
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut want[0], tr("Terrain"))
@@ -3020,9 +3042,10 @@ impl TrayzersApp {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            let both = self.stations[0].is_some() && self.stations[1].is_some();
+            let both = self.station_pair().is_some();
             if ui
                 .add_enabled(both, egui::Button::new(tr("Swap stations"))).reveal("Swap stations")
+                .on_disabled_hover_text(tr("Set both station A and station B to swap them."))
                 .on_hover_text(
                     tr("Exchange A and B: the map recentres on B. Each location keeps its TX/RX role."),
                 )
@@ -3093,7 +3116,7 @@ impl TrayzersApp {
         let Some(p) = self.station_point(slot) else {
             return;
         };
-        let key = point_key(slot);
+        let key = self.adhoc_keys[slot];
         let want = self.adhoc_want[slot];
         self.adhoc[slot].errors.clear();
         if want[0] {
@@ -4237,7 +4260,7 @@ impl TrayzersApp {
             |t: &Arc<TerrainResult>| angular_distance(t.center, p) * EARTH_RADIUS_KM < 0.001;
         let profile = self
             .terrain_staged
-            .get(point_key(1))
+            .get(self.adhoc_keys[1])
             .filter(|t| matches(t))
             .cloned()
             .or_else(|| {
@@ -5515,12 +5538,17 @@ impl TrayzersApp {
             .view_order
             .into_iter()
             .filter(|&kind| self.expanded.is_none_or(|pane| pane == Expanded::Map(kind)))
-            .filter(|k| match k {
-                ViewKind::Azimuth => true,
-                ViewKind::Interactive => self.interactive,
-                ViewKind::Location => self.location_view,
-            })
+            .filter(|&kind| self.docked(Expanded::Map(kind)))
             .collect();
+        if shown.is_empty() {
+            ui.centered_and_justified(|ui| {
+                if ui.button(tr("Return all views to this window")).clicked() {
+                    self.view_windows.restore_all();
+                    ui.ctx().request_repaint();
+                }
+            });
+            return;
+        }
         let column = |kind: ViewKind| {
             let k = shown.iter().position(|v| *v == kind)?;
             let w = full.width() / shown.len() as f32;
@@ -5533,16 +5561,28 @@ impl TrayzersApp {
         for &kind in &shown {
             let col = column(kind).unwrap();
             let readout = map_readout_rect(col, shown.len());
-            ui.scope_builder(egui::UiBuilder::new().id_salt(kind.label()).max_rect(col), |ui| {
-                ui.shrink_clip_rect(col);
-                match kind {
-                    ViewKind::Azimuth => self.azimuth_area(ctx, ui, indicator, col, readout),
-                    ViewKind::Interactive => self.alt_map_area(ctx, ui, col, readout, indicator),
-                    ViewKind::Location => self.location_view_area(ui, col),
-                }
-                expand_pane(ui, &mut self.expanded, Expanded::Map(kind), Some(col.left_top() + Vec2::splat(7.)));
-            });
+            self.map_view(ui, kind, col, readout, indicator);
         }
+    }
+
+    fn map_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: ViewKind,
+        col: Rect,
+        readout: Rect,
+        indicator: &mut slice::MapIndicator,
+    ) {
+        let ctx = &ui.ctx().clone();
+        ui.scope_builder(egui::UiBuilder::new().id_salt(kind.label()).max_rect(col), |ui| {
+            ui.shrink_clip_rect(col);
+            match kind {
+                ViewKind::Azimuth => self.azimuth_area(ctx, ui, indicator, col, readout),
+                ViewKind::Interactive => self.alt_map_area(ctx, ui, col, readout, indicator),
+                ViewKind::Location => self.location_view_area(ui, col),
+            }
+            self.view_windows.expand_pane(ui, &mut self.expanded, Expanded::Map(kind), Some(col.left_top() + Vec2::splat(7.)));
+        });
     }
 
     fn azimuth_area(
@@ -6258,7 +6298,7 @@ impl TrayzersApp {
                     self.terrain_result.clone()
                 } else {
                     self.terrain_staged
-                        .get(point_key(1))
+                        .get(self.adhoc_keys[1])
                         .filter(|t| t.center == p)
                         .cloned()
                 };
@@ -6283,7 +6323,7 @@ impl TrayzersApp {
         let now = Utc::now().timestamp();
         // Header: title, window, status, close.
         ui.horizontal(|ui| {
-            expand_pane(ui, &mut self.expanded, Expanded::Charts, None);
+            self.view_windows.expand_pane(ui, &mut self.expanded, Expanded::Charts, None);
             ui.label(egui::RichText::new(tr("Space weather")).strong());
             ui.separator();
             for w in ChartWindow::ALL {
@@ -6303,8 +6343,9 @@ impl TrayzersApp {
             };
             ui.small(st);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if close_button(ui, "Close space weather panel") {
+                if !self.view_windows.contains(Expanded::Charts) && close_button(ui, "Close space weather panel") {
                     self.layers.indices = false;
+                    self.expanded = None;
                 }
             });
         });
@@ -6637,10 +6678,10 @@ impl TrayzersApp {
         if waiting {
             let mut close = false;
             ui.horizontal(|ui| {
-                expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
+                self.view_windows.expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
                 ui.label(egui::RichText::new(tr("Prediction panel: calculating…")).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close = close_button(ui, "Close prediction panel");
+                    close = !self.view_windows.contains(Expanded::Prediction) && close_button(ui, "Close prediction panel");
                 });
             });
             if close {
@@ -6681,7 +6722,7 @@ impl TrayzersApp {
         let stat_table = stat.and_then(|s| res.table_stat(s, was));
         let mut close = false;
         ui.horizontal(|ui| {
-            expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
+            self.view_windows.expand_pane(ui, &mut self.expanded, Expanded::Prediction, None);
             ui.label(
                 egui::RichText::new(crate::i18n::msg("Prediction panel: {0}, {1}", &[&title, &was.label().split(' ').next().unwrap_or("")]))
                 .strong(),
@@ -6703,7 +6744,7 @@ impl TrayzersApp {
                 ui.small(crate::i18n::msg("·  colours from 0 to {0} {1}", &[&format_args!("{:.0}", (hi - lo) / 2.0), &unit]));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = close_button(ui, "Close prediction panel");
+                close = !self.view_windows.contains(Expanded::Prediction) && close_button(ui, "Close prediction panel");
             });
         });
         let avail = ui.available_size();
@@ -7880,7 +7921,10 @@ impl TrayzersApp {
     fn slice_with_buttons(&mut self, ui: &mut egui::Ui, indicator: &mut slice::MapIndicator) {
         let rect = ui.available_rect_before_wrap();
         self.slice_panel(ui, indicator);
-        expand_pane(ui, &mut self.expanded, Expanded::Slice, Some(rect.left_top() + Vec2::splat(3.)));
+        self.view_windows.expand_pane(ui, &mut self.expanded, Expanded::Slice, Some(rect.left_top() + Vec2::splat(3.)));
+        if self.view_windows.contains(Expanded::Slice) {
+            return;
+        }
         let x = Rect::from_min_size(Pos2::new(rect.right() - 24., rect.top() + 2.), Vec2::splat(20.));
         let response = ui.allocate_rect(x, Sense::click());
         if paint_close_button(ui, response, "Close slice view") {
@@ -8657,7 +8701,7 @@ fn point_text(p: LatLon) -> String {
     format!("{:.4}°, {:.4}°", p.lat, p.lon)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Expanded {
     Map(ViewKind),
     Slice,
@@ -8665,16 +8709,52 @@ enum Expanded {
     Prediction,
 }
 
+impl Expanded {
+    fn toggle(self, focus: &mut Option<Self>) {
+        *focus = (*focus != Some(self)).then_some(self);
+    }
+}
+
+impl TrayzersApp {
+    fn docked(&self, pane: Expanded) -> bool {
+        self.pane_enabled(pane) && !self.view_windows.contains(pane)
+    }
+
+    // Full screen can temporarily show a hidden view. Keep the layout's
+    // saved visibility flags unchanged so restoring it needs no snapshot.
+    fn pane_enabled(&self, pane: Expanded) -> bool {
+        let expanded = self.expanded == Some(pane);
+        match pane {
+            Expanded::Map(ViewKind::Azimuth) => true,
+            Expanded::Map(ViewKind::Interactive) => self.interactive || expanded,
+            Expanded::Map(ViewKind::Location) => self.location_view || expanded,
+            Expanded::Slice => (self.slice_open || expanded) && self.slice_target.is_some(),
+            Expanded::Charts => self.layers.indices || expanded,
+            Expanded::Prediction => self.models2.panel.is_some(),
+        }
+    }
+}
+
 // Paint corner marks directly, independent of the selected language's font.
 pub(crate) fn expand_button(ui: &mut egui::Ui, expanded: bool, at: Option<Pos2>) -> bool {
+    expand_control(ui, expanded, at, false).clicked()
+}
+
+fn expand_control(ui: &mut egui::Ui, expanded: bool, at: Option<Pos2>, detachable: bool) -> egui::Response {
     let size = Vec2::splat(23.);
+    let sense = if detachable { Sense::click_and_drag() } else { Sense::click() };
     let response = if let Some(pos) = at {
-        ui.allocate_rect(Rect::from_min_size(pos, size), Sense::click())
+        ui.allocate_rect(Rect::from_min_size(pos, size), sense)
     } else {
-        ui.allocate_response(size, Sense::click())
+        ui.allocate_response(size, sense)
     };
     let label = tr(if expanded { "Restore layout" } else { "Full screen" });
-    let response = response.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = response.on_hover_ui(|ui| {
+        ui.label(label);
+        if detachable {
+            ui.small(tr("Drag outside the window to open this view separately."));
+        }
+    }).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let painter = ui.painter();
     let background = if response.hovered() { ui.visuals().selection.bg_fill } else { Color32::from_black_alpha(170) };
@@ -8689,15 +8769,7 @@ pub(crate) fn expand_button(ui: &mut egui::Ui, expanded: bool, at: Option<Pos2>)
             painter.line_segment([corner, corner + Vec2::new(0., arm.y)], stroke);
         }
     }
-    response.clicked()
-}
-
-fn expand_pane(ui: &mut egui::Ui, focus: &mut Option<Expanded>, pane: Expanded, at: Option<Pos2>) {
-    let selected = *focus == Some(pane);
-    if expand_button(ui, selected, at) {
-        *focus = (!selected).then_some(pane);
-        ui.ctx().request_repaint();
-    }
+    response
 }
 
 pub(crate) fn back_arrow(ui: &mut egui::Ui) -> bool {
@@ -8840,6 +8912,19 @@ impl eframe::App for TrayzersApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.begin_view_frame(&ctx);
+        let mut indicator = slice::MapIndicator::new(self.view_windows.contains(Expanded::Slice));
+        self.main_ui(ui, frame, &mut indicator);
+        self.show_view_windows(&ctx, &mut indicator);
+        if let Some((_, data)) = &self.slice_cache {
+            indicator.paint(data, &self.style);
+        }
+    }
+}
+
+impl TrayzersApp {
+    fn main_ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame, indicator: &mut slice::MapIndicator) {
         let frame_start = std::time::Instant::now();
         // Keep all ordinary UI, shortcuts, worker polling and feed updates
         // out of the benchmark, including while its workers are cancelling.
@@ -8857,9 +8942,12 @@ impl eframe::App for TrayzersApp {
         self.algebra.retain_ray_outputs(&self.ray_maps, self.center, self.tx_is_a);
         self.map_rays.poll(&ctx, &self.raytraces, &self.ray_maps);
         if let Some(gl) = frame.gl() {
-            self.map_rays.release_unused(gl, self.interactive, self.location_view);
+            let interactive = self.pane_enabled(Expanded::Map(ViewKind::Interactive));
+            let location = self.pane_enabled(Expanded::Map(ViewKind::Location));
+            let slice = self.pane_enabled(Expanded::Slice);
+            self.map_rays.release_unused(gl, interactive, location);
             self.graphs.release_unused(gl, false);
-            for cache in self.slice_rays.values_mut() { cache.release_unused(gl, self.slice_open); }
+            for cache in self.slice_rays.values_mut() { cache.release_unused(gl, slice); }
         }
         // The model configs' maps follow what is saved in the Library.
         self.iono_configs.poll_sami3();
@@ -8942,14 +9030,7 @@ impl eframe::App for TrayzersApp {
         }
         self.sync_adhoc();
         self.refresh_terrain_result();
-        self.expanded = self.expanded.filter(|pane| match pane {
-            Expanded::Map(ViewKind::Azimuth) => true,
-            Expanded::Map(ViewKind::Interactive) => self.interactive,
-            Expanded::Map(ViewKind::Location) => self.location_view,
-            Expanded::Slice => self.slice_open && self.slice_target.is_some(),
-            Expanded::Charts => self.layers.indices,
-            Expanded::Prediction => self.models2.panel.is_some(),
-        });
+        self.expanded = self.expanded.filter(|&pane| self.docked(pane));
         if self.expanded.is_some() && !egui::Popup::is_any_open(&ctx)
             && !ctx.egui_wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.expanded = None;
@@ -8972,7 +9053,12 @@ impl eframe::App for TrayzersApp {
             self.benchmark.open = false;
             self.show_raytrace(view);
         }
-        self.find_shortcut(ui);
+        if !self.settings_open {
+            self.shortcuts.cancel_recording();
+        }
+        if !self.shortcuts.recording() {
+            self.find_shortcut(ui);
+        }
 
         // The cache is counted, and trimmed to its limit, now and then.
         if self.cache_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
@@ -9101,17 +9187,22 @@ impl eframe::App for TrayzersApp {
             ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
+        self.workspace_shortcuts(&ctx);
+        if !self.pane_enabled(Expanded::Slice) {
+            self.slice_hover_km = None;
+        }
         if let Some(pane) = self.expanded {
             self.spots.set_config(&self.spot_cfg);
             self.sync_slice_density(&ctx);
-            let mut indicator = slice::MapIndicator::default();
             egui::CentralPanel::default().show(ui, |ui| match pane {
-                Expanded::Slice => self.slice_with_buttons(ui, &mut indicator),
+                Expanded::Slice => self.slice_with_buttons(ui, indicator),
                 Expanded::Charts => self.charts_panel(ui),
                 Expanded::Prediction => self.models2_panel(ui),
                 Expanded::Map(_) => {
-                    self.slice_hover_km = None;
-                    self.map_area(&ctx, ui, &mut indicator);
+                    if !self.view_windows.contains(Expanded::Slice) {
+                        self.slice_hover_km = None;
+                    }
+                    self.map_area(&ctx, ui, indicator);
                 }
             });
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -9148,49 +9239,49 @@ impl eframe::App for TrayzersApp {
         self.slice_open &= has_b;
         // Earlier bottom panels would otherwise consume the entire map before
         // the slice gets a chance to enforce its own minimum.
-        let reserve = if self.slice_open {
+        let reserve = if self.docked(Expanded::Slice) {
             MIN_SLICE_HEIGHT + 96.0
         } else {
             96.0
         };
-        let mut predict2_open = self.models2.panel.is_some();
-        egui::Panel::bottom("predict_models2")
-            .resizable(true)
-            .default_size(300.0)
-            .max_size((ui.available_height() - reserve).max(0.0))
-            .show_collapsible(ui, &mut predict2_open, |ui| {
-                self.models2_panel(ui);
-            });
+        if !self.view_windows.contains(Expanded::Prediction) {
+            let mut predict2_open = self.models2.panel.is_some();
+            egui::Panel::bottom("predict_models2")
+                .resizable(true)
+                .default_size(300.0)
+                .max_size((ui.available_height() - reserve).max(0.0))
+                .show_collapsible(ui, &mut predict2_open, |ui| {
+                    self.models2_panel(ui);
+                });
+        }
 
-        let mut charts_open = self.layers.indices;
-        egui::Panel::bottom("timeseries")
-            .resizable(true)
-            .default_size(420.0)
-            .max_size((ui.available_height() - reserve).max(0.0))
-            .show_collapsible(ui, &mut charts_open, |ui| {
-                self.charts_panel(ui);
-            });
-        if !charts_open {
-            self.layers.indices = false;
+        if !self.view_windows.contains(Expanded::Charts) {
+            let mut charts_open = self.layers.indices;
+            egui::Panel::bottom("timeseries")
+                .resizable(true)
+                .default_size(420.0)
+                .max_size((ui.available_height() - reserve).max(0.0))
+                .show_collapsible(ui, &mut charts_open, |ui| {
+                    self.charts_panel(ui);
+                });
+            if !charts_open {
+                self.layers.indices = false;
+            }
         }
 
         self.sync_slice_density(&ctx);
-        let mut indicator = slice::MapIndicator::default();
         // Skip the dock entirely without B, including its drag-to-open handle.
-        if has_b {
+        if has_b && !self.view_windows.contains(Expanded::Slice) {
             let mut slice_open = self.slice_open;
             slice_dock(ui.available_height()).show_collapsible(ui, &mut slice_open, |ui| {
-                self.slice_with_buttons(ui, &mut indicator);
+                self.slice_with_buttons(ui, indicator);
             });
             self.slice_open &= slice_open;
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.map_area(&ctx, ui, &mut indicator));
-        if let Some((_, data)) = &self.slice_cache {
-            indicator.paint(data, &self.style);
-        }
+            .show(ui, |ui| self.map_area(&ctx, ui, indicator));
 
         // Keep the clock and terminator moving.
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -9277,6 +9368,97 @@ mod startup_station_tests {
 
         store.remove(selected).unwrap();
         assert!(launch_station_a(&startup, &open(), saved.as_deref()).is_none());
+    }
+
+    #[test]
+    fn swap_stations_accepts_saved_and_unsaved_endpoints() {
+        const CHILD: &str = "TRAYZERS_SWAP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let folder = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::startup_station_tests::swap_stations_accepts_saved_and_unsaved_endpoints"])
+                .env("TRAYZERS_CONFIG_DIR", folder.path())
+                .env("TRAYZERS_CACHE_DIR", folder.path().join("cache"))
+                .env(CHILD, "1")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let _pause = crate::priority::trace();
+        let ctx = egui::Context::default();
+        let icon = egui::IconData { rgba: vec![255; 4], width: 1, height: 1 };
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = TrayzersApp::new(&cc, Default::default(), &icon);
+        let click_swap = |app: &mut TrayzersApp| {
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320., 900.))),
+                    events,
+                    ..Default::default()
+                }, |ui| app.stations_section(ui));
+                out.textures_delta.clear();
+                out.shapes
+            };
+            frame(vec![]);
+            let pos = frame(vec![]).into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == tr("Swap stations") =>
+                    Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap();
+            for pressed in [true, false] {
+                frame(layer_picker::input::click(pos, pressed));
+            }
+        };
+        let a = LatLon::new(43., -70.);
+        let b = LatLon::new(46., -13.764189);
+        app.clear_station_a();
+        app.set_station_b_point(b);
+        let tx = app.tx_is_a;
+        click_swap(&mut app);
+        assert!(app.station_pair().is_none());
+        assert_eq!(app.tx_is_a, tx);
+
+        app.set_station_a_point(a);
+        app.sync_adhoc();
+        app.adhoc[1].errors.push("B".into());
+        app.adhoc_want[1] = [true, false, false];
+        let key_b = app.adhoc_keys[1];
+        click_swap(&mut app);
+        app.sync_adhoc();
+        assert_eq!(app.station_pair(), Some([b, a]));
+        assert_eq!(app.slice_az_deg, bearing(b, a));
+        assert_eq!(app.tx_is_a, !tx);
+        assert_eq!(app.adhoc[0].errors, ["B"]);
+        assert_eq!(app.adhoc_keys[0], key_b);
+        assert_eq!(app.adhoc_want[0], [true, false, false]);
+        click_swap(&mut app);
+        assert_eq!(app.station_pair(), Some([a, b]));
+
+        let i = app.locations.create("Home", a, 8.).unwrap();
+        app.locations.add_placement(i, "test", 90., 22.).unwrap();
+        app.use_station(0, app.locations.items()[i].id.clone(), None);
+        let selected = app.stations[0].clone();
+        assert!(app.station_placement(0).is_some());
+        app.sync_adhoc();
+        click_swap(&mut app);
+        assert_eq!(app.station_point(0), Some(b));
+        assert_eq!(app.stations[1], selected);
+        assert_eq!(app.station_placement(1).unwrap().height_agl_m, 22.);
+        click_swap(&mut app);
+        assert_eq!(app.stations[0], selected);
+        assert_eq!(app.tx_is_a, tx);
+        assert_eq!(app.terrain_height_m, 22.);
+
+        let i = app.locations.create("Far", b, 7.).unwrap();
+        app.use_station(1, app.locations.items()[i].id.clone(), None);
+        app.stations[0].as_mut().unwrap().placement = None;
+        click_swap(&mut app);
+        assert_eq!(app.station_name(0).as_deref(), Some("Far"));
+        assert_eq!(app.station_name(1).as_deref(), Some("Home"));
+        assert!(app.station_placement(1).is_none());
+        assert_eq!(app.terrain_height_m, 7.);
+        app.clear_station_b();
+        assert!(app.station_pair().is_none());
     }
 
     #[test]

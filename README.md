@@ -46,6 +46,43 @@ and [SHA-256 checksums](https://github.com/jweisbaum/trayzers/releases/latest/do
   it is correct right out to the antipode.
 - Cursor readout of latitude, longitude, locator, bearing and distance.
 
+## Keyboard shortcuts
+
+Open **Settings → Shortcuts** to change a binding. Click a key and press
+the new key or combination. Escape cancels, × clears a binding, and
+**Reset all to defaults** restores the table below. Shortcuts work in the
+map workspace and pause while you type or use a menu or dialog.
+
+| Default key | Action |
+|---|---|
+| I | Toggle the interactive view |
+| L | Toggle the location view |
+| S | Toggle the slice panel |
+| C | Toggle the timeseries charts |
+| T | Toggle the time panel |
+| Shift+A | Expand or restore the azimuth view |
+| Shift+L | Expand or restore the location view |
+| Shift+I | Expand or restore the interactive view |
+| Shift+S | Expand or restore the slice panel |
+| Shift+C | Expand or restore the timeseries panel |
+| P | Switch between short and long paths |
+| F | Switch between curved and flat Earth in the slice |
+| N | Open the new raytrace editor. Use **Run raytrace** to start the calculation |
+| X | Clear the map raster |
+| R | Toggle rays across enabled layers |
+| G | Toggle ground returns across enabled layers |
+| A | Set station A to the location selected under **Settings → Station A at startup** |
+
+Full-screen shortcuts also work on hidden views and panels. Press the
+same shortcut again or Escape to restore the previous layout, including
+which views were hidden. Use another full-screen shortcut to switch
+directly to that view. Dragging an expanded view into its own window
+keeps it enabled when it returns to the main window.
+
+Slice controls require station B. Ray and ground return shortcuts are
+independent. If any enabled layer shows the selected feature, the shortcut
+hides it on all enabled layers. Press again to show it on all of them.
+
 ## Layers
 
 Use the search bar at the top of the sidebar or press **⌘F** or **⌘K**
@@ -105,6 +142,7 @@ for each station. The time panel shows UTC at the top center, station A
 on the left and station B on the right. Use the arrows between them to
 swap the columns without changing station assignments. Each column scrolls
 when you select more than three clocks. Turn off **Show time panel** to hide it and keep your clock choices.
+If no selected clock can be displayed, pressing **T** or checking **Show time panel** turns on UTC.
 
 The bottom bar flags visible map or slice layers whose valid times differ
 from the current time by more than 30 minutes. A negative offset indicates
@@ -299,6 +337,13 @@ Use the corner button at the upper left of a panel or map to fill the
 app window. Click it again or press Escape to restore the layout. You can
 also expand an individual graph in Graph Playground or the Live Verify
 results map.
+
+To open a workspace view in a separate window, drag its corner button
+outside the main window and release. You can detach the azimuth, location,
+interactive, slice, timeseries and prediction views at the same time.
+Each view appears once and keeps its settings. Close its window or click
+the restore button to put it back in the main layout. If all maps are
+detached, **Return all views to this window** brings everything back.
 
 ## Raytracer maps
 
@@ -1935,9 +1980,10 @@ drop-down (Enter takes the first match, the triangle opens the whole list).
 Below each picker a *Placement* box selects one of the location's antenna
 placements, or *none* with the location's default antenna height. A radio
 button makes station A the transmitter or the receiver; B gets the other role.
-*Swap stations* exchanges A and B (the map recentres on the old B, and each
-location keeps its role), *Swap TX/RX* exchanges only the roles, × removes
-a station. Picking B sets the slice target and azimuth. A station that is
+*Swap stations* works whenever A and B are set, including typed coordinates,
+locators and points selected on the map. The map recentres on the old B
+and each site keeps its TX/RX role. *Swap TX/RX* exchanges only the roles.
+Use × to remove a station. Picking B sets the slice target and azimuth. A station that is
 not set has boxes for a latitude and longitude, or a Maidenhead locator;
 the map's right-click menu and the location search set one at a point too.
 A station set that way is not saved: it has tick boxes and a *Download data*
