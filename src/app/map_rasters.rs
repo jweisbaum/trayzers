@@ -474,7 +474,6 @@ impl Cache {
         &mut self,
         painter: &egui::Painter,
         view: &super::MapView,
-        response: &egui::Response,
     ) {
         let slot = usize::from(view.alt.is_some());
         for (_, overlay) in self.visible(slot) {
@@ -491,7 +490,7 @@ impl Cache {
         if let Some(hist) = &mut self.histogram.data {
             hist.set_gradient(style.gradient);
             hist.set_auto_scale(style.auto_scale);
-            hist.draw(painter, view, response, style.opacity(), self.histogram_unit);
+            hist.draw(painter, view, style.opacity());
         }
     }
 
@@ -530,12 +529,18 @@ impl Cache {
         self.visible(slot).map(|(_, overlay)| overlay).collect()
     }
 
-    pub fn hover(&self, response: &egui::Response, p: LatLon) {
+    pub fn hover(&self, response: &egui::Response, slot: usize, p: LatLon) {
+        if let Some(hist) = &self.histogram.data {
+            let style = self.appearance(Choice::Algebra(Operation::H3Histogram));
+            if style.mode == FieldMode::Value && style.opacity() > 0. {
+                hist.hover(response, slot, p, self.histogram_unit);
+            }
+        }
         if self.ray_value() {
             return;
         }
         let mut samples = self
-            .visible(0)
+            .visible(slot)
             .rev()
             .filter_map(|(layer, overlay)| overlay.value(p).map(|value| (layer, value)))
             .peekable();
@@ -994,7 +999,7 @@ mod tests {
                 cache.options(ui, layer, "MHz");
                 let (_, map) = ui.allocate_exact_size(egui::vec2(260., 240.), egui::Sense::hover());
                 if let Some(pos) = map.hover_pos() {
-                    cache.hover(&map, LatLon::new(0., pos.x as f64 - 60.));
+                    cache.hover(&map, 0, LatLon::new(0., pos.x as f64 - 60.));
                 }
             });
             out.textures_delta.clear();

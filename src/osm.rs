@@ -96,7 +96,8 @@ impl TileStore {
                             Err(_) => return,
                         }
                     };
-                    let result = fetch_tile(key, cache_dir.as_deref());
+                    // Cache hits also decode tiles and advance the download count.
+                    let result = crate::priority::retry(|| fetch_tile(key, cache_dir.as_deref()));
                     let state = match result {
                         Ok(rgb) => {
                             store.offline.store(0, Ordering::Relaxed);
@@ -238,13 +239,14 @@ fn fetch_tile(key: TileKey, cache: Option<&std::path::Path>) -> Result<Vec<u8>, 
         }
     }
     let url = format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png");
-    crate::priority::run(format!("Download · OpenStreetMap tile {z}/{x}/{y}"), || {
+    crate::job_log::download_task(format!("Download · OpenStreetMap tile {z}/{x}/{y}"), || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(USER_AGENT)
             .build()
             .into();
-        let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let client = crate::priority::http(agent)?;
+        let mut resp = client.get(&url).call().map_err(|e| e.to_string())?;
         let bytes = crate::realtime::response_bytes(&mut resp, 4 * 1024 * 1024)?;
         let rgb = decode_png(&bytes)?;
         if let Some(p) = &path {

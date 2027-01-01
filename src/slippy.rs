@@ -80,7 +80,7 @@ impl SlippyMap {
 
     /// Draw the map into `rect`. Returns the point clicked this frame, if any.
     pub fn show(&mut self, ui: &mut egui::Ui, tiles: &TileStore, rect: Rect) -> Option<LatLon> {
-        self.show_with_layers(ui, tiles, rect, 0., true, |_, _| {})
+        self.show_with_layers(ui, tiles, rect, 0., true, |_, _, _| {})
     }
 
     /// Draw overlays after the map has handled zoom and pan, below the station
@@ -92,7 +92,7 @@ impl SlippyMap {
         rect: Rect,
         bottom_inset: f32,
         show_zoom: bool,
-        overlays: impl FnOnce(&egui::Ui, &Self),
+        overlays: impl FnOnce(&egui::Ui, &Self, &egui::Response),
     ) -> Option<LatLon> {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
@@ -139,7 +139,7 @@ impl SlippyMap {
 
         self.paint_tiles(ui.ctx(), &painter, tiles, rect);
 
-        overlays(ui, self);
+        overlays(ui, self, &response);
 
         // Marker and readouts.
         if let Some(m) = self.marker {

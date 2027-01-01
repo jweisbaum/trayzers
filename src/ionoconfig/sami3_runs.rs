@@ -57,7 +57,7 @@ impl Runs {
         let progress = Arc::new(Progress::default());
         let p = Arc::clone(&progress);
         let now = Utc::now();
-        let activity = crate::job_log::Job::start(format!("SAMI3 · {}", c.name));
+        let activity = crate::job_log::Job::background(format!("SAMI3 · {}", c.name));
         let values = match super::live::sami_values(&configured) {
             Ok(values) => values,
             Err(e) => {

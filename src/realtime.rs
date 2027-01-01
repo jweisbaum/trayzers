@@ -945,7 +945,7 @@ impl<T: Send + Sync + 'static> Feed<T> {
         self.state.lock().unwrap().data.clone()
     }
 
-    /// (age of data, last error, fetching now)
+    /// (age of data, last error, fetch queued or running)
     pub fn status(&self) -> (Option<Duration>, Option<String>, bool) {
         let s = self.state.lock().unwrap();
         (
@@ -980,7 +980,6 @@ impl<T: Send + Sync + 'static> Feed<T> {
                             || s.fetched_at.is_none_or(|t| t.elapsed() >= wait))
                 };
                 if due {
-                    crate::priority::wait();
                     feed.state.lock().unwrap().fetching = true;
                     on_change();
                     let action = if feed.data().is_some() { "Refresh" } else { "Load" };
@@ -1073,7 +1072,11 @@ impl Feeds {
         let repaint = Arc::clone(&on_change);
         wamipe.spawn(
             move || {
+                let interrupted = crate::priority::interrupted_since_now();
                 cache.fetch(|snapshot| {
+                    if interrupted() {
+                        return;
+                    }
                     {
                         let mut state = current.state.lock().unwrap();
                         state.data = Some(Arc::new(snapshot.clone()));
@@ -1130,12 +1133,12 @@ impl Feeds {
 
 // ---------------------------------------------------------------- fetching
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+fn agent(timeout: Duration) -> Result<Arc<ureq::Agent>, String> {
+    crate::priority::http(ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .user_agent(USER_AGENT)
         .build()
-        .into()
+        .into())
 }
 
 // Drop the response at a chunk boundary when a raytrace interrupts a
@@ -1156,7 +1159,8 @@ pub(crate) fn get_text(url: &str, limit: u64) -> Result<String, String> {
 pub(crate) fn get_text_timeout(url: &str, limit: u64, timeout: Duration) -> Result<String, String> {
     if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
-        let mut resp = agent(timeout)
+        let client = agent(timeout)?;
+        let mut resp = client
             .get(url)
             .call()
             .map_err(|e| format!("{url}: {e}"))?;
@@ -1179,7 +1183,8 @@ pub(crate) fn get_ranges(
     if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
         let spec: Vec<String> = ranges.iter().map(|(a, b)| format!("{a}-{b}")).collect();
-        let mut resp = agent(Duration::from_secs(120))
+        let client = agent(Duration::from_secs(120))?;
+        let mut resp = client
             .get(url)
             .header("Range", format!("bytes={}", spec.join(",")))
             .call()
@@ -1275,7 +1280,8 @@ pub(crate) fn split_byteranges(
 pub fn get_bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     if crate::priority::active() { return Err("Download interrupted.".into()); }
     crate::job_log::download(url, || {
-        let mut resp = agent(Duration::from_secs(120))
+        let client = agent(Duration::from_secs(120))?;
+        let mut resp = client
             .get(url)
             .call()
             .map_err(|e| format!("{url}: {e}"))?;

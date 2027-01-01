@@ -60,6 +60,15 @@ pub enum TerrainState {
     Failed,
 }
 
+fn download_progress(ui: &mut egui::Ui, label: &str) {
+    if crate::priority::active() {
+        ui.small(tr("Downloads paused"));
+    } else {
+        ui.spinner();
+        ui.small(tr(label));
+    }
+}
+
 /// Everything the window borrows from the app while it is shown.
 pub struct Shared<'a> {
     pub locations: &'a mut LocationStore,
@@ -995,7 +1004,7 @@ impl CloudForm {
             }
         }
         if let Some(rays) = scene.rays {
-            rays.local_3d(&painter, rect, frame, cam, reach, dem.map(|(d, _)| &d.patch));
+            rays.local_3d(&painter, &response, frame, cam, reach, dem.map(|(d, _)| &d.patch));
         }
         draw_ground_layers(&painter, rect, &on_ground, &lift, false, &scene.ground);
         if let Some(p) = position {
@@ -2481,7 +2490,7 @@ impl Library {
                 }
                 ui.small(match saved {
                     Some(_) => entry.name.clone(),
-                    None => crate::i18n::msg("{0}°, {1}°, not saved", &[&fmt_deg(entry.center.lat), &fmt_deg(entry.center.lon)]),
+                    None => format!("{}°, {}°", fmt_deg(entry.center.lat), fmt_deg(entry.center.lon)),
                 });
             });
             location_viewer(
@@ -2763,6 +2772,9 @@ impl Library {
                 TerrainState::Saved => {
                     ui.small(egui::RichText::new(tr("profile saved")).color(Color32::from_rgb(140, 200, 140)));
                 }
+                TerrainState::Fetching(_) if crate::priority::active() => {
+                    ui.small(tr("Downloads paused"));
+                }
                 TerrainState::Fetching(p) => {
                     ui.spinner();
                     ui.small(if moved {
@@ -2824,6 +2836,7 @@ impl Library {
                             }
                             ui.small(match &state {
                                 TerrainState::Saved => tr("terrain analysed"),
+                                TerrainState::Fetching(_) if crate::priority::active() => tr("terrain queued"),
                                 TerrainState::Fetching(_) => tr("terrain downloading…"),
                                 TerrainState::Queued => tr("terrain queued"),
                                 TerrainState::Missing => tr("no terrain"),
@@ -3592,8 +3605,7 @@ impl Library {
                                 }
                             });
                     } else if shared.noise_fetch.is_running(&entry.id) {
-                        ui.spinner();
-                        ui.small(tr("asking…"));
+                        download_progress(ui, "asking…");
                     } else {
                         let have = n.estimate_for(entry.center).is_some();
                         if ui
@@ -3843,8 +3855,7 @@ impl Library {
             }
             ui.separator();
             if shared.noise_fetch.is_running(&entry.id) {
-                ui.spinner();
-                ui.small(tr("asking OpenStreetMap…"));
+                download_progress(ui, "asking OpenStreetMap…");
             } else if ui
                 .button(tr("Import from OpenStreetMap"))
                 .on_hover_text(tr("Bring in the power lines, substations, transformers, solar arrays and electrified railways OpenStreetMap has within 1.5 km, and buildings within 150 m as houses. A new import replaces the last one; sources you placed stay. The location's coordinates, rounded to 0.001°, are sent to overpass-api.de."))
@@ -4375,8 +4386,7 @@ impl Library {
                         }
                         Dataset::SoilGrids => {
                             if shared.soil_fetch.is_running(&entry.id) {
-                                ui.spinner();
-                                ui.small(tr("asking SoilGrids…"));
+                                download_progress(ui, "asking SoilGrids…");
                             } else {
                                 let have = s.soilgrids_for(entry.center).is_some();
                                 if ui
@@ -4519,8 +4529,7 @@ fn location_viewer(
                 .on_hover_text(tr("The ground's elevation for a few kilometres around the position, from Mapzen terrain tiles at zoom 14 (10 m data in the United States, about 30 m elsewhere), drawn as a shaded surface. It is downloaded once and kept for every location near here."));
             if layers.dem && !dem_saved {
                 if ctx.dem.is_running(position) {
-                    ui.spinner();
-                    ui.small(tr("downloading the elevation…"));
+                    download_progress(ui, "downloading the elevation…");
                 } else if ctx.dem.failed(position) {
                     ui.small(egui::RichText::new(tr("elevation download failed")).color(Color32::from_rgb(255, 140, 120)));
                     if let (true, Some(dir)) = (ui.small_button(tr("Retry")).clicked(), &dem_dir) {
@@ -4634,14 +4643,14 @@ fn location_viewer(
         form.map.mark_clicks = false;
         form.map.marker = Some(position);
         let painter = ui.painter_at(rect);
-        form.map.show_with_layers(ui, ctx.tiles, rect, bottom_inset, false, |ui, map| {
+        form.map.show_with_layers(ui, ctx.tiles, rect, bottom_inset, false, |ui, map, response| {
             if lidar {
                 let was = std::mem::replace(&mut form.cloud.move_mode, moving);
                 form.cloud.draw(ui, map, rect);
                 form.cloud.move_mode = was;
             }
             if let Some(rays) = rays {
-                rays.street(&painter, rect, map);
+                rays.street(&painter, response, map);
             }
         });
         if ui.rect_contains_pointer(rect) {

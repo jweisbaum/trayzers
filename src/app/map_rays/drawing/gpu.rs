@@ -1,5 +1,6 @@
 //! Draw a fan as one instanced strip per segment, into a transparent texture.
 //! The texture belongs to egui, so an unchanged view costs one ordinary quad.
+use super::hover::RayId;
 use super::*;
 use crate::raytraces::strips::{Strips, PLAIN as STRIDE};
 use eframe::glow::{self, HasContext};
@@ -8,11 +9,15 @@ use std::sync::Mutex;
 
 type Point = [f32; 3];
 
-// A zero second endpoint denotes a ground marker (real points have unit
-// length on the globe or z = 1 in a plane).
+// A zero second endpoint denotes a ground marker (real points have length
+// at least one on the globe or z = 1 in a plane).
 #[derive(Default)]
 pub(super) struct Batch {
+    elevated: bool,
     bytes: Vec<u8>,
+    // CPU-only identity for picking. The same track may contribute a
+    // disconnected series of segments and a separately colored return.
+    tracks: Vec<u32>,
     // Consecutive instances of the same layer share one pair of uniforms.
     runs: Vec<(usize, usize)>,
 }
@@ -24,7 +29,9 @@ fn unit(p: LatLon) -> Point {
 }
 
 impl Batch {
-    pub(super) fn push(&mut self, a: Point, b: Point, color: Color32, layer: usize) {
+    pub(super) fn push(&mut self, a: Point, b: Point, color: Color32, id: RayId) {
+        self.tracks.push(id.track);
+        let layer = id.layer();
         if let Some((_, count)) = self.runs.last_mut().filter(|(i, _)| *i == layer) {
             *count += 1;
         } else {
@@ -37,32 +44,46 @@ impl Batch {
         self.bytes.extend_from_slice(&color.to_array());
     }
 
-    pub(super) fn globe(sets: &[Set], heat: bool) -> Self {
-        let mut batch = Self::default();
+    pub(super) fn globe(sets: &[Set], heat: bool, elevated: bool) -> Self {
+        let mut batch = Self {
+            elevated,
+            ..Default::default()
+        };
         let mut dots = vec![];
         for set in sets {
-            for track in set.tracks.iter() {
+            for (i, track) in set.tracks.iter().enumerate() {
+                let id = RayId::new(set.index, i);
                 if set.style.ray(track) {
                     let tint = set.color(track, false);
-                    // Use the same great-circle interpolation as the CPU renderer.
-                    let mut points = layers::densify(&track.points, 2.).into_iter().map(unit);
-                    let Some(mut a) = points.next() else { continue };
-                    for b in points {
-                        if a != b {
-                            batch.push(a, b, tint, set.index);
-                            a = b;
+                    let mut previous = None;
+                    let mut vertex = |b: Point| {
+                        if let Some(a) = previous.replace(b) {
+                            if a != b {
+                                batch.push(a, b, tint, id);
+                            }
                         }
+                    };
+                    if elevated {
+                        for p in globe::trajectory(track) {
+                            vertex([p.0 as f32, p.1 as f32, p.2 as f32]);
+                        }
+                    } else {
+                        // Surface tracks follow the curvature between retained points.
+                        layers::densify(&track.points, 2.)
+                            .into_iter()
+                            .map(unit)
+                            .for_each(vertex);
                     }
                 }
                 if !heat && set.style.landing(track) {
                     if let Some(&p) = track.points.last() {
-                        dots.push((unit(p), set.color(track, true), set.index));
+                        dots.push((unit(p), set.color(track, true), id));
                     }
                 }
             }
         }
-        for (p, tint, layer) in dots {
-            batch.push(p, [0.; 3], tint, layer);
+        for (p, tint, id) in dots {
+            batch.push(p, [0.; 3], tint, id);
         }
         batch
     }
@@ -70,23 +91,62 @@ impl Batch {
     pub(super) fn plane(view: MapView, sets: &[Set], heat: bool) -> Self {
         let mut batch = Self::default();
         let local = |p: Pos2| [p.x - view.center_px.x, view.center_px.y - p.y, 1.];
-        let dots = paths(view, sets, heat, |path, tint, layer| {
-            for pair in path.points.windows(2) {
-                if pair[0] != pair[1] {
-                    batch.push(local(pair[0]), local(pair[1]), tint, layer);
+        let dots = paths(view, sets, heat, |track, tint, id| {
+            for path in surface_paths(&view, track, Stroke::NONE) {
+                for pair in path.points.windows(2) {
+                    if pair[0] != pair[1] {
+                        batch.push(local(pair[0]), local(pair[1]), tint, id);
+                    }
                 }
             }
         });
-        for (p, tint, layer) in dots {
-            batch.push(local(p), [0.; 3], tint, layer);
+        for (p, tint, id) in dots {
+            batch.push(local(p), [0.; 3], tint, id);
         }
         batch
+    }
+
+    // Read precisely the vertices submitted to the GPU, after thinning,
+    // map seam breaks, station terrain offsets and per-layer filters.
+    pub(super) fn instances(&self) -> impl Iterator<Item = (RayId, Color32, Point, Point)> + '_ {
+        let layers = self
+            .runs
+            .iter()
+            .flat_map(|&(layer, n)| std::iter::repeat_n(layer, n));
+        self.bytes
+            .chunks_exact(STRIDE)
+            .zip(&self.tracks)
+            .zip(layers)
+            .map(|((bytes, &track), layer)| {
+                let point = |offset| {
+                    std::array::from_fn(|i| {
+                        let start = offset + 4 * i;
+                        f32::from_ne_bytes(bytes[start..start + 4].try_into().unwrap())
+                    })
+                };
+                let tint =
+                    Color32::from_rgba_premultiplied(bytes[24], bytes[25], bytes[26], bytes[27]);
+                (
+                    RayId::new(layer, track as usize),
+                    tint,
+                    point(0usize),
+                    point(12usize),
+                )
+            })
+    }
+
+    pub(super) fn small(&self) -> bool {
+        self.tracks.len() <= 4096
+    }
+
+    pub(super) fn elevated(&self) -> bool {
+        self.elevated
     }
 }
 
 /// Column-major matrix. Rows are the east and north offsets in pixels
 /// and signed depth (positive on the hemisphere facing the viewer).
-fn camera(view: &MapView, dpi: f32) -> [f32; 9] {
+pub(super) fn camera(view: &MapView, dpi: f32) -> [f32; 9] {
     let Some(Alt::Globe { center, radius_px }) = view.alt else {
         return [dpi, 0., 0., 0., dpi, 0., 0., 0., 1.];
     };
@@ -314,6 +374,14 @@ impl Gl {
             self.strips.bind(gl, batch, &batch.bytes);
             let uniform = |name| gl.get_uniform_location(self.strips.program, name);
             let dpi = width as f32 / view.rect().width();
+            let globe_radius = match view {
+                Camera::Map(MapView {
+                    alt: Some(Alt::Globe { radius_px, .. }),
+                    ..
+                }) if batch.elevated => *radius_px as f32 * dpi,
+                _ => 0.,
+            };
+            gl.uniform_1_f32(uniform("globe_radius").as_ref(), globe_radius);
             match view {
                 Camera::Map(map) => {
                     gl.uniform_1_i32(uniform("station").as_ref(), 0);
@@ -388,8 +456,9 @@ mod tests {
 
     #[test]
     fn rotation_zoom_and_dpi_reuse_geometry_and_match_map_projection() {
-        let key =
-            |view, dpi, fallback| Projection::for_view(view, dpi, &[Pen::default()], fallback);
+        let key = |view, dpi, fallback| {
+            Projection::for_view(view, dpi, &[Pen::default()], fallback, false)
+        };
         let first = globe(LatLon::new(0., 0.), 200.);
         let mut plane = first;
         plane.alt = None;
@@ -419,6 +488,48 @@ mod tests {
     }
 
     #[test]
+    fn elevated_batch_keeps_recorded_altitudes_and_surface_markers() {
+        let tracks = Arc::new(vec![Track {
+            parent: None,
+            points: vec![
+                LatLon::new(0., 179.),
+                LatLon::new(0., 180.),
+                LatLon::new(0., -179.),
+            ],
+            heights_m: vec![0., 320_000., 0.],
+            metrics: RayMetrics {
+                hop: 1,
+                arrival_hop: Some(1),
+                ..Default::default()
+            },
+            mode: Mode::X,
+        }]);
+        let style = Style {
+            landings: true,
+            ..Default::default()
+        };
+        let sets = [Set::sample(Color32::GREEN, tracks, style)];
+        let flat = Batch::globe(&sets, false, false);
+        let raised = Batch::globe(&sets, false, true);
+        let heat = Batch::globe(&sets, true, true);
+        assert!(raised.elevated && !flat.elevated);
+        assert_eq!(raised.bytes.len(), 3 * STRIDE);
+        assert_eq!(&raised.bytes[2 * STRIDE..], &flat.bytes[2 * STRIDE..]);
+        assert_eq!(&raised.bytes[..2 * STRIDE], &heat.bytes);
+        let peak_x = |b: &Batch| f32::from_ne_bytes(b.bytes[12..16].try_into().unwrap());
+        assert_eq!(peak_x(&flat), -1.);
+        assert!((peak_x(&raised) + 1. + 320. / hf_raytracers::EARTH as f32).abs() < 1e-6);
+
+        let view = globe(LatLon::new(0., 90.), 200.);
+        let rotated = globe(LatLon::new(0., 180.), 400.);
+        let key = |v, cpu, elevated| Projection::for_view(v, 1., &[], cpu, elevated);
+        assert!(key(view, false, true) == key(rotated, false, true));
+        for cpu in [false, true] {
+            assert!(key(view, cpu, true) != key(view, cpu, false));
+        }
+    }
+
+    #[test]
     fn unchanged_frames_reuse_the_texture_and_style_changes_redraw_it() {
         let ctx = Context::default();
         let view = globe(LatLon::new(30., 90.), 200.);
@@ -429,7 +540,7 @@ mod tests {
             unit(view.focus()),
             unit(LatLon::new(31., 90.)),
             Color32::BLUE,
-            0,
+            RayId::new(0, 0),
         );
         let batch = Arc::new(data);
         let frame = |renderer: &mut Renderer, view: MapView, style| {
@@ -471,6 +582,7 @@ mod tests {
         let batch = Arc::new(Batch {
             bytes: vec![0; 10_000 * STRIDE],
             runs: vec![(0, 10_000)],
+            ..Default::default()
         });
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 600.));
         let frame = |renderer: &mut Renderer, dx: f32| {
@@ -495,6 +607,7 @@ mod tests {
     #[test]
     fn layers_keep_separate_draw_ranges_and_point_colors() {
         let tracks = Arc::new(vec![Track {
+            parent: None,
             points: vec![LatLon::new(0., 0.), LatLon::new(0., 1.)],
             heights_m: vec![0., 0.],
             metrics: RayMetrics {
@@ -514,7 +627,7 @@ mod tests {
         b.index = 1;
         b.style.mode = true;
         let sets = [a, b];
-        let points = Batch::globe(&sets, false);
+        let points = Batch::globe(&sets, false, false);
         assert_eq!(points.runs, [(0, 1), (1, 1), (0, 1), (1, 1)]);
         let x = mode_color(Some(Mode::X));
         for (segment, color) in
@@ -525,13 +638,14 @@ mod tests {
         {
             assert_eq!(&segment[24..], &color.to_array());
         }
-        let heat = Batch::globe(&sets, true);
+        let heat = Batch::globe(&sets, true, false);
         assert_eq!(heat.runs, [(0, 1), (1, 1)]);
     }
 
     #[test]
     fn packed_segments_keep_separate_legs_and_append_only_ground_returns() {
         let leg = |lon, hop, arrival_hop, mode| Track {
+            parent: None,
             heights_m: vec![0., 0.],
             points: vec![LatLon::new(0., lon), LatLon::new(0., lon + 3.)],
             metrics: RayMetrics {
@@ -549,6 +663,7 @@ mod tests {
         let draw = |style: &Style| {
             Batch::globe(
                 &[Set::sample(Color32::BLUE, tracks.clone(), style.clone())],
+                false,
                 false,
             )
         };

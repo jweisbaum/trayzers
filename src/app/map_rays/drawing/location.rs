@@ -140,8 +140,8 @@ impl View {
 
 #[derive(Default)]
 struct Geometry {
-    segments: Vec<(Point, Point, Color32, usize)>,
-    returns: Vec<(Point, Color32, usize)>,
+    segments: Vec<(Point, Point, Color32, hover::RayId)>,
+    returns: Vec<(Point, Color32, hover::RayId)>,
     batch: Arc<gpu::Batch>,
 }
 
@@ -171,7 +171,8 @@ impl Geometry {
             }
         };
         for set in sets {
-            for track in set.tracks.iter() {
+            for (i, track) in set.tracks.iter().enumerate() {
+                let id = hover::RayId::new(set.index, i);
                 if set.style.ray(track) {
                     let tint = set.color(track, false);
                     let mut prev = None;
@@ -194,10 +195,10 @@ impl Geometry {
                                     if limit > 0.25 {
                                         let mut other = q;
                                         other[0] -= dx.signum();
-                                        data.segments.push((a, other, tint, set.index));
+                                        data.segments.push((a, other, tint, id));
                                         let mut other = a;
                                         other[0] += dx.signum();
-                                        data.segments.push((other, q, tint, set.index));
+                                        data.segments.push((other, q, tint, id));
                                     }
                                     continue;
                                 }
@@ -210,7 +211,7 @@ impl Geometry {
                             }
                         }
                         if a != q {
-                            data.segments.push((a, q, tint, set.index));
+                            data.segments.push((a, q, tint, id));
                         }
                     }
                 }
@@ -218,7 +219,7 @@ impl Geometry {
                     if let Some(&p) = track.points.last() {
                         let q = local(p, 0.);
                         if q[0].abs().max(q[1].abs()) <= limit {
-                            data.returns.push((q, set.color(track, true), set.index));
+                            data.returns.push((q, set.color(track, true), id));
                         }
                     }
                 }
@@ -244,12 +245,14 @@ pub(in crate::app::map_rays) struct Cache {
     worker: Option<JoinHandle<(Region, Geometry)>>,
     stale: bool,
     renderer: gpu::Renderer,
+    hover: hover::Cache,
     heat: heat::Heat,
     fallback: Option<(Camera, f32, Vec<Pen>, Shape)>,
 }
 
 impl Cache {
     pub(in crate::app::map_rays) fn invalidate(&mut self) {
+        self.hover.invalidate();
         self.ready = None;
         self.stale = self.worker.is_some();
         self.renderer.invalidate();
@@ -281,25 +284,25 @@ impl Overlay {
         !self.active.is_empty()
     }
 
-    pub(crate) fn street(&mut self, painter: &Painter, rect: Rect, map: &SlippyMap) {
-        self.station(painter, rect, View::street(map), None);
+    pub(crate) fn street(&mut self, painter: &Painter, response: &egui::Response, map: &SlippyMap) {
+        self.station(painter, response, View::street(map), None);
     }
 
     pub(crate) fn local_3d(
         &mut self,
         painter: &Painter,
-        rect: Rect,
+        response: &egui::Response,
         frame: Align,
         cam: OrbitCam,
         reach: f32,
         dem: Option<&Arc<Patch>>,
     ) {
-        let aspect = rect.aspect_ratio();
+        let aspect = response.rect.aspect_ratio();
         let pan = cam.target[0].hypot(cam.target[1]);
         let radius = pan + cam.dist + (cam.dist + 6. * reach) * (1. + aspect);
         self.station(
             painter,
-            rect,
+            response,
             View::Spatial {
                 frame,
                 matrix: cam.matrix(aspect, reach),
@@ -310,7 +313,14 @@ impl Overlay {
         );
     }
 
-    fn station(&mut self, painter: &Painter, rect: Rect, view: View, dem: Option<&Arc<Patch>>) {
+    fn station(
+        &mut self,
+        painter: &Painter,
+        response: &egui::Response,
+        view: View,
+        dem: Option<&Arc<Patch>>,
+    ) {
+        let rect = response.rect;
         let heat = self.preferences.heat;
         if !self.active.iter().any(Active::visible) {
             return;
@@ -354,7 +364,7 @@ impl Overlay {
                 &pens,
                 data.returns
                     .iter()
-                    .filter_map(|&(p, _, i)| Some((segment(&matrix, rect, p, p)?[0], i))),
+                    .filter_map(|&(p, _, id)| Some((segment(&matrix, rect, p, p)?[0], id.layer()))),
             );
             if data.segments.is_empty() {
                 return;
@@ -374,11 +384,14 @@ impl Overlay {
             }
             painter.add(cache.fallback.as_ref().unwrap().3.clone());
         }
+        if let Some(index) = cache.hover.index(response, camera, &data.batch) {
+            index.inspect(painter, response, &self.active, &self.rows);
+        }
     }
 }
 // Clip in homogeneous coordinates before dividing by w. Even the first sample
 // after launch can lie kilometres beyond the camera, or behind the viewer.
-fn segment(m: &[f32; 16], rect: Rect, a: Point, b: Point) -> Option<[Pos2; 2]> {
+pub(super) fn segment(m: &[f32; 16], rect: Rect, a: Point, b: Point) -> Option<[Pos2; 2]> {
     let project = |p: Point| -> [f32; 4] {
         std::array::from_fn(|i| m[i] * p[0] + m[i + 4] * p[1] + m[i + 8] * p[2] + m[i + 12])
     };
@@ -413,7 +426,7 @@ impl Geometry {
         let mut tess = Tessellator::new(dpi, Default::default(), [1, 1], vec![]);
         tess.set_clip_rect(rect);
         for &(a, b, tint, i) in &self.segments {
-            let pen = pens[i];
+            let pen = pens[i.layer()];
             if let Some(points) = segment(&matrix, rect, a, b) {
                 let stroke = Stroke::new(pen.width, tint.gamma_multiply(pen.opacity()));
                 tess.tessellate_shape(Shape::line_segment(points, stroke), &mut mesh);
@@ -423,7 +436,7 @@ impl Geometry {
             return Shape::mesh(mesh);
         }
         for &(p, tint, i) in &self.returns {
-            let pen = pens[i];
+            let pen = pens[i.layer()];
             if let Some([at, _]) = segment(&matrix, rect, p, p) {
                 for (extra, color) in [(1.5, Color32::BLACK), (0.65, tint)] {
                     let dot = Shape::circle_filled(
@@ -480,6 +493,7 @@ mod tests {
                     .map(|i| {
                         let p = crate::geo::destination(origin, i as f64 * 0.036, 0.00002);
                         Track {
+                            parent: None,
                             points: vec![origin, p],
                             heights_m: vec![0., 20.],
                             metrics: RayMetrics {
@@ -539,6 +553,7 @@ mod tests {
         let id = slices.graph_layers().next().unwrap().1.id;
         overlay.add(Key::Slice(id));
         overlay.active[0].tracks = Some(Arc::new(vec![Track {
+            parent: None,
             points: vec![origin, frame.locate(20., 0.), frame.locate(80., 0.)],
             heights_m: vec![0., 100., 0.],
             metrics: RayMetrics {
@@ -554,7 +569,8 @@ mod tests {
             loop {
                 let mut output = ctx.run_ui(Default::default(), |ui| {
                     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420., 640.));
-                    overlay.local_3d(ui.painter(), rect, frame, cam, 300., None);
+                    let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                    overlay.local_3d(ui.painter(), &response, frame, cam, 300., None);
                 });
                 output.textures_delta.clear();
                 if overlay.local.ready.is_some() {

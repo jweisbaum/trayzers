@@ -3,14 +3,38 @@
 //! Only dedicated workers wait here. The UI and Rayon pool must stay available.
 use crate::job_log::Job;
 use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
-    Condvar, LazyLock, Mutex,
+    Arc, Condvar, LazyLock, Mutex, Weak,
 };
+
+trait Connection: Send + Sync {
+    fn interrupt(&self);
+}
+
+impl Connection for ureq::Agent {
+    fn interrupt(&self) {
+        // Clones share the pool, including sockets waiting for headers or body data.
+        self.clone().shutdown();
+    }
+}
+
+impl Connection for TcpStream {
+    fn interrupt(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+}
+
+#[derive(Default)]
+struct State {
+    count: usize,
+    connections: Vec<Weak<dyn Connection>>,
+}
 
 #[derive(Default)]
 struct Gate {
-    count: Mutex<usize>,
+    state: Mutex<State>,
     epoch: AtomicU64,
     workers: AtomicUsize,
     ready: Condvar,
@@ -21,9 +45,9 @@ pub(crate) struct Guard<'a>(&'a Gate);
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        let mut count = self.0.count.lock().unwrap();
-        *count -= 1;
-        if *count == 0 {
+        let mut state = self.0.state.lock().unwrap();
+        state.count -= 1;
+        if state.count == 0 {
             self.0.epoch.fetch_add(1, Ordering::Release);
             self.0.ready.notify_all();
         }
@@ -45,18 +69,37 @@ impl Drop for Attempt<'_> {
 
 impl Gate {
     fn enter(&self) -> Guard<'_> {
-        let mut count = self.count.lock().unwrap();
-        if *count == 0 {
+        let mut state = self.state.lock().unwrap();
+        state.count += 1;
+        if state.count == 1 {
             self.epoch.fetch_add(1, Ordering::Release);
+            let connections = std::mem::take(&mut state.connections);
+            drop(state);
+            for connection in connections.into_iter().filter_map(|c| c.upgrade()) {
+                connection.interrupt();
+            }
         }
-        *count += 1;
         Guard(self)
+    }
+
+    // Never wait here. Requests can run on Rayon, or inside a registered
+    // worker that must unwind before a benchmark can start. The owner retries.
+    fn register<T: Connection + 'static>(&self, client: T) -> Result<Arc<T>, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.count != 0 {
+            return Err("Download interrupted.".into());
+        }
+        let client = Arc::new(client);
+        let weak = Arc::downgrade(&client);
+        state.connections.retain(|c| c.strong_count() != 0);
+        state.connections.push(weak);
+        Ok(client)
     }
 
     fn begin(&self) -> Attempt<'_> {
         let _lock = self
             .ready
-            .wait_while(self.count.lock().unwrap(), |n| *n != 0)
+            .wait_while(self.state.lock().unwrap(), |s| s.count != 0)
             .unwrap();
         // Register before releasing the lock shared with enter(), so no
         // worker can slip in after the benchmark observes an idle gate.
@@ -89,6 +132,20 @@ impl Gate {
 
 static BACKGROUND: LazyLock<Gate> = LazyLock::new(Gate::default);
 static VERIFICATION: LazyLock<Gate> = LazyLock::new(Gate::default);
+
+/// Live Verify pauses other downloads but needs its own WSPR request until
+/// a foreground raytrace takes priority. Keep the handle through body reads.
+pub(crate) fn http(agent: ureq::Agent) -> Result<Arc<ureq::Agent>, String> {
+    BACKGROUND.register(agent)
+}
+
+pub(crate) fn verify_http(agent: ureq::Agent) -> Result<Arc<ureq::Agent>, String> {
+    VERIFICATION.register(agent)
+}
+
+pub(crate) fn stream(socket: TcpStream) -> Result<Arc<TcpStream>, String> {
+    BACKGROUND.register(socket)
+}
 
 pub(crate) type Trace = (Guard<'static>, Guard<'static>);
 
@@ -176,7 +233,7 @@ pub(crate) fn run<T, E: std::fmt::Display>(
     let name = label.into();
     let (job, result) = BACKGROUND.retry(
         || {
-            let job = Job::start(&name);
+            let job = Job::background(&name);
             (job, work())
         },
         |(job, _)| job.cancel(),
@@ -189,6 +246,21 @@ pub(crate) fn run<T, E: std::fmt::Display>(
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn pause_disconnects_a_live_spot_stream() {
+        let gate = Gate::default();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let stream = gate.register(client).unwrap();
+        let (mut peer, _) = server.accept().unwrap();
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let _pause = gate.enter();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        // The worker can still hold its handle when the server sees EOF.
+        drop(stream);
+    }
 
     #[test]
     fn interrupted_work_restarts_once_after_the_last_trace() {

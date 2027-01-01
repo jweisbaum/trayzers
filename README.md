@@ -126,6 +126,23 @@ Zoom out to see the whole Earth. *Go to A*, *Go to B* and
 *Midpoint* (the last two when there is a station B) centre it on a station or
 on the middle of the short path.
 
+When a ray layer has visible lines, select **Globe** and turn on **3D rays**
+at the bottom of the view. The globe draws each path at its recorded
+altitudes, at the same scale as Earth. Soft shading darkens the rim and
+makes high arcs stand out. The light stays above and to the left as you
+rotate the globe, independently of the day/night layer. Bring the path
+near the horizon for a side view. Earth hides sections behind it, while
+high arcs can remain visible above the rim. Ground returns and heat maps
+stay on the surface. Turn **3D rays** off to see surface tracks again.
+
+Hover over a ray or an individual ground return to highlight its path and
+see the launch angles, hop, modes, peak altitude and available link measurements.
+The highlighted path includes earlier visible hops when the route can be
+identified. At crossings, the nearest ray wins, with the topmost ray breaking
+ties. This works on the azimuthal map, Mercator map, globe and both location
+views. A heat map combines many returns, so only its visible ray lines can
+be inspected individually.
+
 *Location view* shows the surroundings of station A or B in 2D or 3D, as on
 a location's page in the Library. You can toggle the map, elevation (DEM),
 LiDAR scan, terrain horizon, noise sources, azimuth ring and each antenna
@@ -423,8 +440,8 @@ that appear on the map or contribute to the heat map. Each set has its own
   estimated reflecting region. **Mixed** paths visit both E and F2.
 
 The **Rays** checkbox in Location view hides or shows the selected overlays
-there. In 3D, the view uses the stored ray heights near the station. Use a
-slice or Graph Playground to see the full paths.
+there. In 3D, the view uses the stored ray heights near the station. Use
+**3D rays** on the globe, a slice or Graph Playground to see the full paths.
 
 ### GPU acceleration
 
@@ -1111,6 +1128,12 @@ by status, or click a job name to read the full details. Downloads, refreshes,
 retries, raytraces and benchmark runs each have their own entries. The log
 opens as a full page like Library and Settings. Choose **Back** to return
 to the map. The history stays available until you quit the app.
+
+During a raytrace the bottom bar shows **Downloads paused**. Hover over it
+to see waiting tasks. Trayzers closes active background transfers and waits
+until the last raytrace finishes or is cancelled before retrying. The log
+marks interrupted attempts as **Cancelled**. A retry may download the file
+again from the beginning.
 
 ### Import and export raytraces
 

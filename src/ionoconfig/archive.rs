@@ -167,12 +167,12 @@ impl Downloads {
     pub fn progress(&self, ui: &mut egui::Ui) {
         if let Some(job) = &self.active {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
-                ui.label(format!(
-                    "{} · {}",
-                    job.name,
-                    job.progress.status.lock().unwrap()
-                ));
+                if crate::priority::active() && !job.progress.cancel.load(Relaxed) {
+                    ui.label(format!("{} · {}", job.name, tr("Paused")));
+                } else {
+                    ui.spinner();
+                    ui.label(format!("{} · {}", job.name, job.progress.status.lock().unwrap()));
+                }
                 if ui
                     .add_enabled(
                         !job.progress.cancel.load(Relaxed),
@@ -213,7 +213,7 @@ impl IonoConfigStore {
             let valid = selection.valid.format("%Y-%m-%d %H:%M");
             format!("Download · {source} · {name} · {valid} UTC")
         };
-        let activity = crate::job_log::Job::start(label);
+        let activity = crate::job_log::Job::background(label);
         let worker = std::thread::Builder::new()
             .name("archive-download".into())
             .spawn(move || {

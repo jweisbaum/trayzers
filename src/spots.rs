@@ -649,9 +649,9 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn get(url: &str) -> Result<(u16, String), String> {
+fn get(agent: &ureq::Agent, url: &str) -> Result<(u16, String), String> {
     let host = url.split('/').nth(2).unwrap_or(url);
-    let mut resp = agent().get(url).call().map_err(|e| format!("{host}: {e}"))?;
+    let mut resp = agent.get(url).call().map_err(|e| format!("{host}: {e}"))?;
     let status = resp.status().as_u16();
     let text = resp
         .body_mut()
@@ -718,8 +718,13 @@ pub fn parse_wspr(tsv: &str) -> Vec<Spot> {
         .collect()
 }
 
-pub(crate) fn wspr_rows(q: &str) -> Result<String, String> {
-    let (status, text) = get(&format!("https://db1.wspr.live/?query={}", percent_encode(q)))?;
+pub(crate) fn verify_wspr_rows(q: &str) -> Result<String, String> {
+    let client = crate::priority::verify_http(agent())?;
+    wspr_rows(&client, q)
+}
+
+fn wspr_rows(client: &ureq::Agent, q: &str) -> Result<String, String> {
+    let (status, text) = get(client, &format!("https://db1.wspr.live/?query={}", percent_encode(q)))?;
     if status != 200 {
         return Err(format!(
             "wspr.live: status {status}: {}",
@@ -731,7 +736,8 @@ pub(crate) fn wspr_rows(q: &str) -> Result<String, String> {
 
 fn fetch_wspr(window_min: u32) -> Result<(Vec<Spot>, Option<u64>), String> {
     let rows = wspr_query(window_min);
-    let spots = parse_wspr(&wspr_rows(&rows)?);
+    let client = crate::priority::http(agent())?;
+    let spots = parse_wspr(&wspr_rows(&client, &rows)?);
     let total = Some(spots.len() as u64);
     Ok((spots, total))
 }
@@ -753,7 +759,8 @@ impl Rbn {
                 "https://www.reversebeacon.net/spots.php?h={}&ma=900&s={}&r={RBN_ROWS}",
                 self.version, self.last
             );
-            let (status, text) = get(&url)?;
+            let client = crate::priority::http(agent())?;
+            let (status, text) = get(&client, &url)?;
             let v: Value = serde_json::from_str(&text)
                 .map_err(|e| format!("reversebeacon.net: status {status}, not JSON: {e}"))?;
             let version = v.get("ver_h").and_then(Value::as_str).unwrap_or("");
@@ -933,19 +940,26 @@ fn psk_session(
 ) -> Result<(), String> {
     use std::io::{BufRead, Read, Write};
     use std::net::{TcpStream, ToSocketAddrs};
+    if wanted().is_none() {
+        return Ok(());
+    }
     let err = |what: &str, e: std::io::Error| format!("mqtt.pskreporter.info: {what}: {e}");
     let addr = PSK_HOST
         .to_socket_addrs()
         .map_err(|e| err("lookup", e))?
         .next()
         .ok_or("mqtt.pskreporter.info: no address")?;
+    if wanted().is_none() {
+        return Ok(());
+    }
     let stream =
         TcpStream::connect_timeout(&addr, Duration::from_secs(20)).map_err(|e| err("connect", e))?;
+    let stream = crate::priority::stream(stream)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| err("socket", e))?;
-    let mut out = stream.try_clone().map_err(|e| err("socket", e))?;
-    let mut input = std::io::BufReader::with_capacity(1 << 16, stream);
+    let mut out = &*stream;
+    let mut input = std::io::BufReader::with_capacity(1 << 16, &*stream);
 
     // The program's name and something random, as the service asks; nothing
     // about the user.

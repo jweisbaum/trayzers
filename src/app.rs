@@ -676,6 +676,39 @@ enum ViewKind {
     Interactive,
 }
 
+const VIEW_TAB_HEIGHT: f32 = 20.;
+const VIEW_TAB_MARGIN: f32 = 4.;
+
+fn map_readout_rect(mut area: Rect, view_count: usize) -> Rect {
+    if view_count > 1 {
+        area.max.y -= VIEW_TAB_HEIGHT + VIEW_TAB_MARGIN;
+    }
+    area
+}
+
+/// A queued download can remain in its worker's progress list while its
+/// network request has been interrupted. Keep the cancel action available.
+fn paused_downloads(ui: &mut egui::Ui, tasks: &[(String, Option<f32>)]) -> bool {
+    let terrain = tasks.iter().any(|(label, _)| label.starts_with("Terrain,"));
+    let width = if terrain { (ui.available_width() - 28.).max(0.) } else { ui.available_width() };
+    let response = ui.allocate_ui(egui::vec2(width, ui.spacing().interact_size.y), |ui| {
+        ui.add(
+            egui::Label::new(egui::RichText::new(tr("Downloads paused")).small())
+                .truncate()
+                .show_tooltip_when_elided(tasks.is_empty()),
+        )
+    }).inner;
+    if !tasks.is_empty() {
+        response.on_hover_ui(|ui| {
+            ui.strong(tr("Downloads paused"));
+            for (label, _) in tasks {
+                ui.label(tr(label));
+            }
+        });
+    }
+    terrain && ui.small_button("×").on_hover_text(tr("Cancel the terrain downloads")).clicked()
+}
+
 impl ViewKind {
     fn label(self) -> &'static str {
         match self {
@@ -1963,6 +1996,23 @@ impl TrayzersApp {
         Some(self.locations.items()[i].name.clone())
     }
 
+    fn draw_station_b(&self, painter: &egui::Painter, view: &MapView, labels: &mut Labeler, color: Color32) {
+        let Some(target) = self.slice_target else { return };
+        let Some(pos) = view.to_screen(target) else { return };
+        painter.circle_stroke(pos, 6.0, Stroke::new(2.0, color));
+        painter.circle_stroke(pos, 6.0, Stroke::new(0.8, Color32::BLACK));
+        let role = if self.tx_is_a { "RX" } else { "TX" };
+        let name = self.station_name(1).unwrap_or_else(|| {
+            format!(
+                "{}°, {}° {}",
+                layers::fmt_deg(round6(target.lat)),
+                layers::fmt_deg(round6(target.lon)),
+                geo::maidenhead::encode(target, 6)
+            )
+        });
+        labels.near(painter, pos, &format!("B · {role} · {name}"), &self.style.small_font, color);
+    }
+
     /// Exchange stations A and B. Roles travel with the locations, so the
     /// transmitter stays the same place.
     fn swap_stations(&mut self) {
@@ -2538,6 +2588,8 @@ impl TrayzersApp {
         if self.live_verify.running() {
             tasks.push((tr("Live Verify").to_owned(), self.live_verify.progress()));
         }
+        // Live Verify needs its own reports while ordinary polling is paused.
+        let foreground = if crate::priority::tracing() { 0 } else { tasks.len() };
         if let Some((pct, cancelling)) = self.iono_configs.runs.progress() {
             let label = match pct {
                 _ if cancelling => "Cancelling SAMI3".to_owned(),
@@ -2622,6 +2674,7 @@ impl TrayzersApp {
             tasks.push(("Elevation download".to_owned(), None));
         }
 
+        let paused = crate::priority::active().then(|| tasks.split_off(foreground));
         let mut cancel_terrain = false;
         ui.horizontal(|ui| {
             ui.set_height(22.0);
@@ -2693,7 +2746,9 @@ impl TrayzersApp {
                 self.layer_time_warning(ui);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let transferring = self.transfers.status(ui);
-                    if !transferring && tasks.is_empty() && ui.available_width() >= 145. {
+                    if let Some(waiting) = &paused {
+                        cancel_terrain = paused_downloads(ui, waiting);
+                    } else if !transferring && tasks.is_empty() && ui.available_width() >= 145. {
                         ui.small(
                             egui::RichText::new(tr("No background downloads"))
                                 .color(Color32::from_gray(120)),
@@ -2734,7 +2789,7 @@ impl TrayzersApp {
             self.terrain_failed.extend(self.terrain_queue.drain(..));
             self.terrain_job.cancel();
         }
-        if !tasks.is_empty() {
+        if !tasks.is_empty() || paused.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
     }
@@ -2860,7 +2915,7 @@ impl TrayzersApp {
                     let terrain = if entry.terrain_file.is_some() {
                         tr("terrain saved")
                     } else if self.terrain_job_for.as_deref() == Some(entry.id.as_str()) {
-                        tr("terrain downloading…")
+                        if crate::priority::active() { tr("terrain queued") } else { tr("terrain downloading…") }
                     } else if self.terrain_queue.iter().any(|q| q == &entry.id) {
                         tr("terrain queued")
                     } else {
@@ -2904,20 +2959,27 @@ impl TrayzersApp {
                 });
                 let a = &self.adhoc[slot];
                 let mut have = Vec::new();
+                let paused = crate::priority::active();
                 match terrain_state(&format!("draft:{key}")) {
                     TerrainState::Saved => have.push(tr("terrain downloaded").to_owned()),
+                    TerrainState::Fetching(_) if paused => have.push(tr("terrain queued").to_owned()),
                     TerrainState::Fetching(p) => have.push(format!("terrain {p}")),
                     TerrainState::Queued => have.push(tr("terrain queued").to_owned()),
                     TerrainState::Failed => have.push(tr("terrain failed").to_owned()),
                     TerrainState::Missing => {}
                 }
-                if self.adhoc_soil.is_running(key) {
-                    have.push(tr("soil lookup…").to_owned());
+                let soil = self.adhoc_soil.is_running(key);
+                let noise = self.adhoc_noise.is_running(key);
+                if paused && (soil || noise) {
+                    have.push(tr("Downloads paused").to_owned());
+                }
+                if soil {
+                    if !paused { have.push(tr("soil lookup…").to_owned()); }
                 } else if let Some((eps, sigma)) = a.soil.ground(p) {
                     have.push(format!("soil {}", crate::soil::ground_label(eps, sigma)));
                 }
-                if self.adhoc_noise.is_running(key) {
-                    have.push(tr("noise lookup…").to_owned());
+                if noise {
+                    if !paused { have.push(tr("noise lookup…").to_owned()); }
                 } else if let Some(e) = a.noise.estimate_for(p) {
                     have.push(format!("{:.2} dwellings/ha", e.per_ha));
                 }
@@ -3059,6 +3121,7 @@ impl TrayzersApp {
                     return;
                 }
                 let what = match st {
+                    (_, _, true) if crate::priority::active() => tr("Paused").to_owned(),
                     (_, _, true) => "fetching…".to_owned(),
                     (_, Some(e), _) => {
                         let short: String = e.chars().take(96).collect();
@@ -3741,6 +3804,7 @@ impl TrayzersApp {
                 format!("refreshed every {} min", every.as_secs() / 60)
             };
             let text = match st {
+                (_, _, true) | (None, None, _) if crate::priority::active() => tr("Downloads paused").to_owned(),
                 (_, Some(e), _) => format!("error: {e}"),
                 (Some(a), None, f) => format!(
                     "{stamp}{}fetched {} min ago{} · {pace}",
@@ -4076,6 +4140,7 @@ impl TrayzersApp {
                 d.iter().filter(|s| s.age_min <= 180.0).count(),
                 a.as_secs() / 60
             ),
+            _ if crate::priority::active() => tr("Downloads paused").to_owned(),
             _ => "first download under way…".to_owned(),
         };
         ui.indent("ls", |ui| {
@@ -4109,6 +4174,7 @@ impl TrayzersApp {
                 })
                 .unwrap_or_default();
             let text = match (f, err, age) {
+                (true, _, _) if crate::priority::active() => tr("Downloads paused").to_owned(),
                 (true, _, _) => "fetching…".to_owned(),
                 (_, Some(e), _) => format!("error: {e}"),
                 (_, None, Some(a)) => format!("{stamp} · fetched {} min ago", a.as_secs() / 60),
@@ -4272,7 +4338,8 @@ impl TrayzersApp {
         if self.terrain_result.is_none() {
             find::missing(ui, "Terrain analysis", "");
             ui.small(if self.terrain_job.is_running() || !self.terrain_queue.is_empty() {
-                tr("Terrain is downloading; progress is in the bar at the bottom.")
+                if crate::priority::active() { tr("Downloads paused") }
+                else { tr("Terrain is downloading; progress is in the bar at the bottom.") }
             } else if self.stations[0].is_some() {
                 tr("No terrain saved for station A's location yet.")
             } else if self.center_set {
@@ -4869,6 +4936,7 @@ impl TrayzersApp {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         rect: Rect,
+        mut readout: Rect,
         indicator: &mut slice::MapIndicator,
     ) {
         use layers::Alt;
@@ -4990,7 +5058,8 @@ impl TrayzersApp {
         if !self.map_rasters.ray_field() {
             self.ray_maps.draw(ctx, &painter, &view, a, self.tx_is_a, true);
         }
-        self.map_rasters.draw_fields(&painter, &view, &response);
+        self.map_rasters.draw_fields(&painter, &view);
+        self.map_rays.shade_globe(&painter, &view);
         if self.layers.country_outlines { self.outlines[1].paint(&painter, view); }
 
         let now = Utc::now();
@@ -5113,7 +5182,7 @@ impl TrayzersApp {
                 layers::path_shapes(&view, &path, stroke, 1.0),
             );
         }
-        self.map_rays.draw(&painter, &view);
+        let ray_hovered = self.map_rays.draw(&painter, &view, &response);
         if self.layers.locations {
             let b_id = self.stations[1].as_ref().map(|p| p.location.as_str());
             let marks: Vec<(LatLon, &str)> = self
@@ -5156,29 +5225,7 @@ impl TrayzersApp {
         }
         if let Some((az_path, max_km)) = guide {
             let cyan = Color32::from_rgb(80, 220, 255);
-            if let Some((t, tp)) = self
-                .slice_target
-                .and_then(|t| Some((t, view.to_screen(t)?)))
-            {
-                painter.circle_stroke(tp, 6.0, Stroke::new(2.0, cyan));
-                painter.circle_stroke(tp, 6.0, Stroke::new(0.8, Color32::BLACK));
-                let role = if self.tx_is_a { "RX" } else { "TX" };
-                let name = self.station_name(1).unwrap_or_else(|| {
-                    format!(
-                        "{}°, {}° {} (not saved)",
-                        layers::fmt_deg(round6(t.lat)),
-                        layers::fmt_deg(round6(t.lon)),
-                        geo::maidenhead::encode(t, 6)
-                    )
-                });
-                labels.near(
-                    &painter,
-                    tp,
-                    &format!("B · {role} · {name}"),
-                    &style.small_font,
-                    cyan,
-                );
-            }
+            self.draw_station_b(&painter, &view, &mut labels, cyan);
             if self.slice_midpoints {
                 let gold = Color32::from_rgb(255, 215, 120);
                 let (len, p) = self.path_midpoints()[usize::from(self.slice_long_path)];
@@ -5236,11 +5283,7 @@ impl TrayzersApp {
             }
         }
 
-        // Keep labels and legends above the draggable tab.
-        let mut readout = rect;
-        if self.expanded.is_none() {
-            readout.max.y -= 24.;
-        }
+        self.map_rays.globe_toggle(ui, alt, &mut readout);
         let painter = ui.painter_at(rect);
         if !self.map_rasters.ray_field() {
             self.ray_maps.legend(&painter, readout, style, a, self.tx_is_a);
@@ -5249,13 +5292,15 @@ impl TrayzersApp {
             .hover_pos()
             .and_then(|p| view.unproject(p))
         {
-            self.map_rasters.hover(&response, p);
-            if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
-                self.ray_maps.hover(&response, p, a, self.tx_is_a);
-            }
-            self.hist_tooltip(&response, p);
-            if let Some(pos) = response.hover_pos() {
-                self.spot_tooltip(&response, &view, pos);
+            if !ray_hovered {
+                self.map_rasters.hover(&response, 1, p);
+                if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
+                    self.ray_maps.hover(&response, p, a, self.tx_is_a);
+                }
+                self.hist_tooltip(&response, p);
+                if let Some(pos) = response.hover_pos() {
+                    self.spot_tooltip(&response, &view, pos);
+                }
             }
             let d_km = angular_distance(a, p) * EARTH_RADIUS_KM;
             let az = bearing(a, p);
@@ -5387,8 +5432,8 @@ impl TrayzersApp {
             let caption = format!(":: {title}");
             let font = egui::FontId::proportional(crate::MIN_FONT_PT);
             let width = ctx.fonts_mut(|f| f.layout_no_wrap(caption.clone(), font.clone(), Color32::WHITE).size().x);
-            let size = Vec2::new((width + 18.).max(132.).min(w), 20.0);
-            let home = Pos2::new(full.left() + w * (k as f32 + 0.5) - size.x / 2.0, full.bottom() - size.y - 4.0);
+            let size = Vec2::new((width + 18.).max(132.).min(w), VIEW_TAB_HEIGHT);
+            let home = Pos2::new(full.left() + w * (k as f32 + 0.5) - size.x / 2.0, full.bottom() - size.y - VIEW_TAB_MARGIN);
             let id = egui::Id::unique(("view_tab", kind.label()));
             let area = egui::Area::new(id)
                 .order(egui::Order::Foreground)
@@ -5487,11 +5532,12 @@ impl TrayzersApp {
         self.view_tabs(ctx, full, &shown);
         for &kind in &shown {
             let col = column(kind).unwrap();
+            let readout = map_readout_rect(col, shown.len());
             ui.scope_builder(egui::UiBuilder::new().id_salt(kind.label()).max_rect(col), |ui| {
                 ui.shrink_clip_rect(col);
                 match kind {
-                    ViewKind::Azimuth => self.azimuth_area(ctx, ui, indicator, col),
-                    ViewKind::Interactive => self.alt_map_area(ctx, ui, col, indicator),
+                    ViewKind::Azimuth => self.azimuth_area(ctx, ui, indicator, col, readout),
+                    ViewKind::Interactive => self.alt_map_area(ctx, ui, col, readout, indicator),
                     ViewKind::Location => self.location_view_area(ui, col),
                 }
                 expand_pane(ui, &mut self.expanded, Expanded::Map(kind), Some(col.left_top() + Vec2::splat(7.)));
@@ -5505,6 +5551,7 @@ impl TrayzersApp {
         ui: &mut egui::Ui,
         indicator: &mut slice::MapIndicator,
         avail: Rect,
+        readout: Rect,
     ) {
         let side = avail.width().min(avail.height());
         if side < 80.0 {
@@ -5789,7 +5836,7 @@ impl TrayzersApp {
         if !self.map_rasters.ray_field() {
             self.ray_maps.draw(ctx, &painter, &view, self.center, self.tx_is_a, false);
         }
-        self.map_rasters.draw_fields(&ui.painter_at(disc), &view, &response);
+        self.map_rasters.draw_fields(&ui.painter_at(disc), &view);
         if self.layers.country_outlines { self.outlines[0].paint(&painter, view); }
         let style = &self.style;
         let subsolar = sun::subsolar_point(now);
@@ -5961,7 +6008,7 @@ impl TrayzersApp {
                 indicator.guide(&painter, &view, map_hover(&response), dashes);
             }
         }
-        self.map_rays.draw(&ui.painter_at(disc), &view);
+        let ray_hovered = self.map_rays.draw(&ui.painter_at(disc), &view, &response);
         if self.layers.locations {
             let b_id = self.stations[1].as_ref().map(|p| p.location.as_str());
             let marks: Vec<(LatLon, &str)> = self
@@ -6002,31 +6049,7 @@ impl TrayzersApp {
         }
         if let Some((az_path, max_km)) = guide {
             let cyan = Color32::from_rgb(80, 220, 255);
-            let target_px = self.slice_target.and_then(|t| view.to_screen(t));
-            if let Some(tp) = target_px {
-                painter.circle_stroke(tp, 6.0, Stroke::new(2.0, cyan));
-                painter.circle_stroke(tp, 6.0, Stroke::new(0.8, Color32::BLACK));
-                let role = if self.tx_is_a { "RX" } else { "TX" };
-                let name = self.station_name(1).or_else(|| {
-                    self.slice_target.map(|t| {
-                        format!(
-                            "{}°, {}° {} (not saved)",
-                            layers::fmt_deg(round6(t.lat)),
-                            layers::fmt_deg(round6(t.lon)),
-                            geo::maidenhead::encode(t, 6)
-                        )
-                    })
-                });
-                if let Some(name) = name {
-                    labels.near(
-                        &painter,
-                        tp,
-                        &format!("B · {role} · {name}"),
-                        &style.small_font,
-                        cyan,
-                    );
-                }
-            }
+            self.draw_station_b(&painter, &view, &mut labels, cyan);
             if self.slice_midpoints {
                 // The midpoint of the selected path only.
                 let gold = Color32::from_rgb(255, 215, 120);
@@ -6099,7 +6122,7 @@ impl TrayzersApp {
         }
 
         // Hovering the horizon ring: angular elevation at that azimuth.
-        if ring_on {
+        if ring_on && !ray_hovered {
             if let (Some(pos), Some(t)) = (map_hover(&response), &self.terrain_result) {
                 let g = layers::RingGeometry::new(radius_px, t);
                 let v = pos - center_px;
@@ -6155,25 +6178,27 @@ impl TrayzersApp {
         }
 
         if !self.map_rasters.ray_field() {
-            self.ray_maps.legend(&painter, avail, style, self.center, self.tx_is_a);
+            self.ray_maps.legend(&painter, readout, style, self.center, self.tx_is_a);
         }
         if let Some(g) = self.models2_map_layer() {
-            g.draw_legend(&painter, avail, style);
+            g.draw_legend(&painter, readout, style);
         }
         if let Some(h) = self.models2_hist_layer() {
             h.draw(&ui.painter_at(disc), &view, style);
-            h.draw_legend(&painter, avail, style);
+            h.draw_legend(&painter, readout, style);
         }
 
         // Cursor readout.
         if let Some(pos) = map_hover(&response) {
             if let Some(p) = view.unproject(pos) {
-                self.map_rasters.hover(&response, p);
-                if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
-                    self.ray_maps.hover(&response, p, self.center, self.tx_is_a);
+                if !ray_hovered {
+                    self.map_rasters.hover(&response, 0, p);
+                    if !self.map_rasters.ray_field() || self.map_rasters.ray_value() {
+                        self.ray_maps.hover(&response, p, self.center, self.tx_is_a);
+                    }
+                    self.hist_tooltip(&response, p);
+                    self.spot_tooltip(&response, &view, pos);
                 }
-                self.hist_tooltip(&response, p);
-                self.spot_tooltip(&response, &view, pos);
                 let d_km = angular_distance(self.center, p) * EARTH_RADIUS_KM;
                 let az = bearing(self.center, p);
                 let lp = (az + 180.0).rem_euclid(360.0);
@@ -6189,7 +6214,7 @@ impl TrayzersApp {
                 );
                 layers::label(
                     &painter,
-                    Pos2::new(avail.left() + 10.0, avail.bottom() - 8.0),
+                    Pos2::new(readout.left() + 10.0, readout.bottom() - 8.0),
                     Align2::LEFT_BOTTOM,
                     &text,
                     &style.label_font,
@@ -6201,7 +6226,7 @@ impl TrayzersApp {
         if self.layers.osm {
             layers::label(
                 &painter,
-                Pos2::new(avail.right() - 8.0, avail.bottom() - 8.0),
+                Pos2::new(readout.right() - 8.0, readout.bottom() - 8.0),
                 Align2::RIGHT_BOTTOM,
                 "© OpenStreetMap contributors",
                 &style.small_font,
@@ -6267,6 +6292,7 @@ impl TrayzersApp {
             ui.separator();
             let (age, err, fetching) = self.feeds.indices.status();
             let st = match (fetching, err, age) {
+                (true, _, _) if crate::priority::active() => tr("Downloads paused").to_owned(),
                 (true, _, _) => "fetching…".to_owned(),
                 (_, Some(e), _) => format!("error: {e}"),
                 (_, None, Some(a)) => format!(
@@ -7010,7 +7036,7 @@ impl TrayzersApp {
                                 continue;
                             }
                             let label = format!("SoilGrids · {:.4}, {:.4}", p.lat, p.lon);
-                            let got = crate::job_log::run(label, || crate::soil::fetch_soilgrids(*p));
+                            let got = crate::job_log::download_task(label, || crate::soil::fetch_soilgrids(*p));
                             if interrupted() { break; }
                             match &got {
                                 Ok(_) => fetched += 1,
@@ -9374,6 +9400,23 @@ fn spot_sources_show_only_the_band_key_when_enabled() {
 #[cfg(test)]
 mod slice_layout_tests {
     use super::*;
+
+    #[test]
+    fn paused_downloads_keep_the_terrain_cancel_button() {
+        let ctx = egui::Context::default();
+        let tasks = [("Terrain, centre: tiles 2/30".to_string(), Some(0.07)), ("WAM-IPE".to_string(), None)];
+        for queued in [&tasks[..], &tasks[1..]] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.horizontal(|ui| { paused_downloads(ui, queued); });
+            });
+            out.textures_delta.clear();
+            let shown = |label: &str| out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label)
+            });
+            assert!(shown("Downloads paused"));
+            assert_eq!(shown("×"), queued.len() == 2);
+        }
+    }
 
     #[test]
     fn loaded_spots_keep_only_selected_placements_at_the_reported_positions() {

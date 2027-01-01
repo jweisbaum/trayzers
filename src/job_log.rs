@@ -12,6 +12,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
     Running,
+    Paused,
     Succeeded,
     Failed,
     Cancelled,
@@ -21,6 +22,7 @@ impl Status {
     fn label(self) -> &'static str {
         match self {
             Self::Running => "Running",
+            Self::Paused => "Paused",
             Self::Succeeded => "Succeeded",
             Self::Failed => "Failed",
             Self::Cancelled => "Cancelled",
@@ -38,7 +40,7 @@ impl Status {
                 }
             }
             Self::Failed => ui.visuals().error_fg_color,
-            Self::Cancelled => ui.visuals().warn_fg_color,
+            Self::Paused | Self::Cancelled => ui.visuals().warn_fg_color,
         }
     }
 }
@@ -51,6 +53,7 @@ struct Entry {
     clock: Instant,
     finished: Option<(DateTime<Utc>, Duration)>,
     status: Status,
+    background: bool,
     error: Option<String>,
 }
 
@@ -92,7 +95,14 @@ pub struct Job {
 
 impl Job {
     pub fn start(label: impl Into<String>) -> Self {
-        let label = label.into();
+        Self::new(label.into(), false)
+    }
+
+    pub(crate) fn background(label: impl Into<String>) -> Self {
+        Self::new(label.into(), true)
+    }
+
+    fn new(label: String, background: bool) -> Self {
         let mut log = history();
         let id = log.entries.len();
         log.entries.push(Arc::new(Entry {
@@ -102,6 +112,7 @@ impl Job {
             clock: Instant::now(),
             finished: None,
             status: Status::Running,
+            background,
             error: None,
         }));
         log.revision += 1;
@@ -165,27 +176,46 @@ pub fn run<T, E: std::fmt::Display>(
     result
 }
 
+/// A nested transfer runs inside a retryable worker. Never block a Rayon
+/// thread or record a failed transfer for a priority interruption.
+pub(crate) fn download_task<T>(
+    label: String,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    log_download(label, f, str::to_owned)
+}
+
 /// Strip query parameters before adding a resource name to the log.
-pub fn download<T, E: std::fmt::Display>(
-    url: &str,
-    f: impl FnOnce() -> Result<T, E>,
-) -> Result<T, E> {
+pub fn download<T>(url: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.split_once("://").map_or(path, |(_, s)| s);
-    let job = Job::start(format!("Download · {path}"));
+    log_download(format!("Download · {path}"), f, |message| {
+        // Network errors often echo the full URL, including its query.
+        let detail = message
+            .strip_prefix(url)
+            .unwrap_or(message)
+            .trim_start_matches(": ");
+        detail.replace(url, path)
+    })
+}
+
+fn log_download<T>(
+    label: String,
+    f: impl FnOnce() -> Result<T, String>,
+    detail: impl FnOnce(&str) -> String,
+) -> Result<T, String> {
+    let interrupted = crate::priority::interrupted_since_now();
+    if interrupted() {
+        return Err("Download interrupted.".into());
+    }
+    let job = Job::background(label);
     let result = f();
-    match &result {
-        _ if crate::priority::active() => job.cancel(),
-        Ok(_) => job.succeed(),
-        Err(err) => {
-            let message = err.to_string();
-            // Network errors often echo the full URL, including its query.
-            let detail = message
-                .strip_prefix(url)
-                .unwrap_or(&message)
-                .trim_start_matches(": ");
-            job.fail(detail.replace(url, path));
-        }
+    if interrupted() {
+        job.cancel();
+    } else if let Err(message) = &result {
+        job.fail(detail(message));
+    } else {
+        job.succeed();
     }
     result
 }
@@ -216,17 +246,20 @@ pub struct View {
     filter: Option<Status>,
     query: String,
     revision: u64,
+    paused: bool,
     rows: Vec<Arc<Entry>>,
     selected: Option<usize>,
 }
 
 impl View {
     fn refresh(&mut self, changed: bool) {
+        let paused = crate::priority::active();
         let snapshot = {
             let log = history();
-            if self.revision == log.revision && !changed {
+            if self.revision == log.revision && self.paused == paused && !changed {
                 return;
             }
+            self.paused = paused;
             self.revision = log.revision;
             log.entries.clone()
         };
@@ -235,9 +268,19 @@ impl View {
         self.rows = snapshot
             .into_iter()
             .rev()
+            .map(|mut row| {
+                if paused && row.background && row.status == Status::Running {
+                    Arc::make_mut(&mut row).status = Status::Paused;
+                }
+                row
+            })
             .filter(|row| row.matches(self.filter, &query))
             .collect();
-        self.rows.sort_by_key(|r| r.status != Status::Running);
+        self.rows.sort_by_key(|r| match r.status {
+            Status::Running => 0,
+            Status::Paused => 1,
+            _ => 2,
+        });
         if changed {
             self.selected = None;
         }
@@ -277,6 +320,7 @@ impl View {
                     ui.dropdown_value(&mut self.filter, None, tr("All statuses"));
                     for status in [
                         Status::Running,
+                        Status::Paused,
                         Status::Succeeded,
                         Status::Failed,
                         Status::Cancelled,
@@ -427,6 +471,97 @@ mod tests {
         };
         view.refresh(true);
         view
+    }
+
+    #[test]
+    fn raytrace_interrupts_a_blocked_download_and_retries_after_the_last_trace() {
+        use crate::priority;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc::channel;
+
+        // The app's gates are process-wide. Don't interrupt concurrent tests.
+        const CHILD: &str = "TRAYZERS_DOWNLOAD_PRIORITY_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "job_log::tests::raytrace_interrupts_a_blocked_download_and_retries_after_the_last_trace"])
+                .env(CHILD, "1")
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let timeout = Duration::from_secs(5);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slow", listener.local_addr().unwrap());
+        let (sent, received) = channel();
+        let server = std::thread::spawn(move || {
+            for body in ["part", "complete"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(timeout)).unwrap();
+                let mut input = BufReader::new(&socket);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    assert_ne!(input.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+                sent.send(body).unwrap();
+                if body == "part" {
+                    // No more bytes until the app closes the stalled connection.
+                    match socket.read(&mut [0]) {
+                        Ok(0) => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                        r => panic!("expected a disconnect, got {r:?}"),
+                    }
+                    sent.send("disconnected").unwrap();
+                }
+            }
+        });
+        let worker = std::thread::spawn(move || {
+            priority::run("test-stalled-request", || {
+                let config = ureq::Agent::config_builder()
+                    .proxy(None)
+                    .timeout_global(Some(Duration::from_secs(30)))
+                    .build();
+                let client = priority::http(config.into())?;
+                let mut response = client.get(&url).call().map_err(|e| e.to_string())?;
+                crate::realtime::response_bytes(&mut response, 64)
+            })
+        });
+        assert_eq!(received.recv_timeout(timeout).unwrap(), "part");
+        let pending = Job::background("test-queued-download");
+        let mut view = search("test-queued-download");
+        let first = priority::trace();
+        let second = priority::trace();
+        assert_eq!(received.recv_timeout(timeout).unwrap(), "disconnected");
+        view.refresh(false);
+        assert_eq!(view.rows[0].status, Status::Paused);
+        assert!(priority::http(ureq::agent()).is_err());
+        assert!(priority::verify_http(ureq::agent()).is_err());
+        drop(first);
+        assert!(received.recv_timeout(Duration::from_millis(60)).is_err());
+        drop(second);
+        assert_eq!(received.recv_timeout(timeout).unwrap(), "complete");
+        assert_eq!(worker.join().unwrap().unwrap(), b"complete");
+        server.join().unwrap();
+        view.refresh(false);
+        assert_eq!(view.rows[0].status, Status::Running);
+        pending.succeed();
+        assert_eq!(
+            recorded_statuses("test-stalled-request"),
+            ["Cancelled", "Succeeded"]
+        );
+        priority::verify(|| {
+            assert!(priority::http(ureq::agent()).is_err());
+            assert!(priority::verify_http(ureq::agent()).is_ok());
+        });
     }
 
     #[test]

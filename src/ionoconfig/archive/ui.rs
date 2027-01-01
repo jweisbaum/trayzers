@@ -235,8 +235,12 @@ impl Picker {
         let pick = self.selected().cloned();
         if self.listing.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(tr("Checking archive availability…"));
+                if crate::priority::active() {
+                    ui.label(tr("Downloads paused"));
+                } else {
+                    ui.spinner();
+                    ui.label(tr("Checking archive availability…"));
+                }
             });
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(150));

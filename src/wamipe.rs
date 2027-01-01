@@ -527,7 +527,7 @@ impl Cache {
             .with_min_len(missing.len().div_ceil(MAP_CONNECTIONS).max(1))
             .map(|c| {
                 let name = format!("WAM-IPE map · {} · {} UTC", c.label(), c.valid.format("%H:%M"));
-                let result = crate::job_log::run(name, || download(c));
+                let result = crate::job_log::download_task(name, || download(c));
                 (c.url.clone(), result)
             })
             .collect();
@@ -639,7 +639,7 @@ impl Cache {
                 .with_min_len(missing.len().div_ceil(PROFILE_CONNECTIONS).max(1))
                 .map(|((url, time), label)| {
                     let name = format!("WAM-IPE hourly density · {label} · {} UTC", time.format("%H:%M"));
-                    let result = crate::job_log::run(name, || {
+                    let result = crate::job_log::download_task(name, || {
                         fetch_hour(url, layout, *time, label.clone(), *time > valid)
                     });
                     (url.clone(), result)
@@ -668,7 +668,7 @@ impl Cache {
             return Ok(());
         }
         let chunks = previous.map_or(&[][..], |p| p.chunks.as_slice());
-        let (density, layout) = crate::job_log::run(format!("WAM-IPE density · {label}"), || {
+        let (density, layout) = crate::job_log::download_task(format!("WAM-IPE density · {label}"), || {
             density::fetch(url, valid, label, chunks)
         })?;
         let data = CachedProfile::now(&layout, density);
@@ -1129,7 +1129,7 @@ pub(crate) fn initial_density(
         return Ok(d);
     }
     let stamp = valid.format("%Y-%m-%d %H:%M UTC");
-    crate::job_log::run(format!("SAMI3 · WAM-IPE density · {stamp}"), || {
+    crate::job_log::download_task(format!("SAMI3 · WAM-IPE density · {stamp}"), || {
         let candidates = discover_nomads(start)
             .map_err(|e| format!("Could not find WAM-IPE density for {stamp}. {e}"))?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {

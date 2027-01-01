@@ -183,10 +183,10 @@ pub(super) fn fetch(
     ctl: &Control,
 ) -> Result<Data, String> {
     let minutes = (window.end - window.start) / 60;
-    let text = crate::job_log::run(format!("WSPR · Live Verify · {minutes} min"), || {
-        crate::spots::wspr_rows(&query(selected, &window))
-    })?;
-    parse(&text, selected, window, filters, ctl)
+    let job = crate::job_log::Job::start(format!("WSPR · Live Verify · {minutes} min"));
+    let text = crate::spots::verify_wspr_rows(&query(selected, &window));
+    job.complete(&text, ctl.cancelled() || crate::priority::tracing());
+    parse(&text?, selected, window, filters, ctl)
 }
 
 fn parse(

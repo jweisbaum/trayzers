@@ -92,7 +92,8 @@ fn download(s: &Selection, path: &Path, p: &Progress) -> Result<()> {
         .user_agent("Trayzers/0.1")
         .build()
         .into();
-    let mut response = agent
+    let client = crate::priority::http(agent)?;
+    let mut response = client
         .get(&s.url)
         .header("Accept-Encoding", "identity")
         .call()
@@ -116,6 +117,7 @@ fn download(s: &Selection, path: &Path, p: &Progress) -> Result<()> {
     loop {
         p.checkpoint()?;
         let n = input.read(&mut buf).map_err(err)?;
+        p.checkpoint()?;
         if n == 0 {
             break;
         }

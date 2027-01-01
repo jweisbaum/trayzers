@@ -5,6 +5,62 @@ use hf_raytracers::Geometry;
 use layer_picker::{input::click, matches};
 
 #[test]
+fn globe_toggle_tracks_filtered_lines_and_sits_above_the_view_tab() {
+    let ctx = Context::default();
+    let mut rays = Overlay::default();
+    let globe = Alt::Globe { center: LatLon::new(0., 0.), radius_px: 110. };
+    let merc = Alt::Mercator { lon0: 0., y0: 0., world_px: 400. };
+    let area = Rect::from_min_size(Pos2::ZERO, egui::vec2(300., 330.));
+    let frame = |rays: &mut Overlay, alt, events| {
+        let mut readout = super::super::map_readout_rect(area, 2);
+        let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            ui.allocate_rect(area, egui::Sense::drag());
+            rays.globe_toggle(ui, alt, &mut readout);
+        });
+        out.textures_delta.clear();
+        let label = out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "3D rays" => Some(t.visual_bounding_rect()),
+            _ => None,
+        });
+        if let Some(rect) = label {
+            assert!(rect.bottom() < area.bottom() - 24.);
+            assert!(rect.top() >= readout.bottom());
+        } else {
+            assert_eq!(readout.bottom(), area.bottom() - 24.);
+        }
+        label
+    };
+    assert_eq!(super::super::map_readout_rect(area, 1), area);
+    assert!(frame(&mut rays, globe, vec![]).is_none());
+    let slices = raytraces::State::test_slice_rays();
+    rays.add(Key::Slice(slices.graph_layers().next().unwrap().1.id));
+    let layer = &mut rays.active[0];
+    layer.style.landings = true;
+    layer.load(Loaded::new(vec![Track {
+        parent: None,
+        points: vec![LatLon::new(0., 0.), LatLon::new(0., 1.), LatLon::new(0., 2.)],
+        heights_m: vec![0., 250_000., 0.],
+        metrics: RayMetrics { hop: 2, arrival_hop: Some(2), ..Default::default() },
+        mode: Mode::X,
+    }]));
+    assert!(frame(&mut rays, merc, vec![]).is_none());
+    let button = frame(&mut rays, globe, vec![]).unwrap().center();
+    assert!(!rays.globe_3d);
+    for expected in [true, false] {
+        frame(&mut rays, globe, click(button, true));
+        frame(&mut rays, globe, click(button, false));
+        assert_eq!(rays.globe_3d, expected);
+    }
+    rays.active[0].style.pen.transparency = 100;
+    assert!(frame(&mut rays, globe, vec![]).is_none());
+    rays.active[0].style.pen.transparency = 0;
+    rays.active[0].style.filter.hop_limit = Some(1);
+    rays.invalidate();
+    assert!(rays.active[0].visible()); // Ground returns alone stay on the surface.
+    assert!(frame(&mut rays, globe, vec![]).is_none());
+}
+
+#[test]
 fn propagation_mode_is_selectable_in_both_ray_color_pickers() {
     use egui::accesskit::Role;
     use egui_kittest::{kittest::Queryable, Harness};
@@ -140,6 +196,7 @@ fn footprints_use_real_cross_track_offsets_and_clip_on_all_maps() {
     let right = section.location(&p, true);
     assert!(left.lat > 0. && right.lat < 0. && left.lon < -160.);
     let tracks = Arc::new(vec![Track {
+        parent: None,
         heights_m: vec![0., 0.],
         points: vec![center, left],
         metrics: RayMetrics {
@@ -181,7 +238,7 @@ fn footprints_use_real_cross_track_offsets_and_clip_on_all_maps() {
                 tracks.clone(),
                 style.clone(),
             )];
-            let Shape::Mesh(mesh) = drawing::project(view, 1., &sets, false, &[style.pen]) else {
+            let Shape::Mesh(mesh) = drawing::project(view, 1., &sets, false, &[style.pen], false).0 else {
                 panic!()
             };
             mesh

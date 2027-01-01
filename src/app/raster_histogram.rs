@@ -449,9 +449,7 @@ impl Histogram {
         &mut self,
         painter: &Painter,
         view: &MapView,
-        response: &egui::Response,
         opacity: f32,
-        unit: &str,
     ) {
         if opacity <= 0. {
             return;
@@ -475,10 +473,11 @@ impl Histogram {
             );
         }
         painter.extend(drawing.shapes.iter().cloned());
-        let Some(pos) = super::map_hover(response).filter(|&p| painter.clip_rect().contains(p)) else {
-            return;
-        };
-        let Some(p) = view.unproject(pos) else { return };
+    }
+
+    pub fn hover(&self, response: &egui::Response, slot: usize, p: LatLon, unit: &str) {
+        let Some(drawing) = &self.drawings[slot] else { return };
+        let Some(pos) = super::map_hover(response).filter(|&p| drawing.view.bounds().contains(p)) else { return };
         let hovered = LatLng::new(p.lat, p.lon)
             .ok()
             .map(|ll| ll.to_cell(self.resolution))
@@ -596,8 +595,7 @@ mod tests {
         };
         let mut frame = |view: MapView, opacity| {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                let response = ui.allocate_rect(view.bounds(), egui::Sense::hover());
-                hist.draw(ui.painter(), &view, &response, opacity, "MHz");
+                hist.draw(ui.painter(), &view, opacity);
             });
             out.textures_delta.clear();
             let drawing = hist.drawings[usize::from(view.alt.is_some())].as_ref().unwrap();
@@ -684,8 +682,7 @@ mod tests {
                 alt,
             };
             let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
-                let response = ui.allocate_rect(view.bounds(), egui::Sense::hover());
-                hist.draw(ui.painter(), &view, &response, 1., "MHz");
+                hist.draw(ui.painter(), &view, 1.);
             });
             out.textures_delta.clear();
             let vertices = out

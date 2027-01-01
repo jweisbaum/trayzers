@@ -594,7 +594,7 @@ impl Page {
                         }
                         request.run_loaded(reports.as_ref().unwrap().clone(), &control, &progress, &sender)
                     })();
-                    activity.complete(&res, control.cancelled());
+                    activity.complete(&res, control.cancelled() || crate::priority::tracing());
                     res
                 })
             });

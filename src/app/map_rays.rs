@@ -122,6 +122,8 @@ fn catalogue(slices: &raytraces::State, maps: &map::State) -> Vec<Item<Key>> {
 }
 
 struct Track {
+    /// Prior hop of this branch, in the same layer's drawing order.
+    parent: Option<usize>,
     points: Vec<LatLon>,
     /// Altitude above the raytracer's reference sphere at each retained point.
     heights_m: Vec<f32>,
@@ -180,9 +182,14 @@ impl Input {
     // leg, including exits and paths outside the original raster's radius.
     fn tracks(&self) -> Result<Loaded, String> {
         let mut tracks = Vec::new();
+        let count;
         match self {
             Self::Slice(section, from_b, threshold, rays) => {
-                for ray in rays {
+                count = rays.len();
+                // Directed runs store projected legs without parent IDs.
+                // Only follow a unique ground contact from the same launch.
+                let mut ends = std::collections::HashMap::new();
+                for (i, ray) in rays.iter().enumerate() {
                     if crate::priority::active() {
                         return Err("Ray projection interrupted.".into());
                     }
@@ -200,29 +207,56 @@ impl Input {
                             .iter()
                             .map(|p| section.location(p, *from_b))
                             .collect();
-                        tracks.push(Track {
-                            points,
-                            heights_m: ray
-                                .points
-                                .iter()
-                                .map(|p| (p.height_km * 1000.) as f32)
-                                .collect(),
-                            metrics,
-                            mode: ray.mode,
-                        });
+                        let contact = |p: &raytraces::RayPoint, hop| {
+                            (
+                                metrics.launch_az_deg.map(f64::to_bits),
+                                metrics.elevation_deg.to_bits(),
+                                hop,
+                                (p.distance_km * 1e6).round() as i64,
+                                (p.cross_km * 1e6).round() as i64,
+                            )
+                        };
+                        let parent = if metrics.hop > 1 && ray.points[0].height_km.abs() < 0.01 {
+                            ends.get(&contact(&ray.points[0], metrics.hop - 1))
+                                .copied()
+                                .flatten()
+                        } else {
+                            None
+                        };
+                        let end = ray.points.last().unwrap();
+                        if metrics.hop > 0 && end.height_km.abs() < 0.01 {
+                            ends.entry(contact(end, metrics.hop))
+                                .and_modify(|p| *p = None)
+                                .or_insert(Some(i));
+                        }
+                        tracks.push((
+                            i,
+                            Track {
+                                parent,
+                                points,
+                                heights_m: ray
+                                    .points
+                                    .iter()
+                                    .map(|p| (p.height_km * 1000.) as f32)
+                                    .collect(),
+                                metrics,
+                                mode: ray.mode,
+                            },
+                        ));
                     }
                 }
             }
             Self::Map(map) => {
                 let mut reader = map.archive.reader().map_err(|e| e.to_string())?;
                 let legs = map.archive.legs();
+                count = legs.len();
                 let stride = legs
                     .iter()
                     .map(|l| l.count)
                     .sum::<usize>()
                     .div_ceil(400_000)
                     .max(1);
-                for l in legs.iter().filter(|l| l.count >= 2) {
+                for (i, l) in legs.iter().enumerate().filter(|(_, l)| l.count >= 2) {
                     if crate::priority::active() {
                         return Err("Ray projection interrupted.".into());
                     }
@@ -250,23 +284,39 @@ impl Input {
                             }
                         })
                         .map_err(|e| e.to_string())?;
-                    tracks.push(Track {
-                        points,
-                        heights_m,
-                        metrics,
-                        mode: l.mode,
-                    });
+                    tracks.push((
+                        i,
+                        Track {
+                            parent: l.parent.filter(|&prior| prior < i),
+                            points,
+                            heights_m,
+                            metrics,
+                            mode: l.mode,
+                        },
+                    ));
                 }
             }
         }
         // Short returns on the same bearing stay visible over longer ones.
-        tracks.sort_by(|a, b| {
+        tracks.sort_by(|(_, a), (_, b)| {
             b.metrics
                 .surface_km
                 .unwrap_or(f64::INFINITY)
                 .total_cmp(&a.metrics.surface_km.unwrap_or(f64::INFINITY))
         });
-        Ok(Loaded::new(tracks))
+        let mut order = vec![None; count];
+        for (index, &(source, _)) in tracks.iter().enumerate() {
+            order[source] = Some(index);
+        }
+        Ok(Loaded::new(
+            tracks
+                .into_iter()
+                .map(|(_, mut track)| {
+                    track.parent = track.parent.and_then(|i| order[i]);
+                    track
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -278,6 +328,7 @@ struct Active {
     ground_domain: Domain,
     scale: RayScale,
     ground_scale: RayScale,
+    has_rays: bool,
     has_visible_tracks: bool,
     tracks: Option<Arc<Vec<Track>>>,
     error: Option<String>,
@@ -370,7 +421,8 @@ impl Active {
     fn refresh(&mut self) {
         let tracks = self.tracks.as_ref().map_or(&[][..], |t| t.as_slice());
         let style = &self.style;
-        self.has_visible_tracks = tracks.iter().any(|t| style.ray(t) || style.landing(t));
+        self.has_rays = tracks.iter().any(|t| style.ray(t));
+        self.has_visible_tracks = self.has_rays || tracks.iter().any(|t| style.landing(t));
         self.scale = style
             .by
             .scale(tracks.iter().filter(|t| style.ray(t)).map(|t| &t.metrics));
@@ -385,6 +437,10 @@ impl Active {
     fn visible(&self) -> bool {
         self.has_visible_tracks && self.style.pen.transparency < 100
     }
+
+    fn rays_visible(&self) -> bool {
+        self.has_rays && self.style.pen.transparency < 100
+    }
 }
 
 #[derive(Default)]
@@ -398,6 +454,7 @@ pub(crate) struct Overlay {
     pub(super) preferences: Preferences,
     loading: Option<(Key, JoinHandle<Result<Loaded, String>>)>,
     views: [drawing::Cache; 2],
+    globe_3d: bool,
     local: drawing::location::Cache,
 }
 
@@ -473,6 +530,7 @@ impl Overlay {
             style,
             domain: Domain::default(),
             ground_domain: Domain::default(),
+            has_rays: false,
             has_visible_tracks: false,
             tracks: None,
             error: None,
@@ -701,12 +759,71 @@ impl Overlay {
         }
     }
 
-    pub(super) fn draw(&mut self, painter: &Painter, view: &MapView) {
-        let slot = usize::from(view.alt.is_some());
-        if !self.active.iter().any(Active::visible) {
+    fn ray_globe_radius(&self, alt: Option<layers::Alt>) -> Option<f32> {
+        let layers::Alt::Globe { radius_px, .. } = alt? else {
+            return None;
+        };
+        self.active
+            .iter()
+            .any(Active::rays_visible)
+            .then_some(radius_px as f32)
+    }
+
+    pub(super) fn shade_globe(&self, painter: &Painter, view: &MapView) {
+        if self.globe_3d {
+            if let Some(radius) = self.ray_globe_radius(view.alt) {
+                painter.add(drawing::globe::surface(view.center_px, radius));
+            }
+        }
+    }
+
+    /// Leave the drag tab below the toggle and the map readouts above it.
+    pub(super) fn globe_toggle(&mut self, ui: &mut Ui, alt: layers::Alt, readout: &mut egui::Rect) {
+        if self.ray_globe_radius(Some(alt)).is_none() {
             return;
         }
-        self.views[slot].draw(painter, view, &self.active, self.preferences.heat);
+        let label = tr("3D rays");
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let text = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+        let size = egui::vec2(
+            (text.size().x.ceil() + 24.).min(readout.width() - 8.),
+            (text.size().y.ceil() + 6.).max(24.),
+        );
+        let bottom = readout.bottom() - 5.;
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(readout.center().x, bottom - size.y / 2.),
+            size,
+        );
+        readout.max.y = rect.top();
+        if ui.put(rect, egui::Button::new(label).selected(self.globe_3d).truncate())
+            .on_hover_text(tr("Show ray paths at their recorded heights above the globe."))
+            .clicked()
+        {
+            self.globe_3d = !self.globe_3d;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        painter: &Painter,
+        view: &MapView,
+        response: &egui::Response,
+    ) -> bool {
+        let slot = usize::from(view.alt.is_some());
+        if !self.active.iter().any(Active::visible) {
+            return false;
+        }
+        let elevated = self.globe_3d && self.ray_globe_radius(view.alt).is_some();
+        self.views[slot].draw(
+            painter,
+            view,
+            &self.active,
+            self.preferences.heat,
+            elevated,
+            response,
+            &self.rows,
+        )
     }
 }
 

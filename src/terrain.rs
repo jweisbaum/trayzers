@@ -441,7 +441,7 @@ impl TerrainJob {
             .name("terrain-analysis".into())
             .spawn(move || {
                 let outcome = crate::priority::retry(|| {
-                    let activity = crate::job_log::Job::start(format!(
+                    let activity = crate::job_log::Job::background(format!(
                         "Terrain analysis · {:.4}, {:.4} · {height_agl_m} m AGL", center.lat, center.lon
                     ));
                     let outcome = if job.cancel.load(Ordering::Relaxed) || crate::priority::active() {
@@ -688,6 +688,9 @@ fn run(
                 return (key, None);
             }
             let tile = fetch_tile(key, cache.as_deref()).ok();
+            if crate::priority::active() {
+                return (key, None);
+            }
             if tile.is_none() {
                 missing.fetch_add(1, Ordering::Relaxed);
             }
@@ -809,6 +812,7 @@ pub(crate) fn fetch_tile(
     (z, x, y): (u8, u32, u32),
     cache: Option<&std::path::Path>,
 ) -> Result<Vec<f32>, String> {
+    if crate::priority::active() { return Err("cancelled".into()); }
     let path = cache.map(|c| {
         c.join(format!("{z}"))
             .join(format!("{x}"))
@@ -822,14 +826,14 @@ pub(crate) fn fetch_tile(
         }
     }
     let url = format!("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png");
-    if crate::priority::active() { return Err("cancelled".into()); }
-    crate::job_log::run(format!("Download · Terrain tile {z}/{x}/{y}"), || {
+    crate::job_log::download_task(format!("Download · Terrain tile {z}/{x}/{y}"), || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .user_agent(USER_AGENT)
             .build()
             .into();
-        let mut resp = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let client = crate::priority::http(agent)?;
+        let mut resp = client.get(&url).call().map_err(|e| e.to_string())?;
         let bytes = crate::realtime::response_bytes(&mut resp, 8 * 1024 * 1024)?;
         let t = decode_terrarium(&bytes)?;
         if let Some(p) = &path {
