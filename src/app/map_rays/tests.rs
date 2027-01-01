@@ -718,3 +718,92 @@ fn azimuth_tooltip_disappears_on_press_and_stays_hidden_until_dismissal() {
     frame(click(outside, false));
     assert_eq!(frame(vec![Event::PointerMoved(at)]), (true, false));
 }
+
+#[test]
+fn rays_redraw_without_a_raster_during_a_trace() {
+    // The download pause is process-wide. Keep other tests out of it.
+    const CHILD: &str = "TRAYZERS_RAY_REDRAW_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::map_rays::tests::rays_redraw_without_a_raster_during_a_trace",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let ctx = Context::default();
+    let slices = raytraces::State::default();
+    let mut maps = map::State::test_geographic_paths();
+    let (raster, center) = maps.graph_outputs().next().unwrap();
+    let key = Key::map(&maps.graph_paths().next().unwrap());
+    let mut rays = Overlay::default();
+    let draw = |rays: &mut Overlay, maps: &mut map::State, radius: f32| {
+        rays.poll(&ctx, &slices, maps);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let mercator = Alt::Mercator {
+                lon0: center.lon,
+                y0: 0.,
+                world_px: 2. * radius as f64,
+            };
+            for alt in [None, Some(mercator)] {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::Vec2::splat(2. * radius), egui::Sense::hover());
+                let view = MapView {
+                    proj: AzEq::new(center),
+                    center_px: rect.center(),
+                    radius_px: radius,
+                    max_c: std::f64::consts::PI,
+                    viewport: alt.map(|_| rect),
+                    rim_label_offset: 0.,
+                    top_az_deg: 0.,
+                    alt,
+                };
+                maps.draw(&ctx, ui.painter(), &view, center, true, alt.is_some());
+                rays.draw(ui.painter(), &view, &response);
+            }
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter(|s| matches!(s.shape, Shape::Callback(_)))
+            .count()
+    };
+    // The headless painter leaves the GL callbacks queued, one for each
+    // nonempty ray batch. Wait for local path loading and projection.
+    let expect_both = |rays: &mut Overlay, maps: &mut map::State, radius| {
+        let start = std::time::Instant::now();
+        while draw(rays, maps, radius) != 2 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "ray overlays did not redraw"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    maps.select(Some(raster));
+    rays.toggle(key);
+    expect_both(&mut rays, &mut maps, 150.);
+    let _trace = crate::priority::trace();
+    maps.select(None);
+    assert!(!maps.showing(center, true));
+    expect_both(&mut rays, &mut maps, 150.);
+    // A layout change also invalidates the projected geometry.
+    expect_both(&mut rays, &mut maps, 155.);
+    rays.active[0].style.rays = false;
+    rays.invalidate();
+    assert_eq!(draw(&mut rays, &mut maps, 155.), 0);
+    rays.active[0].style.rays = true;
+    rays.invalidate();
+    expect_both(&mut rays, &mut maps, 155.);
+    rays.toggle(key);
+    assert_eq!(draw(&mut rays, &mut maps, 155.), 0);
+    rays.toggle(key);
+    expect_both(&mut rays, &mut maps, 155.);
+    assert!(crate::priority::active());
+    assert!(crate::priority::background_idle());
+}

@@ -340,16 +340,13 @@ impl Cache {
                 return index.is_some_and(|index| index.inspect(painter, response, active, rows));
             }
         }
-        if self.worker.is_none() && !crate::priority::active() {
+        if self.worker.is_none() {
             let sets = sets(active);
             let build = move || {
                 let data = projection.prepare(&sets, heat);
                 (projection, data)
             };
-            match std::thread::Builder::new()
-                .name("map-ray-projection".into())
-                .spawn(move || crate::priority::background(build))
-            {
+            match crate::priority::spawn_render("map-ray-projection", build) {
                 Ok(job) => self.worker = Some(job),
                 Err(e) => log::error!("Map ray projection failed: {e}"),
             }

@@ -190,9 +190,6 @@ impl Input {
                 // Only follow a unique ground contact from the same launch.
                 let mut ends = std::collections::HashMap::new();
                 for (i, ray) in rays.iter().enumerate() {
-                    if crate::priority::active() {
-                        return Err("Ray projection interrupted.".into());
-                    }
                     let mut metrics = ray.metrics;
                     metrics.off_circle.get_or_insert_with(|| {
                         ray.points.iter().any(|p| p.cross_km.abs() >= *threshold)
@@ -257,9 +254,6 @@ impl Input {
                     .div_ceil(400_000)
                     .max(1);
                 for (i, l) in legs.iter().enumerate().filter(|(_, l)| l.count >= 2) {
-                    if crate::priority::active() {
-                        return Err("Ray projection interrupted.".into());
-                    }
                     let capacity = l.count.div_ceil(stride) + 4;
                     let mut points = Vec::with_capacity(capacity);
                     let mut heights_m = Vec::with_capacity(capacity);
@@ -592,11 +586,9 @@ impl Overlay {
                         .find(|r| r.key == a.key)
                         .map_or("Rays", |r| &r.label)
                         .to_owned();
-                    match std::thread::Builder::new()
-                        .name("map-rays".into())
-                        .spawn(move || {
-                            crate::priority::run(format!("Rays · {label}"), || input.tracks())
-                        }) {
+                    match crate::priority::spawn_render("map-rays", move || {
+                        crate::job_log::run(format!("Rays · {label}"), || input.tracks())
+                    }) {
                         Ok(job) => self.loading = Some((a.key, job)),
                         Err(e) => a.error = Some(e.to_string()),
                     }

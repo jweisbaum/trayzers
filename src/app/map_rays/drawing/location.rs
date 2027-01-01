@@ -332,7 +332,7 @@ impl Overlay {
             .as_ref()
             .and_then(|(r, data)| Some((view.matrix(rect, *r)?, data)))
         else {
-            if cache.worker.is_none() && !crate::priority::active() {
+            if cache.worker.is_none() {
                 let sets = sets(&self.active);
                 let region = view.region(rect);
                 let terrain = dem.cloned();
@@ -342,10 +342,7 @@ impl Overlay {
                         Geometry::prepare(region, terrain.as_deref(), &sets, heat),
                     )
                 };
-                match std::thread::Builder::new()
-                    .name("station-ray-projection".into())
-                    .spawn(move || crate::priority::background(build))
-                {
+                match crate::priority::spawn_render("station-ray-projection", build) {
                     Ok(job) => cache.worker = Some(job),
                     Err(e) => log::error!("Station ray projection failed: {e}"),
                 }

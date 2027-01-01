@@ -103,6 +103,10 @@ impl Gate {
             .unwrap();
         // Register before releasing the lock shared with enter(), so no
         // worker can slip in after the benchmark observes an idle gate.
+        self.track()
+    }
+
+    fn track(&self) -> Attempt<'_> {
         self.workers.fetch_add(1, Ordering::Relaxed);
         Attempt {
             gate: self,
@@ -184,6 +188,20 @@ pub(crate) fn background_idle() -> bool {
 pub(crate) fn background<T>(work: impl FnOnce() -> T) -> T {
     let _attempt = BACKGROUND.begin();
     work()
+}
+
+/// Local drawing work for the current view must keep up with the UI even
+/// while a raytrace pauses downloads. Register on the UI thread before
+/// spawning so a subsequent benchmark waits for outstanding draws to drain.
+pub(crate) fn spawn_render<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<std::thread::JoinHandle<T>> {
+    let pending = BACKGROUND.track();
+    std::thread::Builder::new().name(name.into()).spawn(move || {
+        let _pending = pending;
+        work()
+    })
 }
 
 // Interrupt only buffered or staged I/O. Never replay a file commit.

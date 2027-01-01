@@ -363,11 +363,8 @@ impl Cache {
                 };
                 if small {
                     self.ready = Some(build());
-                } else if !crate::priority::active() {
-                    self.worker = std::thread::Builder::new()
-                        .name("ray-hover".into())
-                        .spawn(move || crate::priority::background(build))
-                        .ok();
+                } else {
+                    self.worker = crate::priority::spawn_render("ray-hover", build).ok();
                 }
             }
             if self.ready.is_none() {
